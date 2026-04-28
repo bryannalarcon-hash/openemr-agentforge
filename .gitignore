@@ -1,6 +1,9 @@
 # logs
 /logs
 
+# AgentForge case-study material — should not be committed to the public fork
+Week 1 - AgentForge.pdf
+
 # environment vars
 .env
 
