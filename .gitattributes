@@ -8,6 +8,10 @@
 .phpstan/                      export-ignore
 ci/                            export-ignore
 docker/                        export-ignore
+# Negation: keep init-sites.sh in archive snapshots — Railway / other PaaS builders
+# pull source via `git archive`, which would otherwise strip the entire docker/
+# directory and break the production Dockerfile's COPY of this file.
+docker/init-sites.sh           -export-ignore
 tests/                         export-ignore
 tools/                         export-ignore
 .gitattributes                 export-ignore
