@@ -134,18 +134,26 @@ function escape_sql_column_name($s, $tables, $long = false, $throwException = fa
         $tables_escaped[] = escape_table_name($table);
     }
 
-    // Collect all the possible sql columns from the tables
+    // Collect all the possible sql columns from the tables.
+    // escapeTableName() returns backtick-wrapped identifiers; strip them for the
+    // whitelist comparison since callers pass un-backticked names like "pnotes.date".
     $columns_options = [];
     foreach ($tables_escaped as $table_escaped) {
         $res = sqlStatementNoLog("SHOW COLUMNS FROM " . $table_escaped);
+        $table_for_compare = trim($table_escaped, '`');
         while ($row = sqlFetchArray($res)) {
-            $columns_options[] = $long ? $table_escaped . "." . $row['Field'] : $row['Field'];
+            $columns_options[] = $long ? $table_for_compare . "." . $row['Field'] : $row['Field'];
         }
     }
 
-    // Whitelist against actual columns, then backtick-quote to keep in identifier context
+    // Whitelist against actual columns, then backtick-quote to keep in identifier context.
     $dieIfNoMatch = !$throwException;
     $column = escape_identifier($s, $columns_options, $dieIfNoMatch, true, $throwException);
+    // For long form (table.column), quote each part separately to produce valid SQL.
+    if ($long && str_contains($column, '.')) {
+        [$tablePart, $columnPart] = explode('.', $column, 2);
+        return sprintf('`%s`.`%s`', $tablePart, $columnPart);
+    }
     return sprintf('`%s`', $column);
 }
 
