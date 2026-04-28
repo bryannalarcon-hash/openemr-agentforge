@@ -5,14 +5,29 @@
 # carries unreleased regressions (e.g. the pnotes.date SQL escaping bug from
 # the March 2026 hardening commits) — staying on the released image avoids them.
 #
-# We overlay only the things the fork actually needs that the base image lacks:
-#   - the demo-data seeder script (so we can run it once post-deploy via
-#     `railway shell --service openemr`)
+# Two overlays on top of the base image:
 #
-# Project documentation (AUDIT.md, ARCHITECTURE.md, USERS.md) is intentionally
-# NOT copied in — those live in the repo for review/grading, not in the
-# running container.
+#  1. A seed of the image's pristine `sites/` directory stashed at
+#     /usr/local/share/openemr-sites-template, plus a wrapper entrypoint
+#     (init-sites.sh) that copies it into the live `sites/` path on first boot
+#     if the mounted volume is empty. This is required because Railway uses
+#     bind-mount style volumes which DO NOT auto-populate from the image (unlike
+#     Docker's native named volumes). Without this, the empty volume hides the
+#     baked-in templates and the entrypoint crashes trying to require sqlconf.php.
+#
+#  2. The demo-data seeder script (so we can run it once post-deploy via
+#     `railway shell --service openemr`).
 
 FROM openemr/openemr:latest
 
+# Stash a copy of the pristine sites/ directory that survives volume mounting
+RUN cp -a /var/www/localhost/htdocs/openemr/sites /usr/local/share/openemr-sites-template
+
+# Wrapper entrypoint: seed the volume on first boot, then hand off to openemr.sh
+COPY --chmod=755 docker/init-sites.sh /usr/local/bin/init-sites.sh
+
+# Demo-data seeder + repro test (run via `railway shell --service openemr` post-deploy)
 COPY contrib/util/demo /var/www/localhost/htdocs/openemr/contrib/util/demo
+
+ENTRYPOINT ["/usr/local/bin/init-sites.sh"]
+CMD ["./openemr.sh"]
