@@ -23,8 +23,11 @@ FROM openemr/openemr:latest
 # Stash a copy of the pristine sites/ directory that survives volume mounting
 RUN cp -a /var/www/localhost/htdocs/openemr/sites /usr/local/share/openemr-sites-template
 
-# Wrapper entrypoint: seed the volume on first boot, then hand off to openemr.sh
-COPY --chmod=755 docker/init-sites.sh /usr/local/bin/init-sites.sh
+# Wrapper entrypoint: seed the volume on first boot, then hand off to openemr.sh.
+# Lives under deploy/ (not docker/) because the repo's .gitattributes marks the
+# entire docker/ directory as export-ignore, which strips it from git archive
+# snapshots used by PaaS builders like Railway.
+COPY --chmod=755 deploy/init-sites.sh /usr/local/bin/init-sites.sh
 
 # Demo-data seeder + repro test (run via `railway shell --service openemr` post-deploy)
 COPY contrib/util/demo /var/www/localhost/htdocs/openemr/contrib/util/demo
