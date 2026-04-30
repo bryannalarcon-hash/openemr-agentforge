@@ -1,0 +1,7 @@
+{
+  "id": "demo-custom-judge",
+  "description": "Custom judge: actual length must equal expected number.",
+  "input": "abcdef",
+  "expected": 6,
+  "judge": "custom"
+}

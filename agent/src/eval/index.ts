@@ -47,9 +47,11 @@ export {
   type EvalRunner,
   type ExecuteFn,
   type ExecuteResult,
+  type JudgeSelector,
   type RunnerOptions,
   CancelledError,
   DefaultEvalRunner,
+  judgeSelector,
 } from './runner.ts';
 
 export {

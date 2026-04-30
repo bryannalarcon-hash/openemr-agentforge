@@ -23,13 +23,19 @@ import {
   reportToJUnit,
   reportToMarkdown,
 } from './reporter.ts';
-import { DefaultEvalRunner, type EvalRunner, type ExecuteFn, type RunnerOptions } from './runner.ts';
+import {
+  DefaultEvalRunner,
+  type EvalRunner,
+  type ExecuteFn,
+  type JudgeSelector,
+  type RunnerOptions,
+} from './runner.ts';
 
 export interface CliRegistration<I = unknown, E = unknown> {
   readonly name: string;
   readonly cases: ReadonlyArray<EvalCase<I, E>> | string;
   readonly execute: ExecuteFn<I>;
-  readonly judge: JudgeFn;
+  readonly judge: JudgeFn | JudgeSelector<I, E>;
   readonly reportsDir?: string;
   readonly tracer?: Tracer;
   readonly costModel?: string;
@@ -116,4 +122,31 @@ export async function runCli<I, E>(
 export function relativeToScript(scriptUrl: string, ...segments: string[]): string {
   const here = dirname(new URL(scriptUrl).pathname);
   return resolve(here, ...segments);
+}
+
+/**
+ * Generic dispatcher used by `npm run eval -- --name=<suite>`. By
+ * convention each suite ships an entry point at
+ * `tests/eval/<name>/runner.ts` that calls `runCli({...})`. We just load
+ * that module and let it run. Subsystems that prefer their own
+ * dedicated `npm run eval:<name>` scripts can ignore this shim.
+ */
+async function dispatchByName(): Promise<void> {
+  const argv = process.argv.slice(2);
+  const nameArg = argv.find((a) => a.startsWith('--name='));
+  if (!nameArg) {
+    process.stderr.write('eval: missing --name=<suite>\n');
+    process.exit(2);
+  }
+  const name = nameArg.slice('--name='.length);
+  const target = resolve(process.cwd(), `tests/eval/${name}/runner.ts`);
+  await import(target);
+}
+
+const isMainModule = import.meta.url === `file://${process.argv[1]}`;
+if (isMainModule) {
+  dispatchByName().catch((err) => {
+    process.stderr.write(`eval dispatcher failed: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
 }

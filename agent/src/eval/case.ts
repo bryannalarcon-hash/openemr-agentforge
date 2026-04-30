@@ -29,12 +29,13 @@ export interface EvalCase<Input = unknown, Expected = unknown> {
 export class EvalCaseValidationError extends Error {
   public override readonly name = 'EvalCaseValidationError';
   public readonly code = 'EVAL_CASE_INVALID';
+  public readonly file: string;
+  public readonly reason: string;
 
-  constructor(
-    public readonly file: string,
-    public readonly reason: string,
-  ) {
+  constructor(file: string, reason: string) {
     super(`Invalid eval case in ${file}: ${reason}`);
+    this.file = file;
+    this.reason = reason;
   }
 }
 

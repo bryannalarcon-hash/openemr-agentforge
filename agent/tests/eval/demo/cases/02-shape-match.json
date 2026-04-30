@@ -1,0 +1,7 @@
+{
+  "id": "demo-shape-match",
+  "description": "Builder returns object with required fields plus extras (extras ignored).",
+  "input": { "patient": "elena" },
+  "expected": { "name": "Elena Rivera", "age": 58, "active": true },
+  "judge": "shape-match"
+}

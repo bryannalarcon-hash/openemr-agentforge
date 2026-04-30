@@ -1,0 +1,8 @@
+{
+  "id": "demo-cost-tracked",
+  "description": "Execute reports token usage; harness computes cost under budget.",
+  "input": "tokens=1000",
+  "expected": "ok",
+  "judge": "string-equal",
+  "budget": { "maxCostUsd": 1.0 }
+}

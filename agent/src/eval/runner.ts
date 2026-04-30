@@ -56,6 +56,30 @@ export interface RunnerOptions {
   readonly costModel?: string;
 }
 
+/**
+ * Per-case judge selector. Unlike a bare arrow function, this carries a
+ * brand so `run()` can unambiguously distinguish a `JudgeFn` (verdict
+ * function) from a per-case selector (returns a `JudgeFn`).
+ */
+export interface JudgeSelector<I = unknown, E = unknown> {
+  readonly __isJudgeSelector: true;
+  select(kase: EvalCase<I, E>): JudgeFn;
+}
+
+export function judgeSelector<I = unknown, E = unknown>(
+  fn: (kase: EvalCase<I, E>) => JudgeFn,
+): JudgeSelector<I, E> {
+  return { __isJudgeSelector: true, select: fn };
+}
+
+function isJudgeSelector(value: unknown): value is JudgeSelector {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { __isJudgeSelector?: unknown }).__isJudgeSelector === true
+  );
+}
+
 export class CancelledError extends Error {
   public override readonly name = 'CancelledError';
   public readonly code = 'CANCELLED';
@@ -79,7 +103,7 @@ export interface EvalRunner {
   run<I, E>(
     cases: ReadonlyArray<EvalCase<I, E>>,
     execute: ExecuteFn<I>,
-    judge: JudgeFn,
+    judge: JudgeFn | JudgeSelector<I, E>,
     options?: RunnerOptions,
   ): Promise<EvalReport>;
 }
@@ -88,7 +112,7 @@ export class DefaultEvalRunner implements EvalRunner {
   async run<I, E>(
     cases: ReadonlyArray<EvalCase<I, E>>,
     execute: ExecuteFn<I>,
-    judge: JudgeFn,
+    judge: JudgeFn | JudgeSelector<I, E>,
     options: RunnerOptions = {},
   ): Promise<EvalReport> {
     const suite = options.suite ?? 'unnamed';
@@ -140,7 +164,10 @@ export class DefaultEvalRunner implements EvalRunner {
         } else {
           output = raw;
         }
-        outcome = await judge(output, c.expected);
+        const judgeFn: JudgeFn = isJudgeSelector(judge)
+          ? (judge as JudgeSelector<I, E>).select(c)
+          : (judge as JudgeFn);
+        outcome = await judgeFn(output, c.expected);
         if (outcome.tokensUsed && outcome.tokensUsed > 0) {
           tokensUsed += outcome.tokensUsed;
           costUsd += computeCostUsd({

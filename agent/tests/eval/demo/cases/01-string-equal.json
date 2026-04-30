@@ -1,0 +1,7 @@
+{
+  "id": "demo-string-equal",
+  "description": "Echo function returns the input string verbatim.",
+  "input": "hello world",
+  "expected": "hello world",
+  "judge": "string-equal"
+}

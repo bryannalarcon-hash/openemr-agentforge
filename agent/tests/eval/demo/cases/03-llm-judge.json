@@ -1,0 +1,8 @@
+{
+  "id": "demo-llm-judge",
+  "description": "MockJudgeLlm returns true by default; harness must surface the verdict.",
+  "input": "Summarize patient",
+  "expected": "Anything semantically reasonable.",
+  "judge": "llm",
+  "budget": { "maxLatencyMs": 1000 }
+}
