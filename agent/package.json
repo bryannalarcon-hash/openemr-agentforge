@@ -25,7 +25,9 @@
     "eval:fhir": "node --experimental-strip-types --no-warnings tests/eval/fhir/runner.ts",
     "eval:http": "node --experimental-strip-types --no-warnings tests/eval/http/runner.ts",
     "eval:prewarm": "node --experimental-strip-types --no-warnings tests/eval/prewarm/runner.ts",
-    "eval:orchestrator": "node --experimental-strip-types --no-warnings tests/eval/orchestrator/runner.ts"
+    "eval:orchestrator": "node --experimental-strip-types --no-warnings tests/eval/orchestrator/runner.ts",
+    "eval:e2e": "node --experimental-strip-types --no-warnings tests/eval/e2e/runner.ts",
+    "eval:all": "npm run eval:types && npm run eval:demo && npm run eval:knowledge && npm run eval:cache && npm run eval:verify && npm run eval:observability && npm run eval:tools && npm run eval:fhir && npm run eval:http && npm run eval:prewarm && npm run eval:orchestrator && npm run eval:e2e"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.91.1",
