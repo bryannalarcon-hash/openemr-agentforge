@@ -17,13 +17,20 @@
     "eval:demo": "node --experimental-strip-types --no-warnings tests/eval/demo/runner.ts",
     "eval": "node --experimental-strip-types --no-warnings src/eval/cli.ts",
     "eval:knowledge": "node --experimental-strip-types --no-warnings tests/eval/knowledge/runner.ts",
-    "eval:deploy": "node --experimental-strip-types --no-warnings tests/eval/deploy/runner.ts"
+    "eval:deploy": "node --experimental-strip-types --no-warnings tests/eval/deploy/runner.ts",
+    "eval:cache": "node --experimental-strip-types --no-warnings tests/eval/cache/runner.ts"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.91.1",
     "@types/express": "^4.17.21",
+    "@types/ioredis-mock": "^8.2.7",
     "@types/node": "^20.11.0",
     "express": "^4.21.0",
+    "ioredis-mock": "^8.13.1",
     "typescript": "^5.5.0"
+  },
+  "dependencies": {
+    "ioredis": "^5.10.1",
+    "pino": "^10.3.1"
   }
 }
