@@ -1,0 +1,7 @@
+{
+  "id": "negative-002",
+  "description": "monitoringLabsForDrug returns empty array for unknown drug",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "99999999" },
+  "expected": [],
+  "judge": "shape-match"
+}

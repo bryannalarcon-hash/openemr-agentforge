@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-002",
+  "description": "warfarin (11289) monitoring includes INR (34714-6)",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "11289" },
+  "expected": "has-loinc-34714-6",
+  "judge": "custom"
+}

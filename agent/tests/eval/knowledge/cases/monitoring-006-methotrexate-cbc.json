@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-006",
+  "description": "methotrexate alias monitoring includes WBC (6690-2)",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "methotrexate" },
+  "expected": "has-loinc-6690-2",
+  "judge": "custom"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-007",
+  "description": "clozapine alias monitoring includes ANC (751-8)",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "clozapine" },
+  "expected": "has-loinc-751-8",
+  "judge": "custom"
+}

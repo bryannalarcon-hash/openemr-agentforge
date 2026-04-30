@@ -1,0 +1,7 @@
+{
+  "id": "loinc-008",
+  "description": "resolveLoinc('creatinine') returns LOINC 2160-0",
+  "input": { "fn": "resolveLoinc", "arg": "creatinine" },
+  "expected": { "code": "2160-0" },
+  "judge": "shape-match"
+}

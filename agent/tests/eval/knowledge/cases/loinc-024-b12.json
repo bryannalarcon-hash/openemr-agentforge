@@ -1,0 +1,7 @@
+{
+  "id": "loinc-024",
+  "description": "resolveLoinc('B12') returns LOINC 2132-9",
+  "input": { "fn": "resolveLoinc", "arg": "B12" },
+  "expected": { "code": "2132-9" },
+  "judge": "shape-match"
+}

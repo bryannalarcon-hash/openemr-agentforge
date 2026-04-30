@@ -15,7 +15,8 @@
     "test:contracts": "tsc -p tsconfig.json --noEmit && node --test --experimental-strip-types --no-warnings tests/unit/types/contracts.types-test.ts",
     "eval:types": "node --experimental-strip-types --no-warnings tests/eval/types/runner.ts",
     "eval:demo": "node --experimental-strip-types --no-warnings tests/eval/demo/runner.ts",
-    "eval": "node --experimental-strip-types --no-warnings src/eval/cli.ts"
+    "eval": "node --experimental-strip-types --no-warnings src/eval/cli.ts",
+    "eval:knowledge": "node --experimental-strip-types --no-warnings tests/eval/knowledge/runner.ts"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.91.1",

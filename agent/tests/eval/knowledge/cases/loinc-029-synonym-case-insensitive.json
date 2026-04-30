@@ -1,0 +1,7 @@
+{
+  "id": "loinc-029",
+  "description": "resolveLoinc is case-insensitive: 'inr' same as 'INR'",
+  "input": { "fn": "resolveLoinc", "arg": "inr" },
+  "expected": { "code": "34714-6" },
+  "judge": "shape-match"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "maxdose-001",
+  "description": "metformin (6809) max dose is 2550 mg/day",
+  "input": { "fn": "maxDoseFor", "arg": "6809" },
+  "expected": { "drugName": "Metformin", "maxDailyDose": { "value": 2550, "unit": "mg/day" } },
+  "judge": "shape-match"
+}

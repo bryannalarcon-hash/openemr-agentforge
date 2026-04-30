@@ -1,0 +1,7 @@
+{
+  "id": "loinc-023",
+  "description": "resolveLoinc('vitamin D') returns LOINC 14635-7",
+  "input": { "fn": "resolveLoinc", "arg": "vitamin D" },
+  "expected": { "code": "14635-7" },
+  "judge": "shape-match"
+}

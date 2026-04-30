@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-004",
+  "description": "atorvastatin alias monitoring includes ALT (1742-6)",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "atorvastatin" },
+  "expected": "has-loinc-1742-6",
+  "judge": "custom"
+}

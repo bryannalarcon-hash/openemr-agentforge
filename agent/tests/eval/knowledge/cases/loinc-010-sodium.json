@@ -1,0 +1,7 @@
+{
+  "id": "loinc-010",
+  "description": "resolveLoinc('sodium') returns LOINC 2947-0",
+  "input": { "fn": "resolveLoinc", "arg": "sodium" },
+  "expected": { "code": "2947-0" },
+  "judge": "shape-match"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "loinc-001",
+  "description": "resolveLoinc('A1C') returns LOINC 4548-4",
+  "input": { "fn": "resolveLoinc", "arg": "A1C" },
+  "expected": { "code": "4548-4", "display": "Hemoglobin A1c/Hemoglobin.total in Blood" },
+  "judge": "shape-match"
+}

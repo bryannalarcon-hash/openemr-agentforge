@@ -1,0 +1,7 @@
+{
+  "id": "loinc-007",
+  "description": "resolveLoinc('BUN') returns LOINC 3094-0",
+  "input": { "fn": "resolveLoinc", "arg": "BUN" },
+  "expected": { "code": "3094-0" },
+  "judge": "shape-match"
+}

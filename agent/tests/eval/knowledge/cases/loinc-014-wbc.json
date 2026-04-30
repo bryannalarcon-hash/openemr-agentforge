@@ -1,0 +1,7 @@
+{
+  "id": "loinc-014",
+  "description": "resolveLoinc('WBC') resolves to a WBC code",
+  "input": { "fn": "resolveLoinc", "arg": "WBC" },
+  "expected": { "code": "6690-2" },
+  "judge": "shape-match"
+}

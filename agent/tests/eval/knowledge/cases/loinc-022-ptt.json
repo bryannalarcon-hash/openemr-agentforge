@@ -1,0 +1,7 @@
+{
+  "id": "loinc-022",
+  "description": "resolveLoinc('PTT') returns aPTT LOINC 3173-2",
+  "input": { "fn": "resolveLoinc", "arg": "PTT" },
+  "expected": { "code": "3173-2" },
+  "judge": "shape-match"
+}

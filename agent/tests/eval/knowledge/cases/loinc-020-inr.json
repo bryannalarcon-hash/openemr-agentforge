@@ -1,0 +1,7 @@
+{
+  "id": "loinc-020",
+  "description": "resolveLoinc('INR') returns LOINC 34714-6",
+  "input": { "fn": "resolveLoinc", "arg": "INR" },
+  "expected": { "code": "34714-6" },
+  "judge": "shape-match"
+}

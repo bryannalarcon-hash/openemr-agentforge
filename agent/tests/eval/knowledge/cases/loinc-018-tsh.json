@@ -1,0 +1,7 @@
+{
+  "id": "loinc-018",
+  "description": "resolveLoinc('TSH') returns LOINC 3016-3",
+  "input": { "fn": "resolveLoinc", "arg": "TSH" },
+  "expected": { "code": "3016-3" },
+  "judge": "shape-match"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "loinc-015",
+  "description": "resolveLoinc('hemoglobin') returns CBC hemoglobin code 718-7",
+  "input": { "fn": "resolveLoinc", "arg": "hemoglobin" },
+  "expected": { "code": "718-7" },
+  "judge": "shape-match"
+}

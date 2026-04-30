@@ -1,0 +1,7 @@
+{
+  "id": "loinc-019",
+  "description": "resolveLoinc('free T4') returns LOINC 3024-7",
+  "input": { "fn": "resolveLoinc", "arg": "free T4" },
+  "expected": { "code": "3024-7" },
+  "judge": "shape-match"
+}

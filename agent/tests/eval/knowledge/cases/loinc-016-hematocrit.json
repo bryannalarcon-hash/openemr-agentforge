@@ -1,0 +1,7 @@
+{
+  "id": "loinc-016",
+  "description": "resolveLoinc('hematocrit') returns LOINC 4544-3",
+  "input": { "fn": "resolveLoinc", "arg": "hematocrit" },
+  "expected": { "code": "4544-3" },
+  "judge": "shape-match"
+}

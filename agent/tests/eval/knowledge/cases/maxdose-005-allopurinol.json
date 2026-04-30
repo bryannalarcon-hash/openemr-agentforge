@@ -1,0 +1,7 @@
+{
+  "id": "maxdose-005",
+  "description": "allopurinol alias max dose is 800 mg/day",
+  "input": { "fn": "maxDoseFor", "arg": "allopurinol" },
+  "expected": { "maxDailyDose": { "value": 800, "unit": "mg/day" } },
+  "judge": "shape-match"
+}

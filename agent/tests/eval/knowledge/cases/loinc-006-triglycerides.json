@@ -1,0 +1,7 @@
+{
+  "id": "loinc-006",
+  "description": "resolveLoinc('triglycerides') returns LOINC 2571-8",
+  "input": { "fn": "resolveLoinc", "arg": "triglycerides" },
+  "expected": { "code": "2571-8" },
+  "judge": "shape-match"
+}

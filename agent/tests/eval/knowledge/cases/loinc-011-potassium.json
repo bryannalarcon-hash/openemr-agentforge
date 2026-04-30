@@ -1,0 +1,7 @@
+{
+  "id": "loinc-011",
+  "description": "resolveLoinc('potassium') returns LOINC 2823-3",
+  "input": { "fn": "resolveLoinc", "arg": "potassium" },
+  "expected": { "code": "2823-3" },
+  "judge": "shape-match"
+}

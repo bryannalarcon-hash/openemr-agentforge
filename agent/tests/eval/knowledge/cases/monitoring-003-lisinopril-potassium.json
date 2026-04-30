@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-003",
+  "description": "lisinopril alias monitoring includes potassium (2823-3)",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "lisinopril" },
+  "expected": "has-loinc-2823-3",
+  "judge": "custom"
+}

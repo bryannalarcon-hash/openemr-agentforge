@@ -1,0 +1,7 @@
+{
+  "id": "loinc-013",
+  "description": "resolveLoinc('calcium') returns LOINC 17861-6",
+  "input": { "fn": "resolveLoinc", "arg": "calcium" },
+  "expected": { "code": "17861-6" },
+  "judge": "shape-match"
+}

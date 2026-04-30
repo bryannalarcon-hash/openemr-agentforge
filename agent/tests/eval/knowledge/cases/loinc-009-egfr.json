@@ -1,0 +1,7 @@
+{
+  "id": "loinc-009",
+  "description": "resolveLoinc('eGFR') returns LOINC 33914-3",
+  "input": { "fn": "resolveLoinc", "arg": "eGFR" },
+  "expected": { "code": "33914-3" },
+  "judge": "shape-match"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "loinc-030",
+  "description": "resolveLoinc('glycated hemoglobin') synonym resolves to A1C code",
+  "input": { "fn": "resolveLoinc", "arg": "glycated hemoglobin" },
+  "expected": { "code": "4548-4", "display": "Hemoglobin A1c/Hemoglobin.total in Blood" },
+  "judge": "shape-match"
+}

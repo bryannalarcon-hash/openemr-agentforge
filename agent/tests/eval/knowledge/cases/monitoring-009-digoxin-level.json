@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-009",
+  "description": "digoxin (3527) monitoring includes digoxin level (3968-5)",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "3527" },
+  "expected": "has-loinc-3968-5",
+  "judge": "custom"
+}

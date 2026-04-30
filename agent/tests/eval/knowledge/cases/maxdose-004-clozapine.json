@@ -1,0 +1,7 @@
+{
+  "id": "maxdose-004",
+  "description": "clozapine alias max dose is 900 mg/day",
+  "input": { "fn": "maxDoseFor", "arg": "clozapine" },
+  "expected": { "maxDailyDose": { "value": 900, "unit": "mg/day" } },
+  "judge": "shape-match"
+}

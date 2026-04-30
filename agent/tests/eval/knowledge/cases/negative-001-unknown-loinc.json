@@ -1,0 +1,7 @@
+{
+  "id": "negative-001",
+  "description": "resolveLoinc returns null for unknown lab name",
+  "input": { "fn": "resolveLoinc", "arg": "zzz-not-a-lab" },
+  "expected": null,
+  "judge": "shape-match"
+}

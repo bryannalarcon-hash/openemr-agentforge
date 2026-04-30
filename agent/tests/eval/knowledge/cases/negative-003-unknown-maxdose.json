@@ -1,0 +1,7 @@
+{
+  "id": "negative-003",
+  "description": "maxDoseFor returns null for unknown drug",
+  "input": { "fn": "maxDoseFor", "arg": "zzz-not-a-drug" },
+  "expected": null,
+  "judge": "shape-match"
+}

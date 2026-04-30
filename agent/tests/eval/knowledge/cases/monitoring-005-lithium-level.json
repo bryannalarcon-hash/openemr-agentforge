@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-005",
+  "description": "lithium (6448) monitoring includes lithium level (3663-2)",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "6448" },
+  "expected": "has-loinc-3663-2",
+  "judge": "custom"
+}

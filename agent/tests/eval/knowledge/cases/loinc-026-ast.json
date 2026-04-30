@@ -1,0 +1,7 @@
+{
+  "id": "loinc-026",
+  "description": "resolveLoinc('AST') returns LOINC 1920-8",
+  "input": { "fn": "resolveLoinc", "arg": "AST" },
+  "expected": { "code": "1920-8" },
+  "judge": "shape-match"
+}

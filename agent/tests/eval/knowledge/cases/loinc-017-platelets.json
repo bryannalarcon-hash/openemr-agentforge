@@ -1,0 +1,7 @@
+{
+  "id": "loinc-017",
+  "description": "resolveLoinc('platelets') returns LOINC 777-3",
+  "input": { "fn": "resolveLoinc", "arg": "platelets" },
+  "expected": { "code": "777-3" },
+  "judge": "shape-match"
+}

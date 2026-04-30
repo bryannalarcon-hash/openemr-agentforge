@@ -1,0 +1,7 @@
+{
+  "id": "maxdose-002",
+  "description": "atorvastatin alias max dose is 80 mg/day",
+  "input": { "fn": "maxDoseFor", "arg": "atorvastatin" },
+  "expected": { "maxDailyDose": { "value": 80, "unit": "mg/day" } },
+  "judge": "shape-match"
+}

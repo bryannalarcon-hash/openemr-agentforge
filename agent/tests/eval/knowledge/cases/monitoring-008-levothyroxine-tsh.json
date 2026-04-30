@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-008",
+  "description": "levothyroxine alias monitoring includes TSH (3016-3)",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "levothyroxine" },
+  "expected": "has-loinc-3016-3",
+  "judge": "custom"
+}

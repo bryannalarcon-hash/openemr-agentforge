@@ -1,0 +1,7 @@
+{
+  "id": "loinc-012",
+  "description": "resolveLoinc('bicarb') returns LOINC 2028-9",
+  "input": { "fn": "resolveLoinc", "arg": "bicarb" },
+  "expected": { "code": "2028-9" },
+  "judge": "shape-match"
+}

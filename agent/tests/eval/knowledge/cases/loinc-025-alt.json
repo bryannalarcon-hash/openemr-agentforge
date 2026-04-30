@@ -1,0 +1,7 @@
+{
+  "id": "loinc-025",
+  "description": "resolveLoinc('ALT') returns LOINC 1742-6",
+  "input": { "fn": "resolveLoinc", "arg": "ALT" },
+  "expected": { "code": "1742-6" },
+  "judge": "shape-match"
+}

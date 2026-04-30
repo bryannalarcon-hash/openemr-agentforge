@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-010",
+  "description": "valproate alias monitoring includes valproate level (4092-3)",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "valproate" },
+  "expected": "has-loinc-4092-3",
+  "judge": "custom"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "loinc-027",
+  "description": "resolveLoinc('alk phos') alias for alkaline phosphatase",
+  "input": { "fn": "resolveLoinc", "arg": "alk phos" },
+  "expected": { "code": "6768-6" },
+  "judge": "shape-match"
+}

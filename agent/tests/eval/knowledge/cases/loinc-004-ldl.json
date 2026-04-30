@@ -1,0 +1,7 @@
+{
+  "id": "loinc-004",
+  "description": "resolveLoinc('LDL') returns LOINC 2089-1",
+  "input": { "fn": "resolveLoinc", "arg": "LDL" },
+  "expected": { "code": "2089-1" },
+  "judge": "shape-match"
+}

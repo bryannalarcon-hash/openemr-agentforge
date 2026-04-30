@@ -1,0 +1,7 @@
+{
+  "id": "loinc-021",
+  "description": "resolveLoinc('PT') returns prothrombin time LOINC 5902-2",
+  "input": { "fn": "resolveLoinc", "arg": "PT" },
+  "expected": { "code": "5902-2" },
+  "judge": "shape-match"
+}

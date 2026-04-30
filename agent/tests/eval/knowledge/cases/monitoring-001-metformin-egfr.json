@@ -1,0 +1,7 @@
+{
+  "id": "monitoring-001",
+  "description": "metformin (6809) monitoring includes eGFR",
+  "input": { "fn": "monitoringLabsForDrug", "arg": "6809" },
+  "expected": "has-loinc-33914-3",
+  "judge": "custom"
+}

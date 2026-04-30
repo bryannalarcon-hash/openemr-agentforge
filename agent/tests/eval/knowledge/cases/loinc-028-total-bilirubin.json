@@ -1,0 +1,7 @@
+{
+  "id": "loinc-028",
+  "description": "resolveLoinc('total bilirubin') returns LOINC 1975-2",
+  "input": { "fn": "resolveLoinc", "arg": "total bilirubin" },
+  "expected": { "code": "1975-2" },
+  "judge": "shape-match"
+}

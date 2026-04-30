@@ -1,0 +1,7 @@
+{
+  "id": "loinc-005",
+  "description": "resolveLoinc('HDL') returns LOINC 2085-9",
+  "input": { "fn": "resolveLoinc", "arg": "HDL" },
+  "expected": { "code": "2085-9" },
+  "judge": "shape-match"
+}

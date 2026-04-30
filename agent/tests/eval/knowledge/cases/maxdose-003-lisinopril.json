@@ -1,0 +1,7 @@
+{
+  "id": "maxdose-003",
+  "description": "lisinopril (29046) max dose is 80 mg/day",
+  "input": { "fn": "maxDoseFor", "arg": "29046" },
+  "expected": { "maxDailyDose": { "value": 80, "unit": "mg/day" } },
+  "judge": "shape-match"
+}
