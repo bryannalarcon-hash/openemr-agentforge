@@ -48,6 +48,7 @@ export interface Config {
     readonly apiKey: string;
     readonly model: string;
     readonly maxTokens: number;
+    readonly baseUrl: string | undefined;
   };
   readonly langfuse: {
     readonly baseUrl: string | undefined;
@@ -197,13 +198,14 @@ export function loadConfig(options: LoadConfigOptions = {}): Config {
 
   const model = readString(env, 'ANTHROPIC_MODEL', 'claude-sonnet-4-5', false, allowMissing);
   const maxTokens = readInt(env, 'ANTHROPIC_MAX_TOKENS', 4096);
+  const anthropicBaseUrl = readOptional(env, 'ANTHROPIC_BASE_URL');
   const bundleTtl = readInt(env, 'BUNDLE_TTL_SECONDS', 600);
 
   return {
     openemr: { baseUrl: safeBaseUrl, tokenUrl, introspectUrl },
     oauth: { clientId, clientSecret },
     redis: { url: redisUrl, useMock: useMockRedis },
-    anthropic: { apiKey, model, maxTokens },
+    anthropic: { apiKey, model, maxTokens, baseUrl: anthropicBaseUrl },
     langfuse: {
       baseUrl: langfuseBaseUrl,
       publicKey: langfusePublicKey,
