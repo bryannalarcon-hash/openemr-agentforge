@@ -3,14 +3,18 @@
 /**
  * Clinical Co-Pilot Module Bootstrap class.
  *
- * Registers a listener on SectionEvent::EVENT_HANDLE so that the Co-Pilot
- * panel card is injected into the patient-summary right rail ('secondary'
- * section) on every clinical chart open.  The panel is absent on all
- * non-clinical pages because SectionEvent is dispatched only from
- * interface/patient_file/summary/demographics.php.
+ * Registers a listener on MenuEvent::MENU_UPDATE to inject a "Clinical Co-Pilot"
+ * entry under the Miscellaneous top-level menu item.  When clicked, the menu
+ * item triggers OpenEMR's navigateTab() JS API to open the chat UI as a named
+ * bottom tab ("ccp") — the same mechanism Calendar and Messages use.
  *
- * Pattern mirrors oe-module-dashboard-context/src/Bootstrap.php and the
- * PortalCard in src/Patient/Cards/PortalCard.php.
+ * The old right-rail SectionEvent listener has been removed.  The chat UI now
+ * lives exclusively as a standalone tab page at
+ * public/tab.php (served over the module's public/ web path).
+ *
+ * Pattern mirrors how other modules hook into the menu:
+ *   src/Menu/MenuEvent.php  MENU_UPDATE event
+ *   src/Menu/MainMenuRole.php  getMenu() dispatch
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -23,13 +27,9 @@ declare(strict_types=1);
 
 namespace OpenEMR\Modules\ClinicalCopilot;
 
-use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Core\OEGlobalsBag;
-use OpenEMR\Events\Core\TwigEnvironmentEvent;
-use OpenEMR\Events\Patient\Summary\Card\CardModel;
-use OpenEMR\Events\Patient\Summary\Card\SectionEvent;
+use OpenEMR\Menu\MenuEvent;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
-use Twig\Loader\FilesystemLoader;
 
 class Bootstrap
 {
@@ -37,21 +37,24 @@ class Bootstrap
     public const MODULE_NAME = 'oe-module-clinical-copilot';
 
     /**
-     * ACL gate: only clinicians may view the Co-Pilot panel.
-     * Portal users are excluded per ARCHITECTURE.md §4.7.1.
+     * Tab name (target frame name) used by navigateTab().
+     * Must be unique across all tabs; short alphanumeric string.
      */
-    private const ACL_CATEGORY = 'patients';
-    private const ACL_SUBCATEGORY = 'demo';
+    public const TAB_NAME = 'ccp';
+
+    /**
+     * Sequential number used for the seq field when inserting a default_open_tabs
+     * row.  Pick a high number so the Co-Pilot tab sorts last among defaults.
+     */
+    public const DEFAULT_TAB_SEQ = 90;
 
     private readonly string $moduleWebPath;
-    private readonly string $moduleDiskPath;
 
     public function __construct(
         private readonly EventDispatcherInterface $eventDispatcher
     ) {
         $this->moduleWebPath = OEGlobalsBag::getInstance()->getWebRoot()
             . self::MODULE_INSTALLATION_PATH;
-        $this->moduleDiskPath = __DIR__;
     }
 
     /**
@@ -59,108 +62,61 @@ class Bootstrap
      */
     public function subscribeToEvents(): void
     {
-        $this->registerTwigTemplates();
-        $this->registerPanelCard();
+        $this->registerMenuEntry();
     }
 
     /**
-     * Register the module's templates directory with the Twig loader so that
-     * the template file referenced by the CardModel is resolvable.
-     * Pattern mirrors oe-module-comlink-telehealth/src/Bootstrap.php.
+     * Listen on MenuEvent::MENU_UPDATE and inject a "Clinical Co-Pilot" item
+     * into the "Miscellaneous" top-level group.
+     *
+     * The item's url field is a javascript: pseudo-URL that calls the global
+     * navigateTab() function (defined in tabs_view_model.js) to open or
+     * focus the chat tab without a page reload.
      */
-    public function registerTwigTemplates(): void
+    public function registerMenuEntry(): void
     {
         $this->eventDispatcher->addListener(
-            TwigEnvironmentEvent::EVENT_CREATED,
-            $this->addTemplateOverrideLoader(...)
+            MenuEvent::MENU_UPDATE,
+            $this->addCopilotMenuItem(...)
         );
     }
 
     /**
-     * @param TwigEnvironmentEvent $event
-     */
-    public function addTemplateOverrideLoader(TwigEnvironmentEvent $event): void
-    {
-        $twig = $event->getTwigEnvironment();
-        $loader = $twig->getLoader();
-        if ($loader instanceof FilesystemLoader) {
-            $loader->addPath($this->moduleDiskPath . '/templates');
-        }
-    }
-
-    /**
-     * Register the panel card listener on the section-render event.
-     * The listener adds the Co-Pilot card only when the 'secondary' section
-     * (right rail) is being rendered.
-     */
-    public function registerPanelCard(): void
-    {
-        $this->eventDispatcher->addListener(
-            SectionEvent::EVENT_HANDLE,
-            $this->addCopilotCardToSection(...)
-        );
-    }
-
-    /**
-     * Listener: inject the Co-Pilot iframe card into the right-rail section.
+     * Listener: inject the Co-Pilot menu entry.
      *
-     * @param SectionEvent $event
-     * @return SectionEvent
+     * @param MenuEvent $event
+     * @return MenuEvent
      */
-    public function addCopilotCardToSection(SectionEvent $event): SectionEvent
+    public function addCopilotMenuItem(MenuEvent $event): MenuEvent
     {
-        if ($event->getSection() !== 'secondary') {
-            return $event;
-        }
+        $menu = $event->getMenu();
 
-        // Only render for users who have clinical (demo) access.
-        // Portal users never reach this path, but we guard defensively.
-        if (!AclMain::aclCheckCore(self::ACL_CATEGORY, self::ACL_SUBCATEGORY)) {
-            return $event;
-        }
+        // Build the tab URL — resolves to the module's public/tab.php page which
+        // is a self-contained full-frame version of the chat UI.
+        $tabUrl = $this->moduleWebPath . '/public/tab.php';
 
-        $panelCard = $this->buildPanelCard();
-        $event->addCard($panelCard);
-
-        return $event;
-    }
-
-    /**
-     * Build the CardModel that wraps the Co-Pilot iframe.
-     *
-     * The iframe src points to public/panel.html with SMART launch params
-     * embedded as query-string arguments so panel.js can initiate the
-     * SMART authorization-code handshake on first load.
-     */
-    private function buildPanelCard(): CardModel
-    {
-        // Retrieve the current patient id from OpenEMR session globals.
-        // $GLOBALS['pid'] is set by the demographics page before any module
-        // listeners run.
-        $pid = (int) ($GLOBALS['pid'] ?? 0);
-
-        $fhirBase = OEGlobalsBag::getInstance()->getWebRoot() . '/apis/default/fhir';
-
-        $panelUrl = $this->moduleWebPath . '/public/panel.html'
-            . '?pid=' . rawurlencode((string) $pid)
-            . '&iss=' . rawurlencode($fhirBase)
-            . '&launch=' . rawurlencode('copilot-' . $pid);
-
-        $opts = [
-            'acl'                => [self::ACL_CATEGORY, self::ACL_SUBCATEGORY],
-            'identifier'         => 'clinical_copilot',
-            'title'              => xl('Clinical Co-Pilot'),
-            'add'                => false,
-            'edit'               => false,
-            'collapse'           => true,
-            'initiallyCollapsed' => false,
-            'templateFile'       => 'clinical-copilot/panel-card.html.twig',
-            'templateVariables'  => [
-                'panelUrl' => $panelUrl,
-                'pid'      => $pid,
-            ],
+        // The menu item uses navigateTab() which is defined in tabs_view_model.js
+        // and is available on the top frame.  The target name "ccp" uniquely
+        // identifies this tab; navigateTab() will reuse it if already open.
+        $copilotItem = (object) [
+            'label'       => xl('Clinical Co-Pilot'),
+            'menu_id'     => 'ccp0',
+            'target'      => self::TAB_NAME,
+            'url'         => $tabUrl,
+            'children'    => [],
+            'requirement' => 0,
+            'acl_req'     => ['patients', 'demo'],
         ];
 
-        return new CardModel($opts);
+        // Walk the top-level menu array and append to "Miscellaneous".
+        foreach ($menu as $topItem) {
+            if (isset($topItem->label) && $topItem->label === 'Miscellaneous') {
+                $topItem->children[] = $copilotItem;
+                break;
+            }
+        }
+
+        $event->setMenu($menu);
+        return $event;
     }
 }
