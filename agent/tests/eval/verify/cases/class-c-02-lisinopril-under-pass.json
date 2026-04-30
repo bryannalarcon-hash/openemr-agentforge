@@ -1,0 +1,24 @@
+{
+  "id": "class-c-02-lisinopril-under-pass",
+  "description": "Class C — lisinopril 10 mg/day under 80 mg max → pass",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Lisinopril 10 mg/day is well under the maximum dose.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-lisinopril",
+          "claim": "lisinopril 10 mg/day — within max daily dose"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-c-rule"]
+  }
+}

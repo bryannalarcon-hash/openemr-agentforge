@@ -1,0 +1,25 @@
+{
+  "id": "class-a-05-status-fail",
+  "description": "Class A — claim says 'stopped' but MedicationRequest.status is 'active'",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Metformin appears stopped per the medication list.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-metformin",
+          "claim": "status: stopped",
+          "field": "status"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": false,
+    "failureCount": 1,
+    "failureReasons": ["field_mismatch"]
+  }
+}

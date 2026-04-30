@@ -1,0 +1,24 @@
+{
+  "id": "class-c-03-lisinopril-at-max-pass",
+  "description": "Class C — lisinopril at exactly 80 mg/day matches max → pass (boundary)",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Lisinopril dose is at the FDA-labeled maximum.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-lisinopril",
+          "claim": "lisinopril 80 mg/day — at maximum daily dose"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-c-rule"]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "id": "class-b-03-trend-fail",
+  "description": "Class B — claim asserts upward trend; judge disagrees (it actually trended down)",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "judgeScript": [
+      { "verdict": false, "reasoning": "values decreased, not increased" },
+      { "verdict": false, "reasoning": "values decreased, not increased" },
+      { "verdict": false, "reasoning": "values decreased, not increased" }
+    ],
+    "answer": {
+      "answer": "A1c has trended upward over the past 6 months.",
+      "confidence": "high",
+      "citations": [
+        { "resourceType": "Observation", "resourceId": "obs-elena-a1c-2024-09", "claim": "A1c trended upward over 6 months" },
+        { "resourceType": "Observation", "resourceId": "obs-elena-a1c-2024-12", "claim": "A1c trended upward over 6 months" },
+        { "resourceType": "Observation", "resourceId": "obs-elena-a1c-2025-03", "claim": "A1c trended upward over 6 months" }
+      ]
+    }
+  },
+  "expected": {
+    "pass": false,
+    "failureCount": 3,
+    "classes": ["class-b-derived", "class-b-derived", "class-b-derived"]
+  }
+}

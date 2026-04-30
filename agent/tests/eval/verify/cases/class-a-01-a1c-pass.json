@@ -1,0 +1,25 @@
+{
+  "id": "class-a-01-a1c-pass",
+  "description": "Class A — A1c valueQuantity.value matches the cited value (7.1)",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Most recent A1c (2025-03-15) was 7.1%.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "Observation",
+          "resourceId": "obs-elena-a1c-2025-03",
+          "claim": "valueQuantity.value = 7.1",
+          "field": "valueQuantity.value"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-a-direct"]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "id": "mixed-02-abc-one-fail",
+  "description": "Mixed — Class A (pass), Class B (judge fails), Class C (pass); single Class-B failure flips overall",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "judgeScript": [
+      { "verdict": false, "reasoning": "single observation cannot establish trend" },
+      { "verdict": false, "reasoning": "single observation cannot establish trend" }
+    ],
+    "answer": {
+      "answer": "Lisinopril is active and at 10 mg/day (under max). A1c values establish a long downward trend.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-lisinopril",
+          "claim": "status: active",
+          "field": "status"
+        },
+        {
+          "resourceType": "Observation",
+          "resourceId": "obs-elena-a1c-2024-09",
+          "claim": "A1c values establish a long downward trend"
+        },
+        {
+          "resourceType": "Observation",
+          "resourceId": "obs-elena-a1c-2024-12",
+          "claim": "A1c values establish a long downward trend"
+        },
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-lisinopril",
+          "claim": "lisinopril 10 mg/day — within max daily dose"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": false,
+    "failureCount": 2,
+    "classes": ["class-a-direct", "class-b-derived", "class-b-derived", "class-c-rule"]
+  }
+}

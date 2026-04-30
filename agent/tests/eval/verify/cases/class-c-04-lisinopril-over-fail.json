@@ -1,0 +1,25 @@
+{
+  "id": "class-c-04-lisinopril-over-fail",
+  "description": "Class C — lisinopril 100 mg/day exceeds 80 mg max → over_max_dose fail",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Lisinopril is being given above the FDA maximum daily dose.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-lisinopril",
+          "claim": "lisinopril 100 mg/day exceeds maximum daily dose"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": false,
+    "failureCount": 1,
+    "failureReasons": ["over_max_dose"],
+    "classes": ["class-c-rule"]
+  }
+}

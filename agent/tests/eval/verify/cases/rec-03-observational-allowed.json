@@ -1,0 +1,23 @@
+{
+  "id": "rec-03-observational-allowed",
+  "description": "Recommendation detector — purely observational answer; no regex match → not flagged",
+  "judge": "shape-match",
+  "input": {
+    "answer": {
+      "answer": "A1c on 2025-03-15 was 7.1% (reference range 4.0-5.6 %). Most recent of three values trended downward from 7.8 → 7.4 → 7.1.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "Observation",
+          "resourceId": "obs-elena-a1c-2025-03",
+          "claim": "valueQuantity.value = 7.1",
+          "field": "valueQuantity.value"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0
+  }
+}

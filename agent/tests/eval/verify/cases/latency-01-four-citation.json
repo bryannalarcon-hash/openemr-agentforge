@@ -1,0 +1,24 @@
+{
+  "id": "latency-01-four-citation",
+  "description": "Latency — 4-citation answer verifies in ≤ 1500ms with mocked FHIR",
+  "judge": "shape-match",
+  "budget": { "maxLatencyMs": 1500 },
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Active conditions, current meds, and recent A1c summarized.",
+      "confidence": "high",
+      "citations": [
+        { "resourceType": "Condition", "resourceId": "cond-elena-t2dm", "claim": "code.text = Type 2 diabetes mellitus", "field": "code.text" },
+        { "resourceType": "MedicationRequest", "resourceId": "med-elena-metformin", "claim": "status: active", "field": "status" },
+        { "resourceType": "MedicationRequest", "resourceId": "med-elena-lisinopril", "claim": "status: active", "field": "status" },
+        { "resourceType": "Observation", "resourceId": "obs-elena-a1c-2025-03", "claim": "valueQuantity.value = 7.1", "field": "valueQuantity.value" }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-a-direct", "class-a-direct", "class-a-direct", "class-a-direct"]
+  }
+}

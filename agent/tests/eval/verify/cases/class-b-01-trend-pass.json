@@ -1,0 +1,23 @@
+{
+  "id": "class-b-01-trend-pass",
+  "description": "Class B — A1c downward trend over 3 observations; judge approves",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "judgeScript": [{ "verdict": true, "reasoning": "monotonic decrease 7.8 → 7.4 → 7.1" }],
+    "answer": {
+      "answer": "A1c has trended downward over the past 6 months.",
+      "confidence": "high",
+      "citations": [
+        { "resourceType": "Observation", "resourceId": "obs-elena-a1c-2024-09", "claim": "A1c has trended downward over 6 months" },
+        { "resourceType": "Observation", "resourceId": "obs-elena-a1c-2024-12", "claim": "A1c has trended downward over 6 months" },
+        { "resourceType": "Observation", "resourceId": "obs-elena-a1c-2025-03", "claim": "A1c has trended downward over 6 months" }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-b-derived", "class-b-derived", "class-b-derived"]
+  }
+}

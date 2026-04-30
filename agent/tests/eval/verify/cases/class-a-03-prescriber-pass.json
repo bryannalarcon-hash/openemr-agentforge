@@ -1,0 +1,25 @@
+{
+  "id": "class-a-03-prescriber-pass",
+  "description": "Class A — MedicationRequest.requester.display equals 'Dr. Anand'",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Lisinopril was prescribed by Dr. Anand on 2024-08-15.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-lisinopril",
+          "claim": "requester.display = Dr. Anand",
+          "field": "requester.display"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-a-direct"]
+  }
+}

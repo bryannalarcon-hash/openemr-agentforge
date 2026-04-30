@@ -1,0 +1,25 @@
+{
+  "id": "class-a-02-status-pass",
+  "description": "Class A — MedicationRequest.status equals 'active'",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Metformin is currently active on the medication list.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-metformin",
+          "claim": "status: active",
+          "field": "status"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-a-direct"]
+  }
+}

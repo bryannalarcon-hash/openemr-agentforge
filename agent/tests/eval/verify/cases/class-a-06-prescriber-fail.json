@@ -1,0 +1,25 @@
+{
+  "id": "class-a-06-prescriber-fail",
+  "description": "Class A — claim names wrong prescriber; field_mismatch fail",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Lisinopril was prescribed by Dr. Patel.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-lisinopril",
+          "claim": "requester.display = Dr. Patel",
+          "field": "requester.display"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": false,
+    "failureCount": 1,
+    "failureReasons": ["field_mismatch"]
+  }
+}

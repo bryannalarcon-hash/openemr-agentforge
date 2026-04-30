@@ -1,0 +1,24 @@
+{
+  "id": "class-c-01-metformin-pass",
+  "description": "Class C — metformin 1000 mg BID = 2000 mg/day, under 2550 max → pass",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Metformin 1000 mg BID is within the maximum daily dose.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-metformin",
+          "claim": "Metformin 1000 mg PO BID — within max dose"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-c-rule"]
+  }
+}

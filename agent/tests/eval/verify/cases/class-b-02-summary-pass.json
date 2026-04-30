@@ -1,0 +1,25 @@
+{
+  "id": "class-b-02-summary-pass",
+  "description": "Class B — two-resource summary claim, judge approves both verdicts",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "judgeScript": [
+      { "verdict": true, "reasoning": "supports the claim" },
+      { "verdict": true, "reasoning": "supports the claim" }
+    ],
+    "answer": {
+      "answer": "Patient has T2DM and hypertension as active problems.",
+      "confidence": "high",
+      "citations": [
+        { "resourceType": "Condition", "resourceId": "cond-elena-t2dm", "claim": "active T2DM and HTN problem-list entries" },
+        { "resourceType": "Condition", "resourceId": "cond-elena-htn", "claim": "active T2DM and HTN problem-list entries" }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-b-derived", "class-b-derived"]
+  }
+}

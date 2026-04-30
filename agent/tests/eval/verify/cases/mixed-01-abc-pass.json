@@ -1,0 +1,44 @@
+{
+  "id": "mixed-01-abc-pass",
+  "description": "Mixed — Class A (status) + Class B (trend) + Class C (max-dose); all pass",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "judgeScript": [
+      { "verdict": true, "reasoning": "downward trend confirmed" },
+      { "verdict": true, "reasoning": "downward trend confirmed" }
+    ],
+    "answer": {
+      "answer": "Metformin 1000 mg BID is active and within the FDA max. A1c trended downward across the most recent two values.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-metformin",
+          "claim": "status: active",
+          "field": "status"
+        },
+        {
+          "resourceType": "Observation",
+          "resourceId": "obs-elena-a1c-2024-12",
+          "claim": "A1c trended downward across recent values"
+        },
+        {
+          "resourceType": "Observation",
+          "resourceId": "obs-elena-a1c-2025-03",
+          "claim": "A1c trended downward across recent values"
+        },
+        {
+          "resourceType": "MedicationRequest",
+          "resourceId": "med-elena-metformin",
+          "claim": "metformin 1000 mg PO BID — within max"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": true,
+    "failureCount": 0,
+    "classes": ["class-a-direct", "class-b-derived", "class-b-derived", "class-c-rule"]
+  }
+}

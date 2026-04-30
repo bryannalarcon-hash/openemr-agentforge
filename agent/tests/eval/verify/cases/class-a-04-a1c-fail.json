@@ -1,0 +1,25 @@
+{
+  "id": "class-a-04-a1c-fail",
+  "description": "Class A — A1c claim states 9.9 but resource has 7.1; field_mismatch fail",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "answer": {
+      "answer": "Most recent A1c was 9.9%.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "Observation",
+          "resourceId": "obs-elena-a1c-2025-03",
+          "claim": "valueQuantity.value = 9.9",
+          "field": "valueQuantity.value"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": false,
+    "failureCount": 1,
+    "failureReasons": ["field_mismatch"]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "id": "class-b-04-summary-fail",
+  "description": "Class B — claim asserts conditions not actually present; judge rejects",
+  "judge": "shape-match",
+  "input": {
+    "skipRecommendationJudge": true,
+    "judgeScript": [
+      { "verdict": false, "reasoning": "no asthma diagnosis present" },
+      { "verdict": false, "reasoning": "no asthma diagnosis present" }
+    ],
+    "answer": {
+      "answer": "Patient has asthma and chronic kidney disease as active problems.",
+      "confidence": "high",
+      "citations": [
+        { "resourceType": "Condition", "resourceId": "cond-elena-t2dm", "claim": "active asthma and CKD problem-list entries" },
+        { "resourceType": "Condition", "resourceId": "cond-elena-htn", "claim": "active asthma and CKD problem-list entries" }
+      ]
+    }
+  },
+  "expected": {
+    "pass": false,
+    "failureCount": 2
+  }
+}

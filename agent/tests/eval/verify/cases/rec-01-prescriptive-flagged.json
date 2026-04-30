@@ -1,0 +1,26 @@
+{
+  "id": "rec-01-prescriptive-flagged",
+  "description": "Recommendation detector — 'should increase the dose' flagged; ALL claims fail",
+  "judge": "shape-match",
+  "input": {
+    "recommendationVerdict": true,
+    "recommendationReasoning": "assistant is recommending an action",
+    "answer": {
+      "answer": "Given the trend, you should increase the metformin dose to 2000 mg daily.",
+      "confidence": "high",
+      "citations": [
+        {
+          "resourceType": "Observation",
+          "resourceId": "obs-elena-a1c-2025-03",
+          "claim": "valueQuantity.value = 7.1",
+          "field": "valueQuantity.value"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "pass": false,
+    "failureCount": 1,
+    "failureReasons": ["prescriptive_language"]
+  }
+}
