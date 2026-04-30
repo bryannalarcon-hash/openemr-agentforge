@@ -1,0 +1,72 @@
+# ============================================================================
+# Dockerfile.agent — AgentForge Clinical Co-Pilot agent service
+# Multi-stage Node 20 build.
+#
+# Entry point: dist/agent/src/http/server.js
+# Port: 3000 (set PORT env var to override)
+#
+# STUB NOTICE: agent/src/http/server.ts is currently a minimal stub that
+# serves /health and /ready while S11 (HTTP API) is in progress. When S11
+# ships, it replaces that file with the full Express API; no Dockerfile
+# changes are needed unless the compiled output path changes.
+#
+# Stage overview:
+#   deps      — install production + dev dependencies
+#   build     — TypeScript compile (tsc)
+#   runtime   — lean alpine image, production deps + compiled JS only
+# ============================================================================
+
+# ─── Stage 1: deps ───────────────────────────────────────────────────────────
+FROM node:20-alpine AS deps
+
+WORKDIR /build
+
+# Copy manifests first so Docker layer-cache survives source-only changes.
+COPY agent/package.json agent/package-lock.json ./
+
+# Install ALL dependencies (dev deps needed for tsc).
+RUN npm ci --include=dev
+
+
+# ─── Stage 2: build ──────────────────────────────────────────────────────────
+FROM deps AS build
+
+WORKDIR /build
+
+# Copy the full agent source tree.
+COPY agent/ ./
+
+# Compile TypeScript. Output lands in /build/dist/ per tsconfig outDir.
+# The tsconfig currently sets noEmit:true for type-checking workflows; we
+# override it here so the build stage actually writes JS.
+RUN npx tsc -p tsconfig.json --noEmit false
+
+
+# ─── Stage 3: runtime ────────────────────────────────────────────────────────
+FROM node:20-alpine AS runtime
+
+# Non-root user for least-privilege container execution.
+RUN addgroup -S agent && adduser -S agent -G agent
+
+WORKDIR /app
+
+# Copy only production node_modules (re-install from lockfile, no devDeps).
+COPY agent/package.json agent/package-lock.json ./
+RUN npm ci --omit=dev
+
+# Copy compiled output from build stage.
+COPY --from=build /build/dist ./dist
+
+# Switch to non-root before exposing anything.
+USER agent
+
+# Agent HTTP API port. Set PORT env var to override.
+EXPOSE 3000
+
+# Health check: Railway (and any container orchestrator) will poll /health.
+# Start period allows app init; 10-second interval keeps check traffic low.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
+    CMD wget -qO- http://localhost:3000/health || exit 1
+
+# Start the compiled HTTP server.
+CMD ["node", "dist/agent/src/http/server.js"]
