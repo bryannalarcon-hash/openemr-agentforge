@@ -70,6 +70,7 @@ export interface ComposedApp {
   readonly tokenSource: TokenSource;
   readonly fhir: OpenEmrFhirClient;
   readonly redis: RedisLike;
+  readonly contextLoader: import('./types/cache.ts').PatientContextLoader;
   readonly orchestrator: Orchestrator;
   readonly prewarm: PrewarmWorker | null;
   readonly serverDeps: BuildServerDeps;
@@ -204,6 +205,7 @@ export function compose(config: Config): ComposedApp {
     tokenSource,
     fhir,
     redis: cache.redis,
+    contextLoader: cache.patientContextLoader,
     orchestrator,
     prewarm,
     serverDeps,
