@@ -1,0 +1,125 @@
+{
+  "$schema": "https://railway.app/railway.schema.json",
+  "version": 2,
+  "project": {
+    "name": "agentforge-clinical-copilot"
+  },
+  "services": [
+    {
+      "name": "openemr",
+      "build": {
+        "dockerfilePath": "Dockerfile",
+        "context": "."
+      },
+      "deploy": {
+        "healthcheckPath": "/",
+        "healthcheckTimeout": 60,
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 3
+      },
+      "networking": {
+        "serviceDomain": true
+      },
+      "volumes": [
+        {
+          "mountPath": "/var/www/localhost/htdocs/openemr/sites",
+          "name": "openemr-sites"
+        }
+      ],
+      "envVars": {
+        "MYSQL_HOST": "${{mysql.MYSQL_HOST}}",
+        "MYSQL_DATABASE": "${{mysql.MYSQL_DATABASE}}",
+        "MYSQL_USER": "${{mysql.MYSQL_USER}}",
+        "MYSQL_PASSWORD": "${{mysql.MYSQL_PASSWORD}}",
+        "MYSQL_ROOT_PASSWORD": "${{mysql.MYSQL_ROOT_PASSWORD}}",
+        "OE_USER": "admin",
+        "OE_PASS": "${{OE_PASS}}",
+        "PORT": "80"
+      },
+      "_comment": "Public ingress on. Uses existing Dockerfile (root). Env vars for MySQL injected from the mysql plugin via Railway reference syntax."
+    },
+    {
+      "name": "mysql",
+      "plugin": "mysql",
+      "networking": {
+        "serviceDomain": false
+      },
+      "_comment": "Railway managed MySQL plugin. Internal-only (no public domain). Backups: enable daily snapshots in Railway dashboard under this service > Backups."
+    },
+    {
+      "name": "redis",
+      "plugin": "redis",
+      "networking": {
+        "serviceDomain": false
+      },
+      "_comment": "Railway managed Redis plugin. Internal-only. Ephemeral cache — no persistence needed (pre-warm worker repopulates on boot)."
+    },
+    {
+      "name": "agent",
+      "build": {
+        "dockerfilePath": "Dockerfile.agent",
+        "context": "."
+      },
+      "deploy": {
+        "healthcheckPath": "/health",
+        "healthcheckTimeout": 30,
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 3
+      },
+      "networking": {
+        "serviceDomain": true
+      },
+      "envVars": {
+        "NODE_ENV": "production",
+        "PORT": "3000",
+        "REDIS_URL": "${{redis.REDIS_URL}}",
+        "OPENEMR_BASE_URL": "${{openemr.RAILWAY_PRIVATE_DOMAIN}}",
+        "ANTHROPIC_API_KEY": "${{ANTHROPIC_API_KEY}}",
+        "OAUTH_CLIENT_ID": "${{OAUTH_CLIENT_ID}}",
+        "OAUTH_CLIENT_SECRET": "${{OAUTH_CLIENT_SECRET}}",
+        "LANGFUSE_SECRET_KEY": "${{LANGFUSE_SECRET_KEY}}",
+        "LANGFUSE_PUBLIC_KEY": "${{LANGFUSE_PUBLIC_KEY}}",
+        "LANGFUSE_BASE_URL": "http://langfuse.railway.internal:3000"
+      },
+      "_comment": "Agent Node.js service. Built from Dockerfile.agent. Public ingress on if the UI panel calls cross-origin (configure as needed). ANTHROPIC_API_KEY is scoped ONLY to this service — never set it on openemr or langfuse."
+    },
+    {
+      "name": "langfuse",
+      "image": "langfuse/langfuse:latest",
+      "deploy": {
+        "healthcheckPath": "/api/public/health",
+        "healthcheckTimeout": 60,
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 3
+      },
+      "networking": {
+        "serviceDomain": true,
+        "_comment": "UI accessible via Railway-generated domain + Langfuse's own user auth. Set serviceDomain to false if you prefer fully internal-only (staff must use railway proxy to access the dashboard)."
+      },
+      "envVars": {
+        "DATABASE_URL": "${{langfuse-postgres.DATABASE_URL}}",
+        "NEXTAUTH_SECRET": "${{NEXTAUTH_SECRET}}",
+        "SALT": "${{SALT}}",
+        "NEXTAUTH_URL": "${{RAILWAY_PUBLIC_DOMAIN}}",
+        "RETENTION_DAYS": "30",
+        "NODE_ENV": "production",
+        "PORT": "3000"
+      },
+      "_comment": "Self-hosted Langfuse observability. Receives traces from the agent over Railway internal network (http://langfuse.railway.internal:3000). PHI in traces stays inside the VPC."
+    },
+    {
+      "name": "langfuse-postgres",
+      "plugin": "postgresql",
+      "networking": {
+        "serviceDomain": false
+      },
+      "_comment": "Railway Postgres plugin backing Langfuse trace store. Internal-only — no public ingress ever. Enable daily snapshots in Railway dashboard. langfuse service connects via DATABASE_URL plugin reference."
+    }
+  ],
+  "_notes": [
+    "Railway does not natively parse this JSON as IaC (as of 2026); use it as a reference spec when clicking through the Railway dashboard or running 'railway service create' / 'railway variables set' commands.",
+    "Plugin services (mysql, redis, langfuse-postgres) are created via 'railway add --plugin <type>' in the CLI; the plugin fields here document intended configuration.",
+    "Internal networking: all services share Railway's private network. Use 'servicename.railway.internal' for inter-service calls. External traffic only reaches services with serviceDomain:true.",
+    "Secret population: all ${{VAR}} references must be set in Railway's Secret Manager before the first deploy. See deploy/secrets.template.env for the full list."
+  ]
+}
