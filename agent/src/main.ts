@@ -88,7 +88,16 @@ export function compose(config: Config): ComposedApp {
   });
 
   // 2. Anthropic SDK + observability middleware.
-  const sdk = new Anthropic({ apiKey: config.anthropic.apiKey });
+  // baseUrl is optional — when set (e.g. ANTHROPIC_BASE_URL=http://localhost:8787)
+  // the SDK routes through a local proxy. See tools/cc-proxy/ for the dev proxy
+  // that translates Anthropic API calls into local Claude Code shell-outs.
+  const sdkInit: ConstructorParameters<typeof Anthropic>[0] = {
+    apiKey: config.anthropic.apiKey,
+  };
+  if (config.anthropic.baseUrl !== undefined) {
+    sdkInit.baseURL = config.anthropic.baseUrl;
+  }
+  const sdk = new Anthropic(sdkInit);
   // The SDK's `messages` surface satisfies our structural `AnthropicMessages`
   // contract (single `create` method). Cast at the boundary so the rest of
   // the wiring sees the project-local interface.

@@ -23,6 +23,12 @@ export interface JudgeLlmConfig {
   readonly defaultMaxTokens?: number;
   readonly apiKey?: string;
   readonly systemPrompt?: string;
+  /**
+   * Optional base URL override for the Anthropic SDK. When set, the SDK
+   * routes calls through this URL instead of api.anthropic.com — useful for
+   * local proxies (e.g. tools/cc-proxy/ for Claude Code dev iteration).
+   */
+  readonly baseUrl?: string;
 }
 
 const DEFAULT_SYSTEM_PROMPT = [
@@ -84,6 +90,7 @@ export class HaikuJudgeLlm implements JudgeLlm {
     this.systemPrompt = config.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
     const init: ConstructorParameters<typeof Anthropic>[0] = {};
     if (config.apiKey !== undefined) init.apiKey = config.apiKey;
+    if (config.baseUrl !== undefined) init.baseURL = config.baseUrl;
     this.client = new Anthropic(init);
   }
 
