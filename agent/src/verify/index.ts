@@ -2,12 +2,18 @@
  * S6 Verification Layer — barrel export.
  *
  * Production `Verifier` implementation that re-fetches every cited resource
- * (bypassing caches by design) and dispatches per ClaimClass. Subsystem
- * files (class-a / class-b / class-c / class-detector /
- * recommendation-detector / verifier / judge-llm) are added by subsequent
- * commits in this branch.
+ * (bypassing caches by design) and dispatches per ClaimClass:
+ *
+ *   - Class A — direct-attribute (string-equal field comparison)
+ *   - Class B — derived/synthesized (semantic-judge LLM)
+ *   - Class C — domain-constraint (rule engine, e.g. max-dose)
+ *
+ * A recommendation detector runs once over `answer.answer` text up front;
+ * prescriptive language flips ALL claims to fail with reason
+ * `'prescriptive_language'` per ARCHITECTURE.md §5.4a.
  *
  * @package   AgentForge
  */
 
-export {};
+export { verifyClassA } from './class-a.ts';
+export { detectClaimClass } from './class-detector.ts';
