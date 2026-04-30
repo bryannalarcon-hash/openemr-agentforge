@@ -1,0 +1,19 @@
+{
+  "id": "19-stop9-end-turn-no-submit",
+  "description": "Stop #9: stop_reason=end_turn without submit_final_answer -> end_turn_without_submit + low-confidence final.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "script": [
+      {
+        "content": [{ "type": "text", "text": "I think the answer is 42." }],
+        "stop_reason": "end_turn"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "stop",
+    "stopReason": "end_turn_without_submit",
+    "finalAnswer": { "confidence": "low" }
+  }
+}

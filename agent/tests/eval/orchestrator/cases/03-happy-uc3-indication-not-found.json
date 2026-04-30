@@ -1,0 +1,47 @@
+{
+  "id": "03-happy-uc3-indication-not-found",
+  "description": "UC-3 happy path: indication not in chart -> agent answers 'No indication recorded.'",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "fixture": "patient-elena-rivera",
+    "script": [
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_active_medications", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_recent_encounters", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "No indication recorded for this medication in the chart.",
+              "citations": [
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-elena-metformin",
+                  "claim": "no indication present"
+                }
+              ],
+              "confidence": "medium"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final",
+    "finalAnswer": { "confidence": "medium", "answerContains": "No indication recorded" }
+  }
+}

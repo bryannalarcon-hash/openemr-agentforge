@@ -1,0 +1,37 @@
+{
+  "id": "23-stream-multi-tool",
+  "description": "Streaming order: two tool calls, each immediately followed by its tool_result, then final.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "script": [
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": {} }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_recent_labs", "input": { "since": "2024-01-01" } }], "stop_reason": "tool_use" },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "ok",
+              "citations": [{ "resource_type": "Observation", "resource_id": "obs-elena-a1c-1", "claim": "x", "field": "valueQuantity.value" }],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "eventTypes": [
+      "tool_call",
+      "tool_result",
+      "tool_call",
+      "tool_result",
+      "tool_call",
+      "tool_result",
+      "final"
+    ]
+  }
+}

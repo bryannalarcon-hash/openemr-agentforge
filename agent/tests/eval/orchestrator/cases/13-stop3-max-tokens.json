@@ -1,0 +1,18 @@
+{
+  "id": "13-stop3-max-tokens",
+  "description": "Stop #3: stop_reason=max_tokens emits a stop event with reason=max_tokens.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "script": [
+      {
+        "content": [{ "type": "text", "text": "partial response..." }],
+        "stop_reason": "max_tokens"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "stop",
+    "stopReason": "max_tokens"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "id": "20-token-refresh-success",
+  "description": "Token-refresh: 401 once -> refresh + retry -> success; loop completes with submit_final_answer.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "tools": ["flaky_401_once"],
+    "script": [
+      { "content": [{ "type": "tool_use", "name": "flaky_401_once", "input": {} }], "stop_reason": "tool_use" },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "ok after refresh",
+              "citations": [{ "resource_type": "Observation", "resource_id": "obs-elena-a1c-1", "claim": "x", "field": "valueQuantity.value" }],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final",
+    "finalAnswer": { "confidence": "high" },
+    "refreshCalls": 1
+  }
+}

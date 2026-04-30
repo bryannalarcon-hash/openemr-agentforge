@@ -1,0 +1,48 @@
+{
+  "id": "05-happy-uc5-refill-context",
+  "description": "UC-5 happy path: refill safety read; agent fetches encounter note + meds, submits observational answer (no recommendation).",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "fixture": "patient-elena-rivera",
+    "script": [
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_active_medications", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_recent_encounters", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Most recent encounter on file references continued use; observational only.",
+              "citations": [
+                {
+                  "resource_type": "Encounter",
+                  "resource_id": "enc-elena-1",
+                  "claim": "encounter on file"
+                }
+              ],
+              "confidence": "medium"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final",
+    "finalAnswer": { "confidence": "medium" },
+    "stateSnapshot": { "toolCallsLength": 3 }
+  }
+}

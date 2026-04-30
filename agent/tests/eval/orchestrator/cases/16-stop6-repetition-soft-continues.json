@@ -1,0 +1,29 @@
+{
+  "id": "16-stop6-repetition-soft-continues",
+  "description": "Stop #6: 2nd identical call triggers a soft warning; loop continues to submit_final_answer.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "script": [
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": {} }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": {} }], "stop_reason": "tool_use" },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "ok",
+              "citations": [{ "resource_type": "Observation", "resource_id": "obs-elena-a1c-1", "claim": "x", "field": "valueQuantity.value" }],
+              "confidence": "low"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final"
+  }
+}

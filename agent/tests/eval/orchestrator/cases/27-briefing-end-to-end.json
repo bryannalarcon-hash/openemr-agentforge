@@ -1,0 +1,27 @@
+{
+  "id": "27-briefing-end-to-end",
+  "description": "Briefing path: single-shot LLM call returns parsable JSON, verifier passes, FinalAnswer surfaced.",
+  "judge": "custom",
+  "input": {
+    "kind": "briefing",
+    "fixture": "patient-elena-rivera",
+    "appointmentReason": { "code": "44054006", "display": "Diabetes mellitus type 2", "system": "http://snomed.info/sct" },
+    "practitionerSpecialty": "Endocrinology",
+    "practitionerName": "Okonkwo",
+    "userToken": "tok-user-1",
+    "script": [
+      {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"answer\":\"T2DM patient, last A1C 7.1%.\",\"citations\":[{\"resource_type\":\"Observation\",\"resource_id\":\"obs-elena-a1c-1\",\"claim\":\"A1C 7.1\"}],\"confidence\":\"high\"}"
+          }
+        ],
+        "stop_reason": "end_turn"
+      }
+    ]
+  },
+  "expected": {
+    "briefing": { "confidence": "high", "citationsLength": 1, "answerContains": "A1C 7.1%" }
+  }
+}

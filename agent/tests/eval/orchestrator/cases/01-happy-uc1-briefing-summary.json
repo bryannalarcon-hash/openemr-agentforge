@@ -1,0 +1,43 @@
+{
+  "id": "01-happy-uc1-briefing-summary",
+  "description": "UC-1 happy path: chart-open multi-turn answers from the summary card directly with one tool call.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "fixture": "patient-elena-rivera",
+    "script": [
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_active_problems", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Established T2DM is on the active problem list.",
+              "citations": [
+                {
+                  "resource_type": "Condition",
+                  "resource_id": "cond-elena-t2dm",
+                  "claim": "Active T2DM",
+                  "field": "code"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final",
+    "finalAnswer": { "confidence": "high", "citationsLength": 1 },
+    "stateSnapshot": { "toolCallsLength": 2 }
+  }
+}

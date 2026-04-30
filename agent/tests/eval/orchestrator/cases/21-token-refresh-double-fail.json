@@ -1,0 +1,19 @@
+{
+  "id": "21-token-refresh-double-fail",
+  "description": "Token-refresh: every call returns 401; refresh attempted per round; loop terminates via tool_error_budget.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "tools": ["flaky_401_always"],
+    "script": [
+      { "content": [{ "type": "tool_use", "name": "flaky_401_always", "input": { "i": 1 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "flaky_401_always", "input": { "i": 2 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "flaky_401_always", "input": { "i": 3 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "flaky_401_always", "input": { "i": 4 } }], "stop_reason": "tool_use" }
+    ]
+  },
+  "expected": {
+    "lastEventType": "stop",
+    "stopReason": "tool_error_budget"
+  }
+}

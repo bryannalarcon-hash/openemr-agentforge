@@ -1,0 +1,42 @@
+{
+  "id": "04-happy-uc4-lab-trend",
+  "description": "UC-4 happy path: lab-trend question; agent calls get_lab_trend then submits with reference range narration.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "fixture": "patient-elena-rivera",
+    "script": [
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_lab_trend", "input": { "loincCode": "4548-4" } }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "A1C value is 7.1% on the latest reading; reference range is 4.0-5.6%; clinical significance is your call.",
+              "citations": [
+                {
+                  "resource_type": "Observation",
+                  "resource_id": "obs-elena-a1c-1",
+                  "claim": "A1C 7.1",
+                  "field": "valueQuantity.value"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final",
+    "finalAnswer": { "confidence": "high", "answerContains": "clinical significance is your call" }
+  }
+}

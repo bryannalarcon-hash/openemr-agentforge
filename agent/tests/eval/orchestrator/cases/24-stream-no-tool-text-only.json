@@ -1,0 +1,18 @@
+{
+  "id": "24-stream-no-tool-text-only",
+  "description": "Streaming order: text-only end_turn -> token, final, stop (in that order).",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "script": [
+      {
+        "content": [{ "type": "text", "text": "Direct answer." }],
+        "stop_reason": "end_turn"
+      }
+    ]
+  },
+  "expected": {
+    "eventTypes": ["token", "final", "stop"],
+    "stopReason": "end_turn_without_submit"
+  }
+}

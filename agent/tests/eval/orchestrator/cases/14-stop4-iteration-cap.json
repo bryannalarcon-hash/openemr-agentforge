@@ -1,0 +1,21 @@
+{
+  "id": "14-stop4-iteration-cap",
+  "description": "Stop #4: 7 distinct tool calls -> LoopGuard fires iteration_cap.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "script": [
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": { "i": 1 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": { "i": 2 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": { "i": 3 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": { "i": 4 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": { "i": 5 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": { "i": 6 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": { "i": 7 } }], "stop_reason": "tool_use" }
+    ]
+  },
+  "expected": {
+    "lastEventType": "stop",
+    "stopReason": "iteration_cap"
+  }
+}

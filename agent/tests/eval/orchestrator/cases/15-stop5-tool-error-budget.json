@@ -1,0 +1,19 @@
+{
+  "id": "15-stop5-tool-error-budget",
+  "description": "Stop #5: 4 errored tool calls in a row -> tool_error_budget.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "tools": ["always_errors"],
+    "script": [
+      { "content": [{ "type": "tool_use", "name": "always_errors", "input": { "i": 1 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "always_errors", "input": { "i": 2 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "always_errors", "input": { "i": 3 } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "always_errors", "input": { "i": 4 } }], "stop_reason": "tool_use" }
+    ]
+  },
+  "expected": {
+    "lastEventType": "stop",
+    "stopReason": "tool_error_budget"
+  }
+}

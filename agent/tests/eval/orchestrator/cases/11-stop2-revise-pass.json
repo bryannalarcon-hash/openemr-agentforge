@@ -1,0 +1,50 @@
+{
+  "id": "11-stop2-revise-pass",
+  "description": "Stop #2: verifier fails first submit, model revises with passing citations on the 2nd attempt.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "verdicts": {
+      "Observation/obs-bad": false,
+      "Observation/obs-elena-a1c-1": true
+    },
+    "script": [
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "v1",
+              "citations": [
+                { "resource_type": "Observation", "resource_id": "obs-bad", "claim": "x", "field": "valueQuantity.value" }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "v2",
+              "citations": [
+                { "resource_type": "Observation", "resource_id": "obs-elena-a1c-1", "claim": "good", "field": "valueQuantity.value" }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final",
+    "finalAnswer": { "confidence": "high", "citationsLength": 1 }
+  }
+}

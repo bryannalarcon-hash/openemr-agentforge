@@ -1,0 +1,52 @@
+{
+  "id": "12-stop2-revise-fail-twice",
+  "description": "Stop #2: verifier fails twice -> trimmed render with hidden-count footer.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "verdicts": {
+      "Observation/obs-bad": false,
+      "Observation/obs-elena-a1c-1": true
+    },
+    "script": [
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "first answer",
+              "citations": [
+                { "resource_type": "Observation", "resource_id": "obs-bad", "claim": "bad1", "field": "valueQuantity.value" },
+                { "resource_type": "Observation", "resource_id": "obs-elena-a1c-1", "claim": "good", "field": "valueQuantity.value" }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "second answer with same failures",
+              "citations": [
+                { "resource_type": "Observation", "resource_id": "obs-bad", "claim": "bad2", "field": "valueQuantity.value" },
+                { "resource_type": "Observation", "resource_id": "obs-elena-a1c-1", "claim": "good2", "field": "valueQuantity.value" }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final",
+    "finalAnswer": { "answerContains": "hidden — verification failed", "citationsLength": 1 }
+  }
+}

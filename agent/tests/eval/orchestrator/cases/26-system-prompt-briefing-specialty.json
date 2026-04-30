@@ -1,0 +1,19 @@
+{
+  "id": "26-system-prompt-briefing-specialty",
+  "description": "System prompt: briefing mode interpolates appointment reason + practitioner specialty.",
+  "judge": "custom",
+  "input": {
+    "kind": "system-prompt",
+    "mode": "briefing",
+    "appointmentReason": { "code": "44054006", "display": "Diabetes mellitus type 2", "system": "http://snomed.info/sct" },
+    "practitionerSpecialty": "Endocrinology",
+    "practitionerName": "Okonkwo"
+  },
+  "expected": {
+    "systemPromptMatches": [
+      "Reason for visit: Diabetes mellitus type 2",
+      "\\[code=44054006\\]",
+      "You are briefing Dr\\. Okonkwo, Endocrinology\\."
+    ]
+  }
+}

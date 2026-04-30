@@ -1,0 +1,18 @@
+{
+  "id": "18-stop8-cycle",
+  "description": "Stop #8: A,B,A,B with same args -> cycle detected.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "script": [
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": {} }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_recent_labs", "input": { "since": "2024-01-01" } }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": {} }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_recent_labs", "input": { "since": "2024-01-01" } }], "stop_reason": "tool_use" }
+    ]
+  },
+  "expected": {
+    "lastEventType": "stop",
+    "stopReason": "cycle"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "17-stop7-repetition-hard",
+  "description": "Stop #7: 3rd identical call -> repetition_hard.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "script": [
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": {} }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": {} }], "stop_reason": "tool_use" },
+      { "content": [{ "type": "tool_use", "name": "get_active_problems", "input": {} }], "stop_reason": "tool_use" }
+    ]
+  },
+  "expected": {
+    "lastEventType": "stop",
+    "stopReason": "repetition_hard"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "id": "02-happy-uc2-medication-context",
+  "description": "UC-2 happy path: clinician asks about active meds; agent calls get_active_medications then submits.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "fixture": "patient-elena-rivera",
+    "script": [
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_active_medications", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Patient is on metformin and lisinopril per active medication list.",
+              "citations": [
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-elena-metformin",
+                  "claim": "metformin active"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final",
+    "finalAnswer": { "confidence": "high", "citationsLength": 1 }
+  }
+}

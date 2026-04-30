@@ -1,0 +1,35 @@
+{
+  "id": "10-stop1-submit-pass",
+  "description": "Stop #1: submit_final_answer with verifier-pass produces a normal final.",
+  "judge": "custom",
+  "input": {
+    "kind": "loop",
+    "script": [
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Patient is a 45-year-old.",
+              "citations": [
+                {
+                  "resource_type": "Patient",
+                  "resource_id": "patient-elena-rivera",
+                  "claim": "demographics",
+                  "field": "birthDate"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "lastEventType": "final",
+    "finalAnswer": { "confidence": "high" }
+  }
+}

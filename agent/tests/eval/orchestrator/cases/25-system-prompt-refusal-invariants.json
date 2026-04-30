@@ -1,0 +1,19 @@
+{
+  "id": "25-system-prompt-refusal-invariants",
+  "description": "System prompt: chat-mode rendering embeds all 6 §5.4a refusal invariants verbatim.",
+  "judge": "custom",
+  "input": {
+    "kind": "system-prompt",
+    "mode": "chat"
+  },
+  "expected": {
+    "systemPromptMatches": [
+      "Never state or imply a diagnosis\\.",
+      "Never recommend starting, stopping, or changing a medication\\.",
+      "is this concerning\\?",
+      "No indication recorded\\.",
+      "Do NOT reason about drug-drug interactions\\.",
+      "Each conversation is scoped to one patient\\."
+    ]
+  }
+}
