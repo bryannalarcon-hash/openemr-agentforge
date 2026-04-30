@@ -1,0 +1,31 @@
+{
+  "id": "obs-scrubber-04-fhir-never-sent",
+  "description": "scrubPayload recursively strips raw FHIR keys (raw, fhir, bundle) so FHIR JSON is never forwarded.",
+  "input": {
+    "operation": "scrubPayload",
+    "payload": {
+      "patientId": "pid-002",
+      "siteId": "site-1",
+      "raw": {
+        "resourceType": "Patient",
+        "id": "patient-002",
+        "name": [{ "family": "Smith", "given": ["Alice"] }]
+      },
+      "fhirBundle": {
+        "resourceType": "Bundle",
+        "entry": []
+      },
+      "bundle": {
+        "entry": [{ "resource": { "resourceType": "Condition" } }]
+      }
+    }
+  },
+  "expected": {
+    "hasPatientId": true,
+    "hasSiteId": true,
+    "hasRaw": false,
+    "hasFhirBundle": false,
+    "hasBundle": false
+  },
+  "judge": "shape-match"
+}

@@ -1,0 +1,19 @@
+{
+  "id": "obs-tracer-03-error-status",
+  "description": "Tracer.trace() records error status and rethrows when the wrapped function throws.",
+  "input": {
+    "operation": "trace",
+    "spanName": "error-span-test",
+    "attrs": {},
+    "throwError": true,
+    "errorMessage": "something went wrong"
+  },
+  "expected": {
+    "spansRecorded": 1,
+    "firstSpanName": "error-span-test",
+    "firstSpanStatus": "error",
+    "firstSpanEnded": true,
+    "threwError": true
+  },
+  "judge": "shape-match"
+}

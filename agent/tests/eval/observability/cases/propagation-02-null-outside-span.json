@@ -1,0 +1,11 @@
+{
+  "id": "obs-propagation-02-null-outside-span",
+  "description": "currentSpan() returns null when called outside any withSpan() context.",
+  "input": {
+    "operation": "currentSpan-outside"
+  },
+  "expected": {
+    "spanIsNull": true
+  },
+  "judge": "shape-match"
+}

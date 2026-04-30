@@ -1,0 +1,20 @@
+{
+  "id": "obs-middleware-02-token-counts",
+  "description": "wrapAnthropicMessages accurately records inputTokens and outputTokens from the API response.",
+  "input": {
+    "operation": "llm-call",
+    "model": "claude-sonnet-4-5",
+    "messages": [{ "role": "user", "content": "Summarise the chart." }],
+    "responseContent": [{ "type": "text", "text": "Patient has T2DM and HTN." }],
+    "inputTokens": 350,
+    "outputTokens": 87
+  },
+  "expected": {
+    "generationsRecorded": 1,
+    "inputTokens": 350,
+    "outputTokens": 87,
+    "cacheReadTokens": null,
+    "cacheWriteTokens": null
+  },
+  "judge": "shape-match"
+}

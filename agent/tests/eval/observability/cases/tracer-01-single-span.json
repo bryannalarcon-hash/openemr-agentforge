@@ -1,0 +1,19 @@
+{
+  "id": "obs-tracer-01-single-span",
+  "description": "Tracer.trace() records a single span with ok status and duration when function succeeds.",
+  "input": {
+    "operation": "trace",
+    "spanName": "single-span-test",
+    "attrs": { "patientId": "pid-001", "model": "haiku" },
+    "throwError": false,
+    "returnValue": "done"
+  },
+  "expected": {
+    "spansRecorded": 1,
+    "firstSpanName": "single-span-test",
+    "firstSpanStatus": "ok",
+    "firstSpanEnded": true,
+    "returnValue": "done"
+  },
+  "judge": "shape-match"
+}

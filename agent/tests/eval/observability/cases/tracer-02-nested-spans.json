@@ -1,0 +1,16 @@
+{
+  "id": "obs-tracer-02-nested-spans",
+  "description": "Nested Tracer.trace() calls produce nested spans — both parent and child are recorded.",
+  "input": {
+    "operation": "nested-trace",
+    "outerName": "outer-span",
+    "innerName": "inner-span"
+  },
+  "expected": {
+    "spansRecorded": 2,
+    "hasOuterSpan": true,
+    "hasInnerSpan": true,
+    "allEnded": true
+  },
+  "judge": "shape-match"
+}

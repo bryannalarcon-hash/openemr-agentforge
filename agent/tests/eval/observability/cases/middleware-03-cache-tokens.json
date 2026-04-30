@@ -1,0 +1,22 @@
+{
+  "id": "obs-middleware-03-cache-tokens",
+  "description": "wrapAnthropicMessages records cacheReadTokens and cacheWriteTokens when prompt caching is active.",
+  "input": {
+    "operation": "llm-call",
+    "model": "claude-sonnet-4-5",
+    "messages": [{ "role": "user", "content": "Continue the conversation." }],
+    "responseContent": [{ "type": "text", "text": "Understood." }],
+    "inputTokens": 100,
+    "outputTokens": 10,
+    "cacheReadTokens": 2500,
+    "cacheWriteTokens": 0
+  },
+  "expected": {
+    "generationsRecorded": 1,
+    "inputTokens": 100,
+    "outputTokens": 10,
+    "cacheReadTokens": 2500,
+    "cacheWriteTokens": 0
+  },
+  "judge": "shape-match"
+}

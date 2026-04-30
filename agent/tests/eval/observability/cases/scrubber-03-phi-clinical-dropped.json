@@ -1,0 +1,26 @@
+{
+  "id": "obs-scrubber-03-phi-clinical-dropped",
+  "description": "scrubAttrs drops note, content, message, prompt, completion — clinical text PHI.",
+  "input": {
+    "operation": "scrubAttrs",
+    "attrs": {
+      "toolName": "medications",
+      "note": "Patient reports chest pain",
+      "content": "clinical note text",
+      "message": "user message content",
+      "prompt": "tell me about the patient",
+      "completion": "The patient has...",
+      "cacheHit": true
+    }
+  },
+  "expected": {
+    "hasToolName": true,
+    "hasCacheHit": true,
+    "hasNote": false,
+    "hasContent": false,
+    "hasMessage": false,
+    "hasPrompt": false,
+    "hasCompletion": false
+  },
+  "judge": "shape-match"
+}

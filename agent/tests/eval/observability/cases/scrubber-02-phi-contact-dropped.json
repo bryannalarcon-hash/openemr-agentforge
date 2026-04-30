@@ -1,0 +1,24 @@
+{
+  "id": "obs-scrubber-02-phi-contact-dropped",
+  "description": "scrubAttrs drops address, phone, email, and ssn PHI keys.",
+  "input": {
+    "operation": "scrubAttrs",
+    "attrs": {
+      "userId": "uid-456",
+      "address": "123 Main St",
+      "phone": "555-1234",
+      "email": "patient@example.com",
+      "ssn": "123-45-6789",
+      "status": "ok"
+    }
+  },
+  "expected": {
+    "hasUserId": true,
+    "hasStatus": true,
+    "hasAddress": false,
+    "hasPhone": false,
+    "hasEmail": false,
+    "hasSsn": false
+  },
+  "judge": "shape-match"
+}

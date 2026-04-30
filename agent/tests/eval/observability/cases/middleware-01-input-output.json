@@ -1,0 +1,20 @@
+{
+  "id": "obs-middleware-01-input-output",
+  "description": "wrapAnthropicMessages records model, input messages, and output content for each create() call.",
+  "input": {
+    "operation": "llm-call",
+    "model": "claude-haiku-4-5-20251001",
+    "messages": [{ "role": "user", "content": "What is 2+2?" }],
+    "responseContent": [{ "type": "text", "text": "4" }],
+    "inputTokens": 12,
+    "outputTokens": 2
+  },
+  "expected": {
+    "generationsRecorded": 1,
+    "model": "claude-haiku-4-5-20251001",
+    "inputTokens": 12,
+    "outputTokens": 2,
+    "hasOutput": true
+  },
+  "judge": "shape-match"
+}

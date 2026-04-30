@@ -1,0 +1,22 @@
+{
+  "id": "obs-scrubber-01-phi-name-dropped",
+  "description": "scrubAttrs drops keys matching 'name' PHI pattern while keeping safe keys like patientId.",
+  "input": {
+    "operation": "scrubAttrs",
+    "attrs": {
+      "patientId": "pid-123",
+      "patientName": "Jane Doe",
+      "firstName": "Jane",
+      "lastName": "Doe",
+      "model": "haiku"
+    }
+  },
+  "expected": {
+    "hasPatientId": true,
+    "hasModel": true,
+    "hasPatientName": false,
+    "hasFirstName": false,
+    "hasLastName": false
+  },
+  "judge": "shape-match"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "obs-propagation-01-parent-child",
+  "description": "A span started in httpHandler is the parent; spans inside tool.execute see the parent via currentSpan().",
+  "input": {
+    "operation": "propagation",
+    "outerName": "httpHandler",
+    "innerName": "tool.execute"
+  },
+  "expected": {
+    "outerSpanSeen": true,
+    "innerSpanSeen": true,
+    "spansAreDifferent": true,
+    "outerStillActiveAfterInner": true
+  },
+  "judge": "shape-match"
+}

@@ -1,0 +1,15 @@
+{
+  "id": "obs-noop-01-no-langfuse-url",
+  "description": "When LANGFUSE_BASE_URL is unset, buildTracer() returns a no-op — all calls complete without error.",
+  "input": {
+    "operation": "no-op-fallback",
+    "env": {}
+  },
+  "expected": {
+    "isNoOp": true,
+    "traceCompletedWithoutError": true,
+    "recordGenerationCompletedWithoutError": true,
+    "returnValue": "noop-result"
+  },
+  "judge": "shape-match"
+}

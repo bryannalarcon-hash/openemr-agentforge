@@ -1,0 +1,22 @@
+{
+  "id": "obs-tracer-04-attribute-set",
+  "description": "Span.setAttribute() records attributes on the span; initial attrs from startSpan() are also recorded.",
+  "input": {
+    "operation": "startSpan",
+    "spanName": "attr-test-span",
+    "initialAttrs": { "patientId": "pid-999", "durationMs": 42 },
+    "extraAttrs": [
+      { "key": "model", "value": "claude-sonnet" },
+      { "key": "tokensUsed", "value": 100 }
+    ]
+  },
+  "expected": {
+    "spansRecorded": 1,
+    "firstSpanName": "attr-test-span",
+    "hasPatientId": true,
+    "hasDurationMs": true,
+    "hasModel": true,
+    "hasTokensUsed": true
+  },
+  "judge": "shape-match"
+}
