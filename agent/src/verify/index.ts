@@ -16,4 +16,5 @@
  */
 
 export { verifyClassA } from './class-a.ts';
+export { verifyClassB } from './class-b.ts';
 export { detectClaimClass } from './class-detector.ts';
