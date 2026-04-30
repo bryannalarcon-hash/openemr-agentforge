@@ -91,17 +91,18 @@ export class LoopGuard {
         const seen = (this.callHashes.get(hash) ?? 0) + 1;
         this.callHashes.set(hash, seen);
 
-        if (seen === 2) {
-            return { kind: 'repetition_soft', hash };
-        }
-        if (seen >= 3) {
-            return { kind: 'repetition_hard', hash };
-        }
-
+        // Track this call in the recent-window before the repetition checks
+        // so cycle detection can see ABAB even when the second AB triggers
+        // a soft-repetition warning.
         this.recentCalls.push(hash);
         if (this.recentCalls.length > 4) {
             this.recentCalls.shift();
         }
+
+        // Cycle takes priority over soft repetition: if we're in an ABAB
+        // pattern with same args each time, both readings on the 4th call
+        // are true (cycle + soft), and the cycle reading is the more useful
+        // diagnostic for the loop runner.
         if (
             this.recentCalls.length === 4 &&
             this.recentCalls[0] === this.recentCalls[2] &&
@@ -109,6 +110,13 @@ export class LoopGuard {
             this.recentCalls[0] !== this.recentCalls[1]
         ) {
             return { kind: 'cycle' };
+        }
+
+        if (seen === 2) {
+            return { kind: 'repetition_soft', hash };
+        }
+        if (seen >= 3) {
+            return { kind: 'repetition_hard', hash };
         }
 
         return null;

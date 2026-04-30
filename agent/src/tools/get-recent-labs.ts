@@ -27,7 +27,7 @@ const inputSchema: JSONSchema = {
     properties: {
         since: {
             type: 'string',
-            format: 'date',
+            pattern: '^\\d{4}-\\d{2}-\\d{2}$',
             description: 'ISO date (YYYY-MM-DD). Returns labs on or after this date.',
         },
         days: {
