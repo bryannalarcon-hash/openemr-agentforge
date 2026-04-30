@@ -21,6 +21,12 @@ export * as getActiveMedications from './get-active-medications.ts';
 export * as getActiveProblems from './get-active-problems.ts';
 export * as getAllergies from './get-allergies.ts';
 export * as getPatientSummary from './get-patient-summary.ts';
+export {
+    buildSubmitFinalAnswer,
+    definition as submitFinalAnswerDefinition,
+    type SubmitFinalAnswerDeps,
+} from './submit-final-answer.ts';
+
 export * as getEncounterNote from './get-encounter-note.ts';
 export * as getLabTrend from './get-lab-trend.ts';
 export * as getRecentEncounters from './get-recent-encounters.ts';
