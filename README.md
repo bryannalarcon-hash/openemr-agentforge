@@ -20,6 +20,36 @@
 
 [OpenEMR](https://open-emr.org) is a Free and Open Source electronic health records and medical practice management application. It features fully integrated electronic health records, practice management, scheduling, electronic billing, internationalization, free support, a vibrant community, and a whole lot more. It runs on Windows, Linux, Mac OS X, and many other platforms.
 
+## AgentForge MVP — local dev seed
+
+Pre-loaded with **33 Synthea synthetic patients** (no real PHI). One command restores
+the exact DB state from a fresh checkout.
+
+**Prerequisites:** Docker Compose stack must be running.
+
+```bash
+cd docker/development-easy && docker compose up -d --wait
+```
+
+**Seed the database** (drop + recreate + restore, ~60 s):
+
+```bash
+bash deploy/seed/restore.sh
+```
+
+**Refresh the seed** after adding test data:
+
+```bash
+bash deploy/seed/dump.sh
+```
+
+Login: `admin` / `pass` — URL: http://localhost:8300/
+
+See [`deploy/seed/MANIFEST.md`](deploy/seed/MANIFEST.md) for table-by-table row counts,
+what is included/excluded, and why.
+
+---
+
 ### Contributing
 
 OpenEMR is a leader in healthcare open source software and comprises a large and diverse community of software developers, medical providers and educators with a very healthy mix of both volunteers and professionals. [Join us and learn how to start contributing today!](https://open-emr.org/wiki/index.php/FAQ#How_do_I_begin_to_volunteer_for_the_OpenEMR_project.3F)
