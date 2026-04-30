@@ -1,0 +1,794 @@
+/**
+ * Clinical Co-Pilot — panel.js
+ *
+ * Vanilla JS (no build step required) implementing:
+ *  - SMART authorization_code launch handshake on first load
+ *  - SSE EventSource client consuming POST /chat from the agent service
+ *  - OrchestratorEvent rendering (token streaming, tool_call, final answer)
+ *  - Citation rendering → OpenEMR resource detail links
+ *  - GET /briefing/:patientId/:apptId for pre-visit briefing
+ *  - Conversation history in sessionStorage; cleared on patient switch
+ *
+ * All configuration (API URL, patient context) is read from:
+ *  - URL query string: ?pid=&iss=&launch=&apptId=
+ *  - sessionStorage: token, conversationId
+ *  - window.__COPILOT_API_URL__  (injected by panel.html if Docker-based deploy)
+ *    or falls back to the configured default.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    AgentForge Contributors
+ * @copyright Copyright (c) 2026 AgentForge Contributors
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+/* global window, document, sessionStorage, URL, URLSearchParams, EventSource, fetch, AbortController */
+/* eslint-disable no-console */
+
+'use strict';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. Bootstrap — parse launch context from URL
+// ─────────────────────────────────────────────────────────────────────────────
+
+const params = new URLSearchParams(window.location.search);
+const PATIENT_ID = params.get('pid') ?? '';
+const ISS_URL    = params.get('iss') ?? '';
+const LAUNCH     = params.get('launch') ?? '';
+const APPT_ID    = params.get('apptId') ?? '';
+
+/**
+ * Base URL of the agent service (MockOrchestratorAPI / S11).
+ * Prefer an explicit window global injected by the PHP page; fall back to
+ * the env default.
+ */
+const API_URL = (typeof window.__COPILOT_API_URL__ === 'string' && window.__COPILOT_API_URL__)
+  ? window.__COPILOT_API_URL__
+  : 'http://localhost:3000';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. sessionStorage key helpers — scoped per patient
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** @param {string} suffix */
+const storageKey = (suffix) => `copilot_${PATIENT_ID}_${suffix}`;
+
+const TOKEN_KEY          = storageKey('token');
+const CONV_KEY           = storageKey('conversationId');
+const HISTORY_KEY        = storageKey('history');
+const LAST_ACTIVE_DATE_KEY = storageKey('lastActiveDate');
+
+/**
+ * Get today's ISO date string (YYYY-MM-DD).
+ * @returns {string}
+ */
+function todayIso() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/**
+ * Discard conversation history if it belongs to a previous calendar day.
+ * Per PRD §6 S8 AC6: across-day conversations are discarded.
+ */
+function maybeExpireHistory() {
+  const lastDate = sessionStorage.getItem(LAST_ACTIVE_DATE_KEY);
+  if (lastDate && lastDate !== todayIso()) {
+    sessionStorage.removeItem(CONV_KEY);
+    sessionStorage.removeItem(HISTORY_KEY);
+  }
+  sessionStorage.setItem(LAST_ACTIVE_DATE_KEY, todayIso());
+}
+
+/**
+ * Persist a single message to session history.
+ * @param {{ role: string, content: string }} msg
+ */
+function pushHistory(msg) {
+  const raw = sessionStorage.getItem(HISTORY_KEY);
+  const history = raw ? JSON.parse(raw) : [];
+  history.push(msg);
+  sessionStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+}
+
+/**
+ * Load all persisted messages and replay them into the UI.
+ */
+function replayHistory() {
+  const raw = sessionStorage.getItem(HISTORY_KEY);
+  if (!raw) { return; }
+  const history = JSON.parse(raw);
+  for (const msg of history) {
+    if (msg.role === 'user') {
+      appendUserMessage(msg.content);
+    } else if (msg.role === 'assistant') {
+      // Replay as a completed assistant bubble (no streaming)
+      const bubble = createAssistantBubble();
+      bubble.innerHTML = renderMarkdownLike(msg.content);
+      activateCitations(bubble);
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. Token management — PHP session bridge
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Return the stored bearer token for the current patient, or null.
+ * @returns {string|null}
+ */
+function getToken() {
+  return sessionStorage.getItem(TOKEN_KEY);
+}
+
+/**
+ * Persist the bearer token in sessionStorage.
+ * @param {string} token
+ */
+function setToken(token) {
+  sessionStorage.setItem(TOKEN_KEY, token);
+}
+
+/**
+ * Clear the token (e.g. on 401 mid-conversation).
+ */
+function clearToken() {
+  sessionStorage.removeItem(TOKEN_KEY);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. SMART launch handshake
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Check if we are returning from the OAuth callback (URL contains ?code=).
+ * @returns {boolean}
+ */
+function isOAuthCallback() {
+  return params.has('code') && params.has('state');
+}
+
+/**
+ * Initiate the SMART authorization-code flow by calling the PHP launcher.
+ * The PHP handler redirects the iframe to the OpenEMR /authorize endpoint.
+ */
+async function initiateSmartLaunch() {
+  setStatus('connecting', 'Authenticating…');
+
+  const launchUrl = new URL('../smart-launch.php', window.location.href);
+  launchUrl.searchParams.set('action', 'initiate');
+  launchUrl.searchParams.set('pid', PATIENT_ID);
+  launchUrl.searchParams.set('iss', ISS_URL);
+  launchUrl.searchParams.set('launch', LAUNCH);
+
+  // Redirect the iframe to the PHP launcher which will redirect to /authorize.
+  window.location.href = launchUrl.toString();
+}
+
+/**
+ * Exchange the OAuth code for a token via the PHP launcher callback handler.
+ * The PHP handler stores the token server-side and returns it in the JSON body.
+ */
+async function handleOAuthCallback() {
+  setStatus('connecting', 'Completing sign-in…');
+
+  const code  = params.get('code') ?? '';
+  const state = params.get('state') ?? '';
+
+  const callbackUrl = new URL('../smart-launch.php', window.location.href);
+  callbackUrl.searchParams.set('action', 'callback');
+  callbackUrl.searchParams.set('code', code);
+  callbackUrl.searchParams.set('state', state);
+  callbackUrl.searchParams.set('pid', PATIENT_ID);
+  callbackUrl.searchParams.set('iss', ISS_URL);
+
+  try {
+    const resp = await fetch(callbackUrl.toString());
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => ({}));
+      if (resp.status === 403) {
+        showErrorToast('Access denied. You do not have permission to view this patient.');
+        setStatus('error', 'Access denied');
+        return;
+      }
+      throw new Error(body.error ?? `Token exchange failed (HTTP ${resp.status})`);
+    }
+    const data = await resp.json();
+    setToken(data.access_token);
+
+    // Clean up the URL (remove code/state so refresh doesn't re-exchange)
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('code');
+    cleanUrl.searchParams.delete('state');
+    window.history.replaceState({}, '', cleanUrl.toString());
+
+    await onAuthenticated();
+  } catch (err) {
+    showErrorToast('Sign-in failed. Please reload the panel.');
+    setStatus('error', 'Sign-in failed');
+    console.error('[copilot] OAuth callback error:', err);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 5. Entry point — called after DOM ready
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Main entry point.
+ */
+async function main() {
+  if (!PATIENT_ID) {
+    showErrorToast('No patient context. Please open a patient chart first.');
+    setStatus('error', 'No patient');
+    return;
+  }
+
+  maybeExpireHistory();
+
+  if (isOAuthCallback()) {
+    await handleOAuthCallback();
+    return;
+  }
+
+  const token = getToken();
+  if (!token) {
+    await initiateSmartLaunch();
+    return;
+  }
+
+  await onAuthenticated();
+}
+
+/**
+ * Called once we have a valid bearer token.
+ * Loads history, fetches briefing, and enables the chat input.
+ */
+async function onAuthenticated() {
+  setStatus('online', 'Ready');
+  enableInput();
+  replayHistory();
+  await fetchBriefing();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 6. Briefing — GET /briefing/:patientId/:apptId
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Fetch the pre-rendered patient briefing and display it.
+ * Times from request start to first-render are measured for the ≤200ms TTFT
+ * acceptance criterion on Layer-2 cache hit.
+ */
+async function fetchBriefing() {
+  if (!APPT_ID) {
+    // No appointment id → no briefing to show.
+    return;
+  }
+
+  const briefingSection = document.getElementById('briefing-section');
+  const briefingBody    = document.getElementById('briefing-body');
+  const spinner         = document.getElementById('briefing-spinner');
+
+  if (!briefingSection || !briefingBody || !spinner) { return; }
+
+  briefingSection.hidden = false;
+  spinner.hidden = false;
+
+  const t0 = performance.now();
+
+  try {
+    const token = getToken();
+    const url   = `${API_URL}/briefing/${encodeURIComponent(PATIENT_ID)}/${encodeURIComponent(APPT_ID)}`;
+
+    const resp = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${token ?? ''}`,
+        'X-Site-Id': 'default',
+      },
+    });
+
+    const ttft = performance.now() - t0;
+    console.debug(`[copilot] briefing TTFT: ${ttft.toFixed(1)} ms`);
+
+    if (!resp.ok) {
+      if (resp.status === 401) {
+        clearToken();
+        await initiateSmartLaunch();
+        return;
+      }
+      throw new Error(`Briefing HTTP ${resp.status}`);
+    }
+
+    const data = await resp.json();
+    spinner.hidden = true;
+
+    // data is a FinalAnswer: { answer, citations, confidence }
+    briefingBody.innerHTML = renderMarkdownLike(data.answer ?? '');
+    if (Array.isArray(data.citations) && data.citations.length > 0) {
+      briefingBody.appendChild(renderCitations(data.citations));
+    }
+    activateCitations(briefingBody);
+
+    // Expose TTFT for Cypress assertions
+    window.__copilotBriefingTTFT__ = ttft;
+    briefingSection.dataset.ttft   = String(Math.round(ttft));
+  } catch (err) {
+    spinner.hidden = true;
+    briefingBody.textContent = 'Briefing unavailable.';
+    console.warn('[copilot] briefing error:', err);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 7. Chat — POST /chat with SSE streaming
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Send the user's message to POST /chat and stream the response as SSE.
+ * @param {string} userMessage
+ */
+async function sendMessage(userMessage) {
+  const token = getToken();
+  if (!token) {
+    showErrorToast('Session expired. Reconnecting…');
+    await initiateSmartLaunch();
+    return;
+  }
+
+  disableInput();
+  showTypingIndicator(true);
+
+  appendUserMessage(userMessage);
+  pushHistory({ role: 'user', content: userMessage });
+
+  let conversationId = sessionStorage.getItem(CONV_KEY) ?? undefined;
+
+  const body = {
+    message:    userMessage,
+    patientId:  PATIENT_ID,
+    ...(APPT_ID        && { appointmentId: APPT_ID }),
+    ...(conversationId && { conversationId }),
+  };
+
+  // We use fetch + ReadableStream instead of EventSource because POST /chat
+  // takes a request body (EventSource only supports GET).
+  const controller = new AbortController();
+
+  try {
+    const resp = await fetch(`${API_URL}/chat`, {
+      method:  'POST',
+      signal:  controller.signal,
+      headers: {
+        'Content-Type':  'application/json',
+        Authorization:   `Bearer ${token}`,
+        'X-Site-Id':     'default',
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!resp.ok) {
+      if (resp.status === 401) {
+        clearToken();
+        showErrorToast('Session expired. Please re-open this panel.');
+        setStatus('error', 'Session expired');
+        enableInput();
+        return;
+      }
+      throw new Error(`Chat HTTP ${resp.status}`);
+    }
+
+    const assistantBubble = createAssistantBubble();
+    let accumulated = '';
+
+    await consumeSSEStream(resp, (event) => {
+      const data = parseSSEEvent(event);
+      if (!data) { return; }
+
+      if (data.type === 'token') {
+        accumulated += data.text ?? '';
+        assistantBubble.innerHTML = renderMarkdownLike(accumulated);
+        scrollToBottom();
+      } else if (data.type === 'tool_call') {
+        appendToolCallIndicator(data.name ?? 'tool');
+      } else if (data.type === 'tool_result') {
+        // No UI change — results are internal
+      } else if (data.type === 'final') {
+        const answer = data.answer;
+        if (answer) {
+          accumulated = answer.answer ?? accumulated;
+          assistantBubble.innerHTML = renderMarkdownLike(accumulated);
+          if (Array.isArray(answer.citations) && answer.citations.length > 0) {
+            assistantBubble.appendChild(renderCitations(answer.citations));
+          }
+          activateCitations(assistantBubble);
+          // Store conversationId if returned (not in this mock but future-proof)
+          if (answer.conversationId) {
+            sessionStorage.setItem(CONV_KEY, answer.conversationId);
+          }
+        }
+      } else if (data.type === 'stop') {
+        // Normal stop — nothing extra needed
+      }
+    });
+
+    pushHistory({ role: 'assistant', content: accumulated });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return;
+    }
+    showErrorToast('An error occurred. Please try again.');
+    console.error('[copilot] chat error:', err);
+  } finally {
+    showTypingIndicator(false);
+    enableInput();
+    scrollToBottom();
+  }
+}
+
+/**
+ * Consume a fetch Response as an SSE stream, calling onEvent for each complete
+ * data line.
+ *
+ * @param {Response} resp
+ * @param {(line: string) => void} onEvent
+ */
+async function consumeSSEStream(resp, onEvent) {
+  const reader  = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer    = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) { break; }
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+
+    for (const line of lines) {
+      if (line.startsWith('data: ')) {
+        onEvent(line.slice(6));
+      }
+    }
+  }
+}
+
+/**
+ * Parse a raw SSE data line into an OrchestratorEvent object.
+ * @param {string} raw
+ * @returns {object|null}
+ */
+function parseSSEEvent(raw) {
+  if (!raw || raw === '[DONE]') { return null; }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 8. Citation rendering
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Build a <ul> of citation links for a FinalAnswer.citations array.
+ * Clicking a citation opens the OpenEMR resource detail view.
+ *
+ * @param {Array<{resourceType: string, resourceId: string, claim: string}>} citations
+ * @returns {HTMLElement}
+ */
+function renderCitations(citations) {
+  const list = document.createElement('ul');
+  list.className = 'copilot-citations';
+  list.setAttribute('aria-label', 'Citations');
+
+  for (const c of citations) {
+    const item = document.createElement('li');
+    item.className = 'copilot-citation';
+
+    const link = document.createElement('a');
+    link.className = 'copilot-citation__link';
+    link.href = buildResourceUrl(c.resourceType, c.resourceId);
+    link.target = '_parent';  // Open in the parent OpenEMR frame
+    link.rel = 'noopener';
+    link.dataset.resourceType = c.resourceType;
+    link.dataset.resourceId   = c.resourceId;
+    link.textContent = c.claim ?? `${c.resourceType}/${c.resourceId}`;
+    link.title = `View ${c.resourceType}/${c.resourceId} in OpenEMR`;
+
+    item.appendChild(link);
+    list.appendChild(item);
+  }
+
+  return list;
+}
+
+/**
+ * Build an OpenEMR resource detail URL for a given FHIR resource type + id.
+ * Maps common resource types to OpenEMR's encounter/patient file URLs.
+ *
+ * @param {string} resourceType
+ * @param {string} resourceId
+ * @returns {string}
+ */
+function buildResourceUrl(resourceType, resourceId) {
+  // The iframe is sandboxed; links open in _parent (the patient chart frame).
+  // URL patterns match OpenEMR's interface/patient_file structure.
+  const base = `${window.parent.location.origin}`;
+
+  const map = {
+    Condition:        `/interface/patient_file/encounter/encounter_top.php?set_encounter=`,
+    Observation:      `/interface/patient_file/encounter/encounter_top.php?set_encounter=`,
+    MedicationRequest: `/interface/patient_file/summary/demographics.php`,
+    AllergyIntolerance: `/interface/patient_file/summary/demographics.php`,
+    Procedure:        `/interface/patient_file/encounter/encounter_top.php?set_encounter=`,
+    DiagnosticReport: `/interface/patient_file/encounter/encounter_top.php?set_encounter=`,
+    Immunization:     `/interface/patient_file/summary/demographics.php`,
+  };
+
+  const path = map[resourceType]
+    ?? `/interface/patient_file/summary/demographics.php`;
+
+  // For types that map to encounter detail, append the pid + resource id as a
+  // best-effort navigation target.  A full FHIR→OpenEMR id resolution would
+  // require a server lookup (out of scope for MVP).
+  return `${base}${path}?pid=${encodeURIComponent(PATIENT_ID)}&resourceId=${encodeURIComponent(resourceId)}&resourceType=${encodeURIComponent(resourceType)}`;
+}
+
+/**
+ * Walk all citation links within an element and set up click tracking.
+ * @param {HTMLElement} container
+ */
+function activateCitations(container) {
+  const links = container.querySelectorAll('.copilot-citation__link');
+  for (const link of links) {
+    link.addEventListener('click', (e) => {
+      // Expose for Cypress assertions
+      window.__copilotLastCitationClick__ = {
+        resourceType: link.dataset.resourceType,
+        resourceId:   link.dataset.resourceId,
+        href:         link.href,
+      };
+    });
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9. DOM helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Append a user message bubble to the conversation.
+ * @param {string} text
+ * @returns {HTMLElement}
+ */
+function appendUserMessage(text) {
+  const wrap = document.createElement('div');
+  wrap.className = 'copilot-msg copilot-msg--user';
+  wrap.setAttribute('role', 'listitem');
+
+  const bubble = document.createElement('div');
+  bubble.className = 'copilot-msg__bubble';
+  bubble.textContent = text;
+
+  wrap.appendChild(bubble);
+  messagesContainer().appendChild(wrap);
+  scrollToBottom();
+  return wrap;
+}
+
+/**
+ * Create an empty assistant message bubble and append it to the conversation.
+ * The caller streams content into it.
+ * @returns {HTMLElement}
+ */
+function createAssistantBubble() {
+  const wrap = document.createElement('div');
+  wrap.className = 'copilot-msg copilot-msg--assistant';
+  wrap.setAttribute('role', 'listitem');
+
+  const bubble = document.createElement('div');
+  bubble.className = 'copilot-msg__bubble';
+  bubble.setAttribute('data-testid', 'assistant-bubble');
+
+  wrap.appendChild(bubble);
+  messagesContainer().appendChild(wrap);
+  scrollToBottom();
+  return bubble;
+}
+
+/**
+ * Append a small tool-call indicator into the conversation.
+ * @param {string} toolName
+ */
+function appendToolCallIndicator(toolName) {
+  const el = document.createElement('div');
+  el.className = 'copilot-tool-call';
+  el.setAttribute('aria-label', `Calling tool: ${toolName}`);
+  el.innerHTML = `<span class="copilot-tool-call__icon">⚙</span> <code>${escapeHtml(toolName)}</code>`;
+  messagesContainer().appendChild(el);
+  scrollToBottom();
+}
+
+/**
+ * Show or hide the "Thinking…" typing indicator.
+ * @param {boolean} visible
+ */
+function showTypingIndicator(visible) {
+  const el = document.getElementById('typing-indicator');
+  if (el) { el.hidden = !visible; }
+}
+
+/**
+ * Display an error toast notification.
+ * @param {string} message
+ */
+function showErrorToast(message) {
+  const container = document.getElementById('toast-container');
+  if (!container) { return; }
+
+  const toast = document.createElement('div');
+  toast.className = 'copilot-toast copilot-toast--error';
+  toast.setAttribute('data-testid', 'error-toast');
+  toast.setAttribute('role', 'alert');
+  toast.innerHTML = `
+    <span class="copilot-toast__icon" aria-hidden="true">⚠</span>
+    <span class="copilot-toast__msg">${escapeHtml(message)}</span>
+    <button class="copilot-toast__close" aria-label="Dismiss">&times;</button>
+  `;
+
+  toast.querySelector('.copilot-toast__close')?.addEventListener('click', () => {
+    toast.remove();
+  });
+
+  container.appendChild(toast);
+
+  // Auto-dismiss after 6 seconds
+  setTimeout(() => { toast.remove(); }, 6000);
+}
+
+/**
+ * Set the status indicator text and dot color.
+ * @param {'connecting'|'online'|'error'} state
+ * @param {string} text
+ */
+function setStatus(state, text) {
+  const dot     = document.getElementById('status-dot');
+  const textEl  = document.getElementById('status-text');
+
+  if (dot) {
+    dot.className = `status-dot status-dot--${state}`;
+  }
+  if (textEl) {
+    textEl.textContent = text;
+  }
+}
+
+/** Enable the chat textarea and send button. */
+function enableInput() {
+  const textarea = document.getElementById('chat-input');
+  const button   = document.getElementById('send-button');
+  if (textarea) { textarea.disabled = false; textarea.focus(); }
+  if (button)   { button.disabled = false; }
+}
+
+/** Disable the chat textarea and send button during inflight requests. */
+function disableInput() {
+  const textarea = document.getElementById('chat-input');
+  const button   = document.getElementById('send-button');
+  if (textarea) { textarea.disabled = true; }
+  if (button)   { button.disabled = true; }
+}
+
+/** Scroll the messages container to the bottom. */
+function scrollToBottom() {
+  const container = messagesContainer();
+  container.scrollTop = container.scrollHeight;
+}
+
+/** @returns {HTMLElement} */
+function messagesContainer() {
+  return /** @type {HTMLElement} */ (document.getElementById('messages-container'));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 10. Micro-markdown renderer
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Convert basic markdown-like syntax to HTML.
+ * Handles: **bold**, *italic*, `code`, citation refs [ref: Resource/id].
+ * Does NOT use a full markdown parser to avoid a build step.
+ *
+ * @param {string} text
+ * @returns {string}  Safe HTML string
+ */
+function renderMarkdownLike(text) {
+  // 1. Escape first to prevent injection
+  let html = escapeHtml(text);
+
+  // 2. Citation refs: [ref: ResourceType/id] → citation link
+  html = html.replace(
+    /\[ref:\s*([A-Za-z]+)\/([^\]]+)\]/g,
+    (_, rType, rId) =>
+      `<a class="copilot-citation__link copilot-inline-ref" `
+      + `href="${escapeAttr(buildResourceUrl(rType, rId))}" `
+      + `target="_parent" rel="noopener" `
+      + `data-resource-type="${escapeAttr(rType)}" `
+      + `data-resource-id="${escapeAttr(rId)}" `
+      + `title="View ${escapeAttr(rType)}/${escapeAttr(rId)}">`
+      + `[${escapeHtml(rType)}/${escapeHtml(rId)}]</a>`
+  );
+
+  // 3. **bold**
+  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+
+  // 4. *italic*
+  html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
+
+  // 5. `code`
+  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+
+  // 6. Newlines → <br>
+  html = html.replace(/\n/g, '<br />');
+
+  return html;
+}
+
+/**
+ * Escape a string for safe HTML text content.
+ * @param {string} str
+ * @returns {string}
+ */
+function escapeHtml(str) {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Escape a string for safe use in an HTML attribute value.
+ * @param {string} str
+ * @returns {string}
+ */
+function escapeAttr(str) {
+  return str.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 11. Form submission
+// ─────────────────────────────────────────────────────────────────────────────
+
+document.getElementById('chat-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const textarea = /** @type {HTMLTextAreaElement} */ (document.getElementById('chat-input'));
+  const message  = textarea?.value?.trim() ?? '';
+  if (!message) { return; }
+  if (textarea) { textarea.value = ''; }
+  await sendMessage(message);
+});
+
+// Allow Shift+Enter for newline, Enter to submit
+document.getElementById('chat-input')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    document.getElementById('chat-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 12. Kick off
+// ─────────────────────────────────────────────────────────────────────────────
+
+document.addEventListener('DOMContentLoaded', () => {
+  main().catch((err) => {
+    console.error('[copilot] Unhandled error in main():', err);
+    showErrorToast('Unexpected error. Please reload the panel.');
+    setStatus('error', 'Error');
+  });
+});

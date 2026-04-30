@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <title>Clinical Co-Pilot</title>
+
+  <!--
+    Bootstrap 4 is loaded from the parent OpenEMR frame's CDN path.
+    We use a relative path so the iframe works whether accessed from
+    http://localhost:8300 or the Railway deployment URL.
+  -->
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body class="copilot-panel" data-testid="copilot-panel">
+
+  <!-- ─── SMART launch state ─────────────────────────────────────── -->
+  <!--
+    panel.js reads these from the URL query string and stores the
+    bearer token in sessionStorage after the SMART handshake.
+    They are rendered here only for documentation; the JS reads
+    window.location.search directly.
+  -->
+
+  <!-- ─── Header ─────────────────────────────────────────────────── -->
+  <header class="copilot-header" role="banner">
+    <div class="copilot-header__title">
+      <span class="copilot-header__icon" aria-hidden="true">🤖</span>
+      <span>Clinical Co-Pilot</span>
+    </div>
+    <div class="copilot-header__status" id="status-indicator" aria-live="polite" aria-atomic="true">
+      <span class="status-dot status-dot--connecting" id="status-dot"></span>
+      <span id="status-text">Connecting…</span>
+    </div>
+  </header>
+
+  <!-- ─── Briefing area ──────────────────────────────────────────── -->
+  <section class="copilot-briefing" id="briefing-section" aria-label="Patient briefing" hidden>
+    <div class="copilot-briefing__label">Pre-visit briefing</div>
+    <div class="copilot-briefing__body" id="briefing-body" data-testid="briefing-body"></div>
+    <div class="copilot-briefing__spinner" id="briefing-spinner" hidden>
+      <span class="copilot-spinner" aria-label="Loading briefing…"></span>
+      <span>Loading briefing…</span>
+    </div>
+  </section>
+
+  <hr class="copilot-divider" />
+
+  <!-- ─── Conversation area ──────────────────────────────────────── -->
+  <main class="copilot-messages" id="messages-container" role="log" aria-label="Conversation" aria-live="polite">
+    <!-- Messages are injected here by panel.js -->
+  </main>
+
+  <!-- ─── Toast notifications ────────────────────────────────────── -->
+  <div class="copilot-toasts" id="toast-container" role="alert" aria-live="assertive" aria-atomic="true">
+    <!-- Error toasts are injected here -->
+  </div>
+
+  <!-- ─── Input area ─────────────────────────────────────────────── -->
+  <footer class="copilot-input-bar" role="contentinfo">
+    <form id="chat-form" class="copilot-input-form" autocomplete="off" novalidate>
+      <label for="chat-input" class="sr-only">Ask a clinical question</label>
+      <textarea
+        id="chat-input"
+        class="copilot-input"
+        name="message"
+        rows="2"
+        placeholder="Ask a clinical question…"
+        data-testid="chat-input"
+        aria-label="Ask a clinical question"
+        disabled></textarea>
+      <button
+        type="submit"
+        id="send-button"
+        class="copilot-send-btn"
+        data-testid="send-button"
+        aria-label="Send"
+        disabled>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+        </svg>
+      </button>
+    </form>
+    <div class="copilot-input-bar__hint" id="typing-indicator" hidden aria-live="polite">
+      <span class="copilot-spinner copilot-spinner--sm"></span>
+      <span>Thinking…</span>
+    </div>
+  </footer>
+
+  <script src="panel.js"></script>
+</body>
+</html>
