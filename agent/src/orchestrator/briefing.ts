@@ -87,7 +87,12 @@ const BRIEFING_USER_INSTRUCTION = [
   'Do not include any prose outside the JSON object.',
 ].join('\n');
 
-function isCitationLike(value: unknown): value is { resource_type: string; resource_id: string; claim: string } {
+function isCitationLike(value: unknown): value is {
+  resource_type: string;
+  resource_id: string;
+  claim: string;
+  field?: string;
+} {
   if (typeof value !== 'object' || value === null) return false;
   const o = value as Record<string, unknown>;
   return (
@@ -135,7 +140,19 @@ function parseBriefingResponse(message: AnthropicMessage): BriefingPayload {
   const citations: Citation[] = [];
   for (const c of o['citations']) {
     if (!isCitationLike(c)) continue;
-    citations.push({ resourceType: c.resource_type, resourceId: c.resource_id, claim: c.claim });
+    const cit: Citation = {
+      resourceType: c.resource_type,
+      resourceId: c.resource_id,
+      claim: c.claim,
+    };
+    // Wave 3 fix: preserve `field` so Class-A verification has the path it
+    // needs. The previous parser silently dropped it, which forced every
+    // briefing citation to fail with "class-a requires citation.field".
+    const rawField = (c as { field?: unknown }).field;
+    if (typeof rawField === 'string' && rawField.length > 0) {
+      cit.field = rawField;
+    }
+    citations.push(cit);
   }
   return { answer: o['answer'], citations, confidence };
 }
