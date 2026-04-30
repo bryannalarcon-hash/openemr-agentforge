@@ -1,0 +1,199 @@
+/**
+ * OpenEmrFhirClient — the §4.10 FhirClient implementation.
+ *
+ * Read-only by construction:
+ *   - The only public methods (fetchSummaryBundle / fetchResource / search)
+ *     route through ReadOnlyFhirHttpClient, which throws synchronously on
+ *     any non-GET/HEAD method before any network call.
+ *   - fetchResource accepts an optional method override solely so the
+ *     pre-network safety check can be exercised by tests; the default is
+ *     GET and any non-read verb throws before reaching the wire.
+ *
+ * Never constructs SQL. Never issues writes. The 7-fetch composite per
+ * ARCHITECTURE.md §3.1 is implemented in fetchSummaryBundle:
+ *   1. Patient/{id}
+ *   2. Condition?patient={id}
+ *   3. MedicationRequest?patient={id}
+ *   4. AllergyIntolerance?patient={id}
+ *   5. Observation?patient={id}
+ *   6. Encounter?patient={id}
+ *   7. DocumentReference?patient={id}
+ *
+ * @package   AgentForge
+ */
+
+import { UpstreamError } from '../types/errors.ts';
+import type { FhirClient } from '../types/fhir-client.ts';
+import type { RawBundle } from '../types/fhir.ts';
+import type { PatientId } from '../types/ids.ts';
+
+import { assertReadOnlyMethod, ReadOnlyFhirHttpClient, type FhirHttpClient } from './http.ts';
+
+export interface OpenEmrFhirClientOptions {
+  /** Either a fully-constructed http client or the options needed to build one. */
+  readonly http?: FhirHttpClient;
+  readonly baseUrl?: string;
+  readonly timeoutMs?: number;
+}
+
+/**
+ * The 7 resource types fetched per §3.1 in the order they're issued. Order
+ * matters for assemblePatientBundle in tests that assert call sequence.
+ */
+export const SUMMARY_BUNDLE_RESOURCE_TYPES: ReadonlyArray<string> = [
+  'Patient',
+  'Condition',
+  'MedicationRequest',
+  'AllergyIntolerance',
+  'Observation',
+  'Encounter',
+  'DocumentReference',
+];
+
+interface FhirResourceShape {
+  readonly resourceType?: unknown;
+}
+
+function isBundle(value: unknown): value is RawBundle {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return v['resourceType'] === 'Bundle';
+}
+
+function wrapAsBundle(resource: unknown): RawBundle {
+  return {
+    resourceType: 'Bundle',
+    type: 'collection',
+    total: 1,
+    entry: [{ resource }],
+  };
+}
+
+export class OpenEmrFhirClient implements FhirClient {
+  private readonly http: FhirHttpClient;
+
+  constructor(options: OpenEmrFhirClientOptions) {
+    if (options.http) {
+      this.http = options.http;
+    } else if (options.baseUrl) {
+      this.http = new ReadOnlyFhirHttpClient({
+        baseUrl: options.baseUrl,
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      });
+    } else {
+      throw new Error('OpenEmrFhirClient: provide either `http` or `baseUrl`');
+    }
+  }
+
+  /**
+   * Fetch the 7-resource summary bundle for a patient. Issues the calls in
+   * the documented order. Wraps the Patient response in a `searchset`-style
+   * bundle so the return type is uniform across the 7 calls.
+   */
+  async fetchSummaryBundle(patientId: PatientId, token: string): Promise<RawBundle> {
+    // Call 1 — Patient resource (read by id, not search).
+    const patientRes = await this.http.request({
+      method: 'GET',
+      path: `Patient/${encodeURIComponent(patientId)}`,
+      token,
+    });
+    if (patientRes.status === 404) {
+      throw new UpstreamError(`Patient ${patientId} not found`);
+    }
+    this.assertOk(patientRes.status, `Patient/${patientId}`);
+    const patientBundle = isBundle(patientRes.body)
+      ? patientRes.body
+      : wrapAsBundle(patientRes.body);
+
+    // Calls 2–7 — search by patient. We issue them sequentially so a
+    // failure short-circuits and surfaces immediately. (Sequential rather
+    // than parallel because OpenEMR's small dev instance hates connection
+    // bursts; production tuning can flip this without changing semantics.)
+    const searches: RawBundle[] = [];
+    for (let i = 1; i < SUMMARY_BUNDLE_RESOURCE_TYPES.length; i++) {
+      const resourceType = SUMMARY_BUNDLE_RESOURCE_TYPES[i] as string;
+      const bundle = await this.search(resourceType, { patient: patientId }, token);
+      searches.push(bundle);
+    }
+
+    // Combine everything into a single collection bundle. The caller
+    // (typically assemblePatientBundle) destructures by resourceType.
+    const combinedEntries: Array<{ resource: unknown }> = [];
+    for (const entry of patientBundle.entry ?? []) {
+      combinedEntries.push(entry);
+    }
+    for (const bundle of searches) {
+      for (const entry of bundle.entry ?? []) {
+        combinedEntries.push(entry);
+      }
+    }
+
+    return {
+      resourceType: 'Bundle',
+      type: 'collection',
+      total: combinedEntries.length,
+      entry: combinedEntries,
+    };
+  }
+
+  /**
+   * Read-only single-resource fetch. The optional method override exists so
+   * the read-only enforcement test surface can probe forbidden verbs;
+   * production callers always omit it (defaults to GET).
+   */
+  async fetchResource<T = unknown>(
+    resourceType: string,
+    id: string,
+    token: string,
+    method: string = 'GET',
+  ): Promise<T> {
+    // Synchronous safety check before any network I/O.
+    assertReadOnlyMethod(method);
+    const res = await this.http.request({
+      method: 'GET',
+      path: `${encodeURIComponent(resourceType)}/${encodeURIComponent(id)}`,
+      token,
+    });
+    if (res.status === 404) {
+      throw new UpstreamError(`${resourceType}/${id} not found`);
+    }
+    this.assertOk(res.status, `${resourceType}/${id}`);
+    return res.body as T;
+  }
+
+  /**
+   * Search wrapper. Always returns a `searchset` bundle, even when the
+   * upstream returns a single resource (defensive against partial OpenEMR
+   * conformance).
+   */
+  async search<T = unknown>(
+    resourceType: string,
+    params: Record<string, string>,
+    token: string,
+  ): Promise<RawBundle> {
+    void (null as T | null); // generic only used by the contract surface
+    const res = await this.http.request({
+      method: 'GET',
+      path: encodeURIComponent(resourceType),
+      query: params,
+      token,
+    });
+    this.assertOk(res.status, `${resourceType}?${new URLSearchParams(params).toString()}`);
+    if (isBundle(res.body)) {
+      return res.body;
+    }
+    // Some servers return a single resource for narrow searches; lift it.
+    if (typeof res.body === 'object' && res.body !== null) {
+      const r = res.body as FhirResourceShape;
+      if (typeof r.resourceType === 'string') {
+        return wrapAsBundle(res.body);
+      }
+    }
+    return { resourceType: 'Bundle', type: 'searchset', total: 0, entry: [] };
+  }
+
+  private assertOk(status: number, path: string): void {
+    if (status >= 200 && status < 300) return;
+    throw new UpstreamError(`FHIR ${path} returned HTTP ${status}`);
+  }
+}
