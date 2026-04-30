@@ -2,13 +2,15 @@
 # Dockerfile.agent — AgentForge Clinical Co-Pilot agent service
 # Multi-stage Node 20 build.
 #
-# Entry point: dist/agent/src/http/server.js
+# Entry point: dist/agent/src/main.js  (Wave 3 production composition root)
 # Port: 3000 (set PORT env var to override)
 #
-# STUB NOTICE: agent/src/http/server.ts is currently a minimal stub that
-# serves /health and /ready while S11 (HTTP API) is in progress. When S11
-# ships, it replaces that file with the full Express API; no Dockerfile
-# changes are needed unless the compiled output path changes.
+# Wave 3 update: the entry point is now `src/main.ts` — it composes every
+# subsystem (S1–S11) and then delegates HTTP serving to `src/http/server.ts`.
+# `server.ts` still works as a standalone test boot path with stub
+# collaborators, but production runs through `main.ts` so all real wiring
+# (Anthropic SDK, OAuth introspection, Langfuse, prewarm, Redis lifecycle)
+# is exercised end-to-end.
 #
 # Stage overview:
 #   deps      — install production + dev dependencies
@@ -68,5 +70,5 @@ EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
     CMD wget -qO- http://localhost:3000/health || exit 1
 
-# Start the compiled HTTP server.
-CMD ["node", "dist/agent/src/http/server.js"]
+# Start the production composition root.
+CMD ["node", "dist/agent/src/main.js"]
