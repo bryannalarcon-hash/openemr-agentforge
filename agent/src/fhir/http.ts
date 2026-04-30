@@ -147,17 +147,28 @@ export class ReadOnlyFhirHttpClient implements FhirHttpClient {
         }
 
         let body: unknown = null;
-        if (method === 'HEAD' || res.status === 204) {
-          // No body to parse.
-        } else {
+        const skipBody = method === 'HEAD' || res.status === 204;
+        if (!skipBody) {
           const text = await res.text();
           if (text.length > 0) {
-            try {
-              body = JSON.parse(text);
-            } catch (err) {
-              throw new UpstreamError('FHIR upstream returned malformed JSON', {
-                cause: err,
-              });
+            // Only require JSON shape on 2xx — error responses (4xx/5xx)
+            // may legitimately return text/html, plain strings, or empty
+            // bodies depending on the upstream proxy.
+            const isSuccess = res.status >= 200 && res.status < 300;
+            if (isSuccess) {
+              try {
+                body = JSON.parse(text);
+              } catch (err) {
+                throw new UpstreamError('FHIR upstream returned malformed JSON', {
+                  cause: err,
+                });
+              }
+            } else {
+              try {
+                body = JSON.parse(text);
+              } catch {
+                body = text;
+              }
             }
           }
         }
