@@ -28,7 +28,10 @@ export interface RecordedGeneration {
 }
 
 class RecordingSpan implements Span {
-  constructor(private readonly record: RecordedSpan) {}
+  private readonly record: RecordedSpan;
+  constructor(record: RecordedSpan) {
+    this.record = record;
+  }
   setAttribute(key: string, value: unknown): void {
     this.record.attributes[key] = value;
   }
