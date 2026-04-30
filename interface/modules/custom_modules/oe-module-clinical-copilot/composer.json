@@ -1,0 +1,38 @@
+{
+    "name": "openemr/oe-module-clinical-copilot",
+    "description": "AgentForge Clinical Co-Pilot — AI-powered chart-embedded panel for OpenEMR. Provides a SMART-launched iframe panel in the patient-summary right rail that streams AI-generated briefings and answers clinical questions.",
+    "type": "openemr-module",
+    "license": "GPL-3.0-or-later",
+    "authors": [
+        {
+            "name": "AgentForge Contributors",
+            "email": "noreply@agentforge.dev"
+        }
+    ],
+    "require": {
+        "php": ">=8.2"
+    },
+    "autoload": {
+        "psr-4": {
+            "OpenEMR\\Modules\\ClinicalCopilot\\": "src/"
+        }
+    },
+    "extra": {
+        "openemr": {
+            "type": "custom-module",
+            "directory": "oe-module-clinical-copilot"
+        }
+    },
+    "keywords": [
+        "openemr",
+        "module",
+        "ai",
+        "clinical-decision-support",
+        "smart-on-fhir",
+        "copilot",
+        "chat"
+    ],
+    "support": {
+        "issues": "https://github.com/openemr/openemr/issues"
+    }
+}
