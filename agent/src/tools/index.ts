@@ -7,4 +7,12 @@
  * @package   AgentForge
  */
 
-export {};
+export {
+    LoopGuard,
+    MAX_TOOL_ERRORS,
+    MAX_TOOL_ROUNDS,
+    canonicalJSON,
+    hashCall,
+    type Stop,
+    type StopKind,
+} from './loop-guard.ts';
