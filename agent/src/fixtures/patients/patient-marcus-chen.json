@@ -1,0 +1,240 @@
+{
+  "resourceType": "Bundle",
+  "id": "bundle-marcus-chen",
+  "type": "collection",
+  "total": 22,
+  "entry": [
+    {
+      "resource": {
+        "resourceType": "Patient",
+        "id": "patient-marcus-chen",
+        "meta": { "versionId": "1", "lastUpdated": "2025-04-01T10:00:00Z" },
+        "identifier": [{ "system": "http://hospital.example.org/mrn", "value": "MRN-1002" }],
+        "name": [{ "family": "Chen", "given": ["Marcus"] }],
+        "gender": "male",
+        "birthDate": "1954-08-04",
+        "generalPractitioner": [{ "reference": "Practitioner/prac-okafor" }]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Condition",
+        "id": "cond-marcus-afib",
+        "meta": { "versionId": "1", "lastUpdated": "2025-02-01T09:00:00Z" },
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "code": {
+          "coding": [{ "system": "http://snomed.info/sct", "code": "49436004", "display": "Atrial fibrillation" }],
+          "text": "Atrial fibrillation"
+        },
+        "clinicalStatus": { "coding": [{ "code": "active" }] },
+        "onsetDateTime": "2021-05-12"
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Condition",
+        "id": "cond-marcus-ckd3",
+        "meta": { "versionId": "1", "lastUpdated": "2025-02-01T09:00:00Z" },
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "code": {
+          "coding": [{ "system": "http://snomed.info/sct", "code": "433144002", "display": "Chronic kidney disease stage 3" }],
+          "text": "CKD stage 3"
+        },
+        "clinicalStatus": { "coding": [{ "code": "active" }] }
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Condition",
+        "id": "cond-marcus-htn",
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "code": { "coding": [{ "system": "http://snomed.info/sct", "code": "59621000", "display": "Hypertension" }] },
+        "clinicalStatus": { "coding": [{ "code": "active" }] }
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-marcus-warfarin",
+        "meta": { "versionId": "4", "lastUpdated": "2025-03-20T12:00:00Z" },
+        "status": "active",
+        "intent": "order",
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "medicationCodeableConcept": {
+          "coding": [{ "system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "855288", "display": "warfarin sodium 5 MG Oral Tablet" }],
+          "text": "Warfarin 5 mg PO daily"
+        },
+        "authoredOn": "2024-09-01",
+        "dosageInstruction": [
+          {
+            "text": "1 tablet by mouth daily",
+            "doseAndRate": [{ "doseQuantity": { "value": 5, "unit": "mg", "code": "mg" } }]
+          }
+        ]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-marcus-metoprolol",
+        "status": "active",
+        "intent": "order",
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "medicationCodeableConcept": {
+          "coding": [{ "system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "866427", "display": "metoprolol tartrate 50 MG Oral Tablet" }],
+          "text": "Metoprolol 50 mg PO BID"
+        },
+        "dosageInstruction": [
+          { "text": "1 tablet PO BID", "doseAndRate": [{ "doseQuantity": { "value": 50, "unit": "mg" } }] }
+        ]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-marcus-lisinopril",
+        "status": "active",
+        "intent": "order",
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "medicationCodeableConcept": {
+          "coding": [{ "system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "314076", "display": "lisinopril 10 MG Oral Tablet" }]
+        },
+        "dosageInstruction": [
+          { "text": "1 tablet PO daily", "doseAndRate": [{ "doseQuantity": { "value": 10, "unit": "mg" } }] }
+        ]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-marcus-atorvastatin",
+        "status": "active",
+        "intent": "order",
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "medicationCodeableConcept": {
+          "coding": [{ "system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "617318", "display": "atorvastatin 40 MG Oral Tablet" }]
+        }
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-marcus-furosemide",
+        "status": "active",
+        "intent": "order",
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "medicationCodeableConcept": {
+          "coding": [{ "system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "313988", "display": "furosemide 40 MG Oral Tablet" }]
+        }
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-marcus-omeprazole",
+        "status": "active",
+        "intent": "order",
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "medicationCodeableConcept": {
+          "coding": [{ "system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "198051", "display": "omeprazole 20 MG Oral Capsule" }]
+        }
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-marcus-aspirin",
+        "status": "active",
+        "intent": "order",
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "medicationCodeableConcept": {
+          "coding": [{ "system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "243670", "display": "aspirin 81 MG Oral Tablet" }]
+        }
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-marcus-mystery",
+        "status": "active",
+        "intent": "order",
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "medicationCodeableConcept": {
+          "coding": [{ "system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "5489", "display": "amiodarone 200 MG Oral Tablet" }],
+          "text": "Amiodarone 200 mg PO daily — INDICATION NOT DOCUMENTED"
+        }
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "AllergyIntolerance",
+        "id": "allergy-marcus-sulfa",
+        "patient": { "reference": "Patient/patient-marcus-chen" },
+        "code": {
+          "coding": [{ "system": "http://snomed.info/sct", "code": "387406002", "display": "Sulfonamide" }],
+          "text": "Sulfa drugs"
+        },
+        "reaction": [{ "manifestation": [{ "text": "Rash" }], "severity": "moderate" }]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-marcus-inr-2025-03",
+        "status": "final",
+        "category": [{ "coding": [{ "code": "laboratory" }] }],
+        "code": {
+          "coding": [{ "system": "http://loinc.org", "code": "6301-6", "display": "INR in Platelet poor plasma by Coagulation assay" }],
+          "text": "INR"
+        },
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "effectiveDateTime": "2025-03-22",
+        "valueQuantity": { "value": 2.4, "unit": "{INR}", "code": "{INR}" },
+        "referenceRange": [{ "low": { "value": 2.0 }, "high": { "value": 3.0 } }]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-marcus-creatinine",
+        "status": "final",
+        "category": [{ "coding": [{ "code": "laboratory" }] }],
+        "code": {
+          "coding": [{ "system": "http://loinc.org", "code": "2160-0", "display": "Creatinine [Mass/volume] in Serum or Plasma" }],
+          "text": "Creatinine"
+        },
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "effectiveDateTime": "2025-03-22",
+        "valueQuantity": { "value": 1.6, "unit": "mg/dL", "code": "mg/dL" },
+        "referenceRange": [{ "low": { "value": 0.7 }, "high": { "value": 1.3 } }],
+        "interpretation": [{ "coding": [{ "code": "H", "display": "High" }] }]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-marcus-egfr",
+        "status": "final",
+        "category": [{ "coding": [{ "code": "laboratory" }] }],
+        "code": {
+          "coding": [{ "system": "http://loinc.org", "code": "33914-3", "display": "Glomerular filtration rate" }],
+          "text": "eGFR"
+        },
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "effectiveDateTime": "2025-03-22",
+        "valueQuantity": { "value": 42, "unit": "mL/min/{1.73_m2}", "code": "mL/min/{1.73_m2}" }
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "enc-marcus-2025-03",
+        "status": "finished",
+        "class": { "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode", "code": "AMB" },
+        "subject": { "reference": "Patient/patient-marcus-chen" },
+        "participant": [{ "individual": { "reference": "Practitioner/prac-okafor", "display": "Dr. Okafor" } }],
+        "period": { "start": "2025-03-22T14:00:00Z", "end": "2025-03-22T14:45:00Z" }
+      }
+    }
+  ]
+}

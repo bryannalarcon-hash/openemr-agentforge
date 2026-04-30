@@ -1,0 +1,19 @@
+{
+  "resourceType": "Bundle",
+  "id": "bundle-test-empty",
+  "type": "collection",
+  "total": 1,
+  "entry": [
+    {
+      "resource": {
+        "resourceType": "Patient",
+        "id": "patient-test-empty",
+        "meta": { "versionId": "1", "lastUpdated": "2025-04-01T10:00:00Z" },
+        "identifier": [{ "system": "http://hospital.example.org/mrn", "value": "MRN-1005" }],
+        "name": [{ "family": "Tester", "given": ["Empty"] }],
+        "gender": "female",
+        "birthDate": "1980-06-15"
+      }
+    }
+  ]
+}
