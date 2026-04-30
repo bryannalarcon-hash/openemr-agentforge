@@ -20,3 +20,7 @@ export { verifyClassB } from './class-b.ts';
 export { verifyClassC, parseDrugDose } from './class-c.ts';
 export { detectClaimClass } from './class-detector.ts';
 export { detectRecommendation } from './recommendation-detector.ts';
+export { HaikuJudgeLlm } from './judge-llm.ts';
+export type { HaikuJudgeLlmConfig } from './judge-llm.ts';
+export { DefaultVerifier, buildVerifier } from './verifier.ts';
+export type { BuildVerifierDeps } from './verifier.ts';
