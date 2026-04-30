@@ -16,7 +16,8 @@
     "test:js": "jest",
     "test:js-coverage": "jest --coverage",
     "stylelint": "npx stylelint '**/*.{css,scss}'",
-    "stylelint-fix": "npm run stylelint -- --fix"
+    "stylelint-fix": "npm run stylelint -- --fix",
+    "eval:ui": "npm --prefix interface/modules/custom_modules/oe-module-clinical-copilot install && npm --prefix interface/modules/custom_modules/oe-module-clinical-copilot run eval:ui"
   },
   "keywords": [
     "openemr"

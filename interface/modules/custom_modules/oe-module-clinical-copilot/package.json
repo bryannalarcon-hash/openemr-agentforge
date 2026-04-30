@@ -1,0 +1,24 @@
+{
+  "name": "oe-module-clinical-copilot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AgentForge Clinical Co-Pilot — OpenEMR module UI test suite",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "eval:ui": "npm run start-mock-api & sleep 2 && npm run serve-panel & sleep 1 && npm run cypress:run; EXIT=$?; kill %1 %2 2>/dev/null; exit $EXIT",
+    "cypress:run": "cypress run",
+    "cypress:open": "cypress open",
+    "serve-panel": "npx serve public/ -p 5173 --no-clipboard",
+    "start-mock-api": "node --experimental-strip-types --no-warnings ../../../../agent/src/fixtures/mocks/start-mock-api.ts",
+    "lint": "eslint tests/cypress/**/*.cy.js",
+    "lint:fix": "eslint tests/cypress/**/*.cy.js --fix"
+  },
+  "devDependencies": {
+    "cypress": "^13.0.0",
+    "eslint": "^9.0.0",
+    "serve": "^14.0.0"
+  }
+}
