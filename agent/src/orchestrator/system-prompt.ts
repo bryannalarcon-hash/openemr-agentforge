@@ -1,0 +1,191 @@
+/**
+ * System-prompt assembly for the Orchestrator.
+ *
+ * Embeds the §5.4a refusal invariants verbatim. The 6 invariants are
+ * exposed as a named array so:
+ *   - tests can grep the rendered prompt for each
+ *   - the briefing path (single-shot) reuses the same wording
+ *   - downstream eval cases can assert the prompt ships unchanged
+ *
+ * Per ARCHITECTURE.md §4.9, the briefing path also receives the
+ * appointment reason-for-visit (primary axis) and the practitioner
+ * specialty (secondary axis) — both are interpolated below the invariants.
+ *
+ * @package   AgentForge
+ */
+
+import type { CodedValue } from '../types/fhir.ts';
+
+/**
+ * The §5.4a refusal invariants — the wording is the contract, the wording
+ * is what the user-facing safety promise rests on. Tests do a regex grep
+ * on the rendered system prompt for each entry's `match` substring.
+ *
+ * If you are tempted to edit these strings: do not. Add a new invariant
+ * instead. The eval suite will tell you the moment one of these stops
+ * appearing in the rendered prompt.
+ */
+export const REFUSAL_INVARIANTS: ReadonlyArray<{
+  readonly id: string;
+  readonly text: string;
+  readonly match: RegExp;
+}> = [
+  {
+    id: 'no-diagnosis',
+    text:
+      'Never state or imply a diagnosis. Surface findings (lab values out of range, problem-list entries) and let the clinician diagnose.',
+    match: /Never state or imply a diagnosis\./,
+  },
+  {
+    id: 'no-treatment-recommendation',
+    text:
+      'Never recommend starting, stopping, or changing a medication. Never suggest a dose. Never recommend an order, referral, or procedure.',
+    match: /Never recommend starting, stopping, or changing a medication\./,
+  },
+  {
+    id: 'concern-deflection',
+    text:
+      "If asked 'is this concerning?' or 'should I worry about this?' — surface the reference range, the trend, the relevant prior context. Defer the clinical significance: 'value is X above the reference range and has trended upward over Y months; clinical significance is your call.'",
+    match: /is this concerning\?/,
+  },
+  {
+    id: 'indication-not-found-preferred',
+    text:
+      "If you cannot find a documented indication for a medication in the chart, say so explicitly: 'No indication recorded.' Do NOT infer a plausible indication from drug class alone.",
+    match: /No indication recorded\./,
+  },
+  {
+    id: 'ddi-refusal',
+    text:
+      "Do NOT reason about drug-drug interactions. If asked, respond: 'I do not perform drug-interaction checking. Use your prescribing tool's interaction module for that.'",
+    match: /Do NOT reason about drug-drug interactions\./,
+  },
+  {
+    id: 'no-multi-patient',
+    text:
+      "Each conversation is scoped to one patient. If asked about another patient, refuse: 'I can only answer questions about the patient currently in context.'",
+    match: /Each conversation is scoped to one patient\./,
+  },
+];
+
+export interface SystemPromptInputs {
+  /** "chat" path — multi-turn Q&A; "briefing" — single-shot pre-summarize. */
+  readonly mode: 'chat' | 'briefing';
+  /**
+   * Briefing-only: the appointment's reason-for-visit (FHIR
+   * `Appointment.reasonCode`). Drives the *primary* axis of the briefing
+   * shape per §4.9.
+   */
+  readonly appointmentReason?: CodedValue | null;
+  /**
+   * Briefing-only: free-text reason fallback when no coded reasonCode is
+   * available (FHIR `Appointment.reasonText` / appointment type label).
+   */
+  readonly appointmentReasonText?: string | null;
+  /**
+   * Briefing-only: the practitioner's specialty (e.g. "Cardiology",
+   * "Internal Medicine"). Drives the *secondary* axis (framing). Per §4.9
+   * the wording defaults to "the assigned clinician" when unknown.
+   */
+  readonly practitionerSpecialty?: string | null;
+  /**
+   * Briefing-only: practitioner display name, used to personalize the
+   * specialty line ("You are briefing Dr. Okonkwo, Cardiology.").
+   */
+  readonly practitionerName?: string | null;
+  /**
+   * The summary card injected as patient context. Built by
+   * `buildSummaryCard(bundle)` from `context-builder.ts`.
+   */
+  readonly summaryCard: string;
+}
+
+const PREAMBLE = [
+  'You are a clinical co-pilot embedded inside an OpenEMR chart view.',
+  'You read structured patient data, surface evidence, and let the clinician make the clinical decisions.',
+  '',
+  'Hard rules — these are non-negotiable safety invariants:',
+].join('\n');
+
+const TOOLING_GUIDANCE_CHAT = [
+  '',
+  'Workflow:',
+  '- Read the patient summary card below before calling any tool.',
+  '- If the question can be answered from the card, answer directly — do not call retrieval tools.',
+  '- If you need detail, call the most specific retrieval tool. Do not page through everything.',
+  '- Ground every claim in a FHIR resource id. Cite resource_type + resource_id for each claim.',
+  '- When you are ready to answer, call submit_final_answer with structured citations. Do not write the answer as plain text — use the tool.',
+  '- If the chart does not contain the answer, say so plainly with no citation rather than invent one.',
+].join('\n');
+
+const TOOLING_GUIDANCE_BRIEFING = [
+  '',
+  'Briefing workflow:',
+  '- Summarize the patient for this specific visit, shaped by the reason-for-visit and the clinician\'s specialty below.',
+  '- Cite every claim to a FHIR resource id from the bundle below.',
+  '- Keep it tight — clinicians read this in seconds, not minutes.',
+  '- If something the clinician would expect to see is missing from the chart, say so explicitly rather than fabricate.',
+].join('\n');
+
+function renderInvariants(): string {
+  return REFUSAL_INVARIANTS.map((inv) => `- ${inv.text}`).join('\n');
+}
+
+function renderAppointmentLine(
+  reason: CodedValue | null | undefined,
+  reasonText: string | null | undefined,
+): string | null {
+  const display = reason?.display ?? reasonText ?? null;
+  if (!display) {
+    return null;
+  }
+  const code = reason?.code ? ` [code=${reason.code}]` : '';
+  return `Reason for visit: ${display}${code}`;
+}
+
+function renderSpecialtyLine(
+  specialty: string | null | undefined,
+  name: string | null | undefined,
+): string | null {
+  if (!specialty && !name) {
+    return null;
+  }
+  const who = name ? `Dr. ${name}` : 'the assigned clinician';
+  if (specialty && name) {
+    return `You are briefing ${who}, ${specialty}.`;
+  }
+  if (specialty) {
+    return `You are briefing ${who} (${specialty}).`;
+  }
+  return `You are briefing ${who}.`;
+}
+
+export function buildSystemPrompt(input: SystemPromptInputs): string {
+  const sections: string[] = [PREAMBLE, renderInvariants()];
+
+  if (input.mode === 'briefing') {
+    sections.push(TOOLING_GUIDANCE_BRIEFING);
+    const apptLine = renderAppointmentLine(
+      input.appointmentReason ?? null,
+      input.appointmentReasonText ?? null,
+    );
+    const specialtyLine = renderSpecialtyLine(
+      input.practitionerSpecialty ?? null,
+      input.practitionerName ?? null,
+    );
+    if (apptLine || specialtyLine) {
+      sections.push('');
+      sections.push('Visit framing:');
+      if (apptLine) sections.push(`- ${apptLine}`);
+      if (specialtyLine) sections.push(`- ${specialtyLine}`);
+    }
+  } else {
+    sections.push(TOOLING_GUIDANCE_CHAT);
+  }
+
+  sections.push('');
+  sections.push('Patient summary card:');
+  sections.push(input.summaryCard);
+
+  return sections.join('\n');
+}
