@@ -1,0 +1,8 @@
+{
+  "id": "acl-allow-marcus-chen",
+  "description": "ACL-allow path → loader returns the projected fixture bundle for Marcus Chen (2 of 5).",
+  "scenario": "acl-allow",
+  "patientId": "patient-marcus-chen",
+  "userId": "dr-chen",
+  "site": "site-default"
+}

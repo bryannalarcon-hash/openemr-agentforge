@@ -1,0 +1,8 @@
+{
+  "id": "cache-hit-marcus",
+  "description": "Second cache-hit case (different patient) → loader serves from L1, audit recordCacheHit emitted.",
+  "scenario": "cache-hit",
+  "patientId": "patient-marcus-chen",
+  "userId": "dr-chen",
+  "site": "site-default"
+}

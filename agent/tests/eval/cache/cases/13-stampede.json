@@ -1,0 +1,10 @@
+{
+  "id": "stampede-10-concurrent",
+  "description": "10 concurrent loader.load calls on the same (site, patientId) cold cache → exactly 1 FHIR call (single-flight collapsing).",
+  "scenario": "stampede",
+  "patientId": "patient-elena-rivera",
+  "userId": "dr-chen",
+  "site": "site-default",
+  "concurrency": 10,
+  "fetchDelayMs": 25
+}

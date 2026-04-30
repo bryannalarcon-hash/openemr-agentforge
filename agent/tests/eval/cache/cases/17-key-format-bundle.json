@@ -1,0 +1,9 @@
+{
+  "id": "key-format-bundle",
+  "description": "Integration probe: after loader.load on miss, raw Redis keys() returns exactly bundle:{site}:{patientId}.",
+  "scenario": "key-format-bundle",
+  "patientId": "patient-marcus-chen",
+  "userId": "dr-chen",
+  "site": "site-default",
+  "expectedKey": "bundle:site-default:patient-marcus-chen"
+}

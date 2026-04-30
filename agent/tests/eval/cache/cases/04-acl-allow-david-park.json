@@ -1,0 +1,8 @@
+{
+  "id": "acl-allow-david-park",
+  "description": "ACL-allow path → loader returns the projected fixture bundle for David Park (4 of 5).",
+  "scenario": "acl-allow",
+  "patientId": "patient-david-park",
+  "userId": "dr-chen",
+  "site": "site-default"
+}

@@ -1,0 +1,8 @@
+{
+  "id": "acl-allow-elena-rivera",
+  "description": "ACL-allow path → loader returns the projected fixture bundle for Elena Rivera (1 of 5).",
+  "scenario": "acl-allow",
+  "patientId": "patient-elena-rivera",
+  "userId": "dr-chen",
+  "site": "site-default"
+}

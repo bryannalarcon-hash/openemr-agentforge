@@ -1,0 +1,8 @@
+{
+  "id": "cache-hit-elena",
+  "description": "Pre-populated L1 entry → second loader.load is a hit, zero FHIR calls.",
+  "scenario": "cache-hit",
+  "patientId": "patient-elena-rivera",
+  "userId": "dr-chen",
+  "site": "site-default"
+}

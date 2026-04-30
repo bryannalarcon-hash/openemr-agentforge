@@ -1,0 +1,8 @@
+{
+  "id": "ttl-bundle-default",
+  "description": "Bundle TTL defaults to 600s — Redis TTL after a miss-load is in the (0, 600] range.",
+  "scenario": "ttl-bundle-default",
+  "patientId": "patient-elena-rivera",
+  "userId": "dr-chen",
+  "site": "site-default"
+}

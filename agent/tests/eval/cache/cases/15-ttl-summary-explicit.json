@@ -1,0 +1,10 @@
+{
+  "id": "ttl-summary-explicit",
+  "description": "SummaryCache.set TTL is configurable per-call (e.g. until appointment end) — explicit 1800s holds.",
+  "scenario": "ttl-summary-explicit",
+  "patientId": "patient-elena-rivera",
+  "userId": "dr-chen",
+  "appointmentId": "appt-1234",
+  "site": "site-default",
+  "ttlSeconds": 1800
+}

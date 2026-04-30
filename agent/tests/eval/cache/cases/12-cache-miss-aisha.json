@@ -1,0 +1,8 @@
+{
+  "id": "cache-miss-aisha",
+  "description": "Second cold-cache case (different patient) → FHIR call + cache populated.",
+  "scenario": "cache-miss",
+  "patientId": "patient-aisha-okafor",
+  "userId": "dr-chen",
+  "site": "site-default"
+}

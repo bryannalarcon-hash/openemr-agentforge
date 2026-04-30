@@ -1,0 +1,8 @@
+{
+  "id": "acl-deny-aisha-okafor",
+  "description": "ACL-deny path (third patient, third user) → ForbiddenError, audit denial, no cache touch.",
+  "scenario": "acl-deny",
+  "patientId": "patient-aisha-okafor",
+  "userId": "dr-singh",
+  "site": "site-default"
+}

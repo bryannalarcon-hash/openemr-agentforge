@@ -1,0 +1,10 @@
+{
+  "id": "key-format-summary",
+  "description": "Integration probe: SummaryCache.set then raw Redis keys() returns exactly summary:{site}:{userId}:{patientId}:{apptId}.",
+  "scenario": "key-format-summary",
+  "patientId": "patient-elena-rivera",
+  "userId": "dr-chen",
+  "site": "site-default",
+  "appointmentId": "appt-9999",
+  "expectedKey": "summary:site-default:dr-chen:patient-elena-rivera:appt-9999"
+}

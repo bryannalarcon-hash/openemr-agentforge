@@ -1,0 +1,8 @@
+{
+  "id": "acl-deny-marcus-chen",
+  "description": "ACL-deny path (different patient) → ForbiddenError, audit denial, no cache touch.",
+  "scenario": "acl-deny",
+  "patientId": "patient-marcus-chen",
+  "userId": "dr-patel",
+  "site": "site-default"
+}

@@ -1,0 +1,8 @@
+{
+  "id": "cache-miss-david",
+  "description": "Cold cache → FHIR call issued with USER token, key written to Redis with TTL.",
+  "scenario": "cache-miss",
+  "patientId": "patient-david-park",
+  "userId": "dr-chen",
+  "site": "site-default"
+}

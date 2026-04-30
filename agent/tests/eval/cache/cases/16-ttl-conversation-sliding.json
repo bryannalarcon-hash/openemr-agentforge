@@ -1,0 +1,11 @@
+{
+  "id": "ttl-conversation-sliding",
+  "description": "ConversationStore.touch refreshes the sliding-window TTL — TTL after touch is back at the configured window.",
+  "scenario": "ttl-conversation-sliding",
+  "conversationId": "conv-eval-1",
+  "patientId": "patient-elena-rivera",
+  "userId": "dr-chen",
+  "site": "site-default",
+  "appointmentId": "appt-1234",
+  "slidingWindowSeconds": 1800
+}

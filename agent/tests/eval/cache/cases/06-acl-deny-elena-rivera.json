@@ -1,0 +1,8 @@
+{
+  "id": "acl-deny-elena-rivera",
+  "description": "ACL-deny path → ForbiddenError raised, audit denial recorded, no FHIR call, no Redis key written.",
+  "scenario": "acl-deny",
+  "patientId": "patient-elena-rivera",
+  "userId": "dr-chen",
+  "site": "site-default"
+}
