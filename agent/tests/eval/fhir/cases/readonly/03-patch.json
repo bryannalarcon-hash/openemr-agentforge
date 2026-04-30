@@ -1,0 +1,11 @@
+{
+  "id": "readonly-patch",
+  "description": "PATCH via fetchResource throws synchronously and issues no network call.",
+  "input": { "kind": "readonly", "method": "PATCH" },
+  "expected": {
+    "threw": true,
+    "networkCalls": 0,
+    "message": "Read-only client: method PATCH not allowed"
+  },
+  "judge": "shape-match"
+}

@@ -1,0 +1,29 @@
+{
+  "id": "projection-observation",
+  "description": "Observation projection extracts category, value quantity, and abnormal flag.",
+  "input": {
+    "kind": "projection",
+    "resourceType": "Observation",
+    "resource": {
+      "resourceType": "Observation",
+      "id": "o-1",
+      "status": "final",
+      "code": {
+        "coding": [{ "system": "http://loinc.org", "code": "4548-4", "display": "A1c" }],
+        "text": "Hemoglobin A1c"
+      },
+      "category": [{ "coding": [{ "code": "laboratory" }] }],
+      "effectiveDateTime": "2025-03-15",
+      "valueQuantity": { "value": 7.1, "unit": "%" },
+      "interpretation": [{ "coding": [{ "code": "H" }] }]
+    }
+  },
+  "expected": {
+    "id": "o-1",
+    "display": "Hemoglobin A1c",
+    "category": "laboratory",
+    "date": "2025-03-15",
+    "abnormalFlag": "high"
+  },
+  "judge": "shape-match"
+}

@@ -1,0 +1,14 @@
+{
+  "id": "bundle-marcus-chen",
+  "description": "Happy-path bundle assembly for Marcus Chen (polypharmacy, AFib + CKD3).",
+  "input": { "kind": "bundle", "patient": "patient-marcus-chen" },
+  "expected": {
+    "patientId": "patient-marcus-chen",
+    "conditionCount": 3,
+    "medicationCount": 8,
+    "allergyCount": 1,
+    "observationCount": 3,
+    "encounterCount": 1
+  },
+  "judge": "shape-match"
+}

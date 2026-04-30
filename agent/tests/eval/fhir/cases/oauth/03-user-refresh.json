@@ -1,0 +1,11 @@
+{
+  "id": "oauth-user-refresh",
+  "description": "refresh_token grant rotates the user token and preserves userId.",
+  "input": { "kind": "oauth", "flow": "user-refresh" },
+  "expected": {
+    "access_token": "user-new",
+    "refresh_token": "r-new",
+    "userId": "u-1"
+  },
+  "judge": "shape-match"
+}

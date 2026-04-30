@@ -1,0 +1,13 @@
+{
+  "id": "assemble-elena",
+  "description": "assemblePatientBundle composes Elena Rivera's raw bundle into a PatientBundle and stamps meta.sourceVersionIds.",
+  "input": { "kind": "assemble" },
+  "expected": {
+    "patientId": "patient-elena-rivera",
+    "siteSet": true,
+    "fetchedAtSet": true,
+    "versionIdsHasPatient": true,
+    "encounterCount": 2
+  },
+  "judge": "shape-match"
+}

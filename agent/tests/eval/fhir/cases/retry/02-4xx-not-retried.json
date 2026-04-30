@@ -1,0 +1,7 @@
+{
+  "id": "retry-4xx",
+  "description": "4xx responses are NOT retried — first attempt is the only attempt.",
+  "input": { "kind": "retry", "status": 401 },
+  "expected": { "status": 401, "attempts": 1, "sleeps": [] },
+  "judge": "shape-match"
+}

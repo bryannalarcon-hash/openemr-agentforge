@@ -1,0 +1,23 @@
+{
+  "id": "projection-document-reference",
+  "description": "DocumentReference projection extracts contentType + description.",
+  "input": {
+    "kind": "projection",
+    "resourceType": "DocumentReference",
+    "resource": {
+      "resourceType": "DocumentReference",
+      "id": "doc-1",
+      "description": "Discharge summary",
+      "type": { "coding": [{ "code": "18842-5", "display": "Discharge summary" }] },
+      "date": "2025-03-15",
+      "content": [{ "attachment": { "contentType": "text/plain" } }]
+    }
+  },
+  "expected": {
+    "id": "doc-1",
+    "description": "Discharge summary",
+    "date": "2025-03-15",
+    "contentTypes": ["text/plain"]
+  },
+  "judge": "shape-match"
+}

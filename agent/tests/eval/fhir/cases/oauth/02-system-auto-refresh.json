@@ -1,0 +1,7 @@
+{
+  "id": "oauth-system-auto-refresh",
+  "description": "System token auto-refreshes inside the 60s lead window before expires_at.",
+  "input": { "kind": "oauth", "flow": "system-auto-refresh" },
+  "expected": { "access_token": "sys-2", "mintCalls": 2 },
+  "judge": "shape-match"
+}

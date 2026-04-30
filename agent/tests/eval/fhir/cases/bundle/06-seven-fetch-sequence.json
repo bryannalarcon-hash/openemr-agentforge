@@ -1,0 +1,18 @@
+{
+  "id": "bundle-seven-fetch-sequence",
+  "description": "fetchSummaryBundle issues exactly 7 calls in the documented order: Patient, Condition, MedicationRequest, AllergyIntolerance, Observation, Encounter, DocumentReference.",
+  "input": { "kind": "sevenFetchSequence" },
+  "expected": {
+    "callCount": 7,
+    "actualOrder": [
+      "Patient",
+      "Condition",
+      "MedicationRequest",
+      "AllergyIntolerance",
+      "Observation",
+      "Encounter",
+      "DocumentReference"
+    ]
+  },
+  "judge": "shape-match"
+}

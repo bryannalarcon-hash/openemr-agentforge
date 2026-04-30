@@ -1,0 +1,25 @@
+{
+  "id": "projection-patient",
+  "description": "Patient projection extracts MRN, name, sex, dob.",
+  "input": {
+    "kind": "projection",
+    "resourceType": "Patient",
+    "resource": {
+      "resourceType": "Patient",
+      "id": "p-evel",
+      "meta": { "versionId": "3" },
+      "identifier": [{ "system": "http://example.org/mrn", "value": "MRN-EVEL" }],
+      "name": [{ "family": "Lee", "given": ["Eve"] }],
+      "gender": "female",
+      "birthDate": "1990-02-14"
+    }
+  },
+  "expected": {
+    "id": "p-evel",
+    "mrn": "MRN-EVEL",
+    "name": { "family": "Lee", "given": ["Eve"] },
+    "dob": "1990-02-14",
+    "sex": "female"
+  },
+  "judge": "shape-match"
+}

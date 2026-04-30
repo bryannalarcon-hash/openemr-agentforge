@@ -1,0 +1,26 @@
+{
+  "id": "projection-encounter",
+  "description": "Encounter projection extracts type/date/provider via class fallback.",
+  "input": {
+    "kind": "projection",
+    "resourceType": "Encounter",
+    "resource": {
+      "resourceType": "Encounter",
+      "id": "e-1",
+      "class": { "code": "AMB", "display": "ambulatory" },
+      "period": { "start": "2025-03-15T10:00:00Z" },
+      "participant": [
+        { "individual": { "reference": "Practitioner/prac-7", "display": "Dr. P" } }
+      ],
+      "reasonCode": [{ "coding": [{ "code": "390807002", "display": "Diabetes follow-up" }] }]
+    }
+  },
+  "expected": {
+    "id": "e-1",
+    "type": "ambulatory",
+    "date": "2025-03-15T10:00:00Z",
+    "providerId": "prac-7",
+    "providerName": "Dr. P"
+  },
+  "judge": "shape-match"
+}

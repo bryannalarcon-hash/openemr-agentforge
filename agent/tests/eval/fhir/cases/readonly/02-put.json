@@ -1,0 +1,11 @@
+{
+  "id": "readonly-put",
+  "description": "PUT via fetchResource throws synchronously and issues no network call.",
+  "input": { "kind": "readonly", "method": "PUT" },
+  "expected": {
+    "threw": true,
+    "networkCalls": 0,
+    "message": "Read-only client: method PUT not allowed"
+  },
+  "judge": "shape-match"
+}

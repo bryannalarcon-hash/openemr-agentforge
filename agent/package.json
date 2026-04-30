@@ -21,7 +21,8 @@
     "eval:cache": "node --experimental-strip-types --no-warnings tests/eval/cache/runner.ts",
     "eval:verify": "node --experimental-strip-types --no-warnings tests/eval/verify/runner.ts",
     "eval:observability": "node --experimental-strip-types --no-warnings tests/eval/observability/runner.ts",
-    "eval:tools": "node --experimental-strip-types --no-warnings tests/eval/tools/runner.ts"
+    "eval:tools": "node --experimental-strip-types --no-warnings tests/eval/tools/runner.ts",
+    "eval:fhir": "node --experimental-strip-types --no-warnings tests/eval/fhir/runner.ts"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.91.1",

@@ -1,0 +1,14 @@
+{
+  "id": "bundle-aisha-okafor",
+  "description": "Happy-path bundle assembly for Aisha Okafor (sparse postpartum chart).",
+  "input": { "kind": "bundle", "patient": "patient-aisha-okafor" },
+  "expected": {
+    "patientId": "patient-aisha-okafor",
+    "conditionCount": 1,
+    "medicationCount": 0,
+    "allergyCount": 0,
+    "observationCount": 1,
+    "encounterCount": 1
+  },
+  "judge": "shape-match"
+}

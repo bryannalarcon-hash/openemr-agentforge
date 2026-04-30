@@ -1,0 +1,7 @@
+{
+  "id": "retry-5xx",
+  "description": "5xx responses are retried with exponential backoff (250/500ms before 3rd attempt).",
+  "input": { "kind": "retry", "status": 503 },
+  "expected": { "status": 503, "attempts": 3, "sleeps": [250, 500] },
+  "judge": "shape-match"
+}

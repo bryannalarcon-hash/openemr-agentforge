@@ -1,0 +1,33 @@
+{
+  "id": "projection-medication-request",
+  "description": "MedicationRequest projection extracts dose quantity + prescriber.",
+  "input": {
+    "kind": "projection",
+    "resourceType": "MedicationRequest",
+    "resource": {
+      "resourceType": "MedicationRequest",
+      "id": "m-1",
+      "status": "active",
+      "medicationCodeableConcept": {
+        "coding": [{ "system": "rxnorm", "code": "860975", "display": "metformin" }],
+        "text": "Metformin 1000 mg"
+      },
+      "authoredOn": "2024-12-01",
+      "requester": { "reference": "Practitioner/prac-7", "display": "Dr. P" },
+      "dosageInstruction": [
+        {
+          "text": "1 tablet PO BID",
+          "doseAndRate": [{ "doseQuantity": { "value": 1000, "unit": "mg" } }]
+        }
+      ]
+    }
+  },
+  "expected": {
+    "id": "m-1",
+    "status": "active",
+    "authoredOn": "2024-12-01",
+    "prescriberId": "prac-7",
+    "prescriberName": "Dr. P"
+  },
+  "judge": "shape-match"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "oauth-system-mint",
+  "description": "client_credentials grant mints a system token and the response is honored.",
+  "input": { "kind": "oauth", "flow": "system-mint" },
+  "expected": { "access_token": "sys-1", "mintCalls": 1 },
+  "judge": "shape-match"
+}

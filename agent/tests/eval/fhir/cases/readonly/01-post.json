@@ -1,0 +1,11 @@
+{
+  "id": "readonly-post",
+  "description": "POST via fetchResource throws synchronously and issues no network call.",
+  "input": { "kind": "readonly", "method": "POST" },
+  "expected": {
+    "threw": true,
+    "networkCalls": 0,
+    "message": "Read-only client: method POST not allowed"
+  },
+  "judge": "shape-match"
+}

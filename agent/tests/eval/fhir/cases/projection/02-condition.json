@@ -1,0 +1,25 @@
+{
+  "id": "projection-condition",
+  "description": "Condition projection extracts code, display, status, onset.",
+  "input": {
+    "kind": "projection",
+    "resourceType": "Condition",
+    "resource": {
+      "resourceType": "Condition",
+      "id": "c-1",
+      "code": {
+        "coding": [{ "system": "http://snomed.info/sct", "code": "44054006", "display": "T2DM" }],
+        "text": "Type 2 diabetes"
+      },
+      "clinicalStatus": { "coding": [{ "code": "active" }] },
+      "onsetDateTime": "2018-07-22"
+    }
+  },
+  "expected": {
+    "id": "c-1",
+    "display": "Type 2 diabetes",
+    "clinicalStatus": "active",
+    "onsetDate": "2018-07-22"
+  },
+  "judge": "shape-match"
+}

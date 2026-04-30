@@ -1,0 +1,30 @@
+{
+  "id": "projection-appointment",
+  "description": "Appointment projection identifies patient + practitioner refs and reason text.",
+  "input": {
+    "kind": "projection",
+    "resourceType": "Appointment",
+    "resource": {
+      "resourceType": "Appointment",
+      "id": "appt-1",
+      "status": "booked",
+      "start": "2025-04-15T15:00:00Z",
+      "participant": [
+        { "actor": { "reference": "Patient/p-1" } },
+        { "actor": { "reference": "Practitioner/prac-7" } }
+      ],
+      "reasonCode": [
+        { "coding": [{ "code": "390807002", "display": "Diabetes follow-up" }], "text": "Diabetes follow-up" }
+      ]
+    }
+  },
+  "expected": {
+    "id": "appt-1",
+    "patientId": "p-1",
+    "practitionerId": "prac-7",
+    "status": "booked",
+    "start": "2025-04-15T15:00:00Z",
+    "reasonText": "Diabetes follow-up"
+  },
+  "judge": "shape-match"
+}

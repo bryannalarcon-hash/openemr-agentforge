@@ -1,0 +1,14 @@
+{
+  "id": "bundle-elena-rivera",
+  "description": "Happy-path bundle assembly for Elena Rivera (T2DM + HTN, 8mo A1C trend).",
+  "input": { "kind": "bundle", "patient": "patient-elena-rivera" },
+  "expected": {
+    "patientId": "patient-elena-rivera",
+    "conditionCount": 2,
+    "medicationCount": 2,
+    "allergyCount": 1,
+    "observationCount": 5,
+    "encounterCount": 2
+  },
+  "judge": "shape-match"
+}

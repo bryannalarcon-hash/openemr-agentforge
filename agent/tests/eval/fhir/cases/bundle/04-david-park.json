@@ -1,0 +1,14 @@
+{
+  "id": "bundle-david-park",
+  "description": "Happy-path bundle assembly for David Park (conflicting prescriptions).",
+  "input": { "kind": "bundle", "patient": "patient-david-park" },
+  "expected": {
+    "patientId": "patient-david-park",
+    "conditionCount": 1,
+    "medicationCount": 2,
+    "allergyCount": 0,
+    "observationCount": 1,
+    "encounterCount": 1
+  },
+  "judge": "shape-match"
+}

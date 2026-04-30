@@ -1,0 +1,11 @@
+{
+  "id": "readonly-delete",
+  "description": "DELETE via fetchResource throws synchronously and issues no network call.",
+  "input": { "kind": "readonly", "method": "DELETE" },
+  "expected": {
+    "threw": true,
+    "networkCalls": 0,
+    "message": "Read-only client: method DELETE not allowed"
+  },
+  "judge": "shape-match"
+}

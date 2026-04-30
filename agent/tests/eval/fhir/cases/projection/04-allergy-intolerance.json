@@ -1,0 +1,24 @@
+{
+  "id": "projection-allergy-intolerance",
+  "description": "AllergyIntolerance projection maps reaction.severity 'severe' to summary 'high'.",
+  "input": {
+    "kind": "projection",
+    "resourceType": "AllergyIntolerance",
+    "resource": {
+      "resourceType": "AllergyIntolerance",
+      "id": "a-1",
+      "code": {
+        "coding": [{ "system": "http://snomed.info/sct", "code": "373270004", "display": "Penicillin" }],
+        "text": "Penicillin"
+      },
+      "reaction": [{ "manifestation": [{ "text": "Hives" }], "severity": "severe" }]
+    }
+  },
+  "expected": {
+    "id": "a-1",
+    "display": "Penicillin",
+    "severity": "high",
+    "reaction": "Hives"
+  },
+  "judge": "shape-match"
+}

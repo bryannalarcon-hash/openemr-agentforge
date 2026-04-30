@@ -1,0 +1,14 @@
+{
+  "id": "bundle-test-empty",
+  "description": "Patient resource only — assembler must still produce a valid PatientBundle.",
+  "input": { "kind": "bundle", "patient": "patient-test-empty" },
+  "expected": {
+    "patientId": "patient-test-empty",
+    "conditionCount": 0,
+    "medicationCount": 0,
+    "allergyCount": 0,
+    "observationCount": 0,
+    "encounterCount": 0
+  },
+  "judge": "shape-match"
+}
