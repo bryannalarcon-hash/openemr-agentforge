@@ -47,3 +47,7 @@ docker/development-easy-redis/docker-compose.override.yml
 
 # AgentForge planning docs (local-only)
 PRD.md
+report-agent.md
+
+# Local Claude Code proxy for dev (uses CC subscription instead of API tokens)
+tools/cc-proxy/
