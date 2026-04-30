@@ -1,0 +1,362 @@
+/**
+ * Production composition root for the AgentForge agent service.
+ *
+ * Wires every subsystem (S1–S11) into a single boot path and starts the
+ * HTTP server. Imported as a library by `tests/unit/main/composition.test.ts`
+ * for a dependency-graph smoke check; runs as the program entry point when
+ * Docker invokes `node dist/agent/src/main.js`.
+ *
+ * Wiring order (per ARCHITECTURE.md §4.9):
+ *   1. Tracer (S7)                 — wraps everything else
+ *   2. Anthropic SDK (real)        — wrapped via S7 middleware
+ *   3. TokenSource (S3)            — OAuth client_credentials + refresh
+ *   4. FhirClient (S3)             — read-only OpenEMR adapter
+ *   5. Redis client + cache (S4)   — bundle + summary + conversation stores
+ *   6. KnowledgeAssets (S2)        — clinical maps
+ *   7. JudgeLlm (S6)               — production Haiku judge
+ *   8. Verifier (S6)               — DefaultVerifier
+ *   9. ToolRegistry (S5)           — 8 retrieval tools + submit_final_answer
+ *  10. Orchestrator (S9)           — tool-loop + briefing
+ *  11. PrewarmWorker (S10)         — gated on PREWARM_ENABLED
+ *  12. HTTP server (S11)           — Express, /health + /ready + /chat + /briefing
+ *
+ * Graceful shutdown on SIGTERM: stop the HTTP listener, stop pre-warm,
+ * flush the tracer (best-effort), close Redis. The orchestrator itself is
+ * stateless across requests, so nothing additional needs draining.
+ *
+ * @package   AgentForge
+ */
+
+import http from 'node:http';
+
+import Anthropic from '@anthropic-ai/sdk';
+
+import { buildCacheLayer } from './cache/index.ts';
+import { httpAclResolver } from './cache/acl-gate.ts';
+import { defaultKnowledgeAssets } from './clinical/index.ts';
+import { type Config, loadConfig } from './config.ts';
+import {
+  OAuthTokenSource,
+  OpenEmrFhirClient,
+  assemblePatientBundle,
+} from './fhir/index.ts';
+import { buildServer, type BuildServerDeps } from './http/server.ts';
+import type { ValidateToken } from './http/middleware/auth.ts';
+import {
+  buildTracer,
+  wrapAnthropicMessages,
+  type AnthropicMessages,
+} from './observability/index.ts';
+import { buildOrchestrator } from './orchestrator/index.ts';
+import {
+  buildPrewarmWorker,
+  type PrewarmWorker,
+} from './prewarm/index.ts';
+import { buildToolRegistry } from './tools/index.ts';
+import { buildVerifier, HaikuJudgeLlm } from './verify/index.ts';
+import type { LlmTracer } from './types/observability.ts';
+import type { Orchestrator } from './types/orchestrator.ts';
+import type { TokenSource } from './types/oauth.ts';
+import type { RedisLike } from './cache/redis-client.ts';
+
+/**
+ * The fully-wired application — exported so the composition smoke test can
+ * inspect each piece without actually binding the HTTP listener.
+ */
+export interface ComposedApp {
+  readonly config: Config;
+  readonly tracer: LlmTracer;
+  readonly anthropic: AnthropicMessages;
+  readonly tokenSource: TokenSource;
+  readonly fhir: OpenEmrFhirClient;
+  readonly redis: RedisLike;
+  readonly orchestrator: Orchestrator;
+  readonly prewarm: PrewarmWorker | null;
+  readonly serverDeps: BuildServerDeps;
+}
+
+/**
+ * Build (but do not start) every collaborator. Splitting compose() from
+ * start() lets the smoke test verify wiring without opening any sockets.
+ */
+export function compose(config: Config): ComposedApp {
+  // 1. Tracer. NoOp when LANGFUSE_BASE_URL is unset (per S7).
+  const tracer = buildTracer({
+    LANGFUSE_BASE_URL: config.langfuse.baseUrl,
+    LANGFUSE_PUBLIC_KEY: config.langfuse.publicKey,
+    LANGFUSE_SECRET_KEY: config.langfuse.secretKey,
+  });
+
+  // 2. Anthropic SDK + observability middleware.
+  const sdk = new Anthropic({ apiKey: config.anthropic.apiKey });
+  // The SDK's `messages` surface satisfies our structural `AnthropicMessages`
+  // contract (single `create` method). Cast at the boundary so the rest of
+  // the wiring sees the project-local interface.
+  const wrappedMessages = wrapAnthropicMessages(
+    sdk.messages as unknown as AnthropicMessages,
+    tracer,
+  );
+  const anthropic: AnthropicMessages = { create: wrappedMessages };
+
+  // 3. TokenSource (OAuth client_credentials + refresh_token).
+  const tokenSource = new OAuthTokenSource({
+    tokenUrl: config.openemr.tokenUrl,
+    clientId: config.oauth.clientId,
+    clientSecret: config.oauth.clientSecret,
+  });
+
+  // 4. FhirClient (read-only).
+  const fhir = new OpenEmrFhirClient({ baseUrl: config.openemr.baseUrl });
+
+  // 5. Redis + cache layer.
+  const cache = buildCacheLayer({
+    fhir,
+    acl: { resolver: httpAclResolver(config.openemr.baseUrl) },
+    bundleTtlSeconds: config.cache.bundleTtlSeconds,
+    projector: (raw, site) => assemblePatientBundle(raw, { site }),
+    useInMemoryRedis: config.redis.useMock,
+  });
+
+  // 6. KnowledgeAssets (S2 — pure data).
+  const knowledge = defaultKnowledgeAssets();
+
+  // 7. Judge LLM (production Haiku).
+  const judgeLlm = new HaikuJudgeLlm({ apiKey: config.anthropic.apiKey });
+
+  // 8. Verifier (S6).
+  const verifier = buildVerifier();
+
+  // 9. Tool registry (S5).
+  const tools = buildToolRegistry({
+    fhir,
+    knowledge,
+    verifier,
+    judgeLlm,
+  });
+
+  // 10. Orchestrator (S9).
+  const orchestrator = buildOrchestrator(
+    {
+      anthropic,
+      contextLoader: cache.patientContextLoader,
+      tools,
+      verifier,
+      conversations: cache.conversationStore,
+      tracer,
+      tokens: tokenSource,
+      judgeLlm,
+      fhir,
+      knowledge,
+    },
+    {
+      model: config.anthropic.model,
+      maxTokens: config.anthropic.maxTokens,
+    },
+  );
+
+  // 11. Prewarm worker (gated on config). The factory is a real wiring,
+  // not a stub — but `start()` is only called from `start()` below when
+  // the gate is on, so a disabled flag never invokes setInterval.
+  const prewarm: PrewarmWorker | null = config.prewarm.enabled
+    ? buildPrewarmWorker({
+        fhir,
+        tokens: tokenSource,
+        bundleCache: cache.bundleCache,
+        summaryCache: cache.summaryCache,
+        orchestrator,
+        tracer,
+        site: config.server.siteId,
+        projector: (raw, site) => assemblePatientBundle(raw, { site }),
+        tickIntervalMs: config.prewarm.tickIntervalMs,
+        bundleTtlSeconds: config.cache.bundleTtlSeconds,
+      })
+    : null;
+
+  // 12. HTTP server deps (do not call buildServer here so the smoke test
+  // can assert the dep shape without spinning Express up).
+  const validateToken = buildIntrospectingValidator({
+    introspectUrl: config.openemr.introspectUrl,
+    clientId: config.oauth.clientId,
+    clientSecret: config.oauth.clientSecret,
+  });
+  const serverDeps: BuildServerDeps = {
+    orchestrator,
+    tracer,
+    validateToken,
+    redis: cache.redis,
+    tokenSource,
+    defaultSiteId: config.server.siteId,
+  };
+
+  return {
+    config,
+    tracer,
+    anthropic,
+    tokenSource,
+    fhir,
+    redis: cache.redis,
+    orchestrator,
+    prewarm,
+    serverDeps,
+  };
+}
+
+/**
+ * Builds a `validateToken` impl that introspects a bearer token against
+ * OpenEMR's `/oauth2/{site}/introspect` endpoint. Returns the resolved
+ * principal `{userId, patientId?}` or throws on any non-200 / inactive
+ * token. The middleware (S11) catches the throw and returns 401.
+ */
+export function buildIntrospectingValidator(args: {
+  readonly introspectUrl: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly fetchImpl?: typeof fetch;
+}): ValidateToken {
+  const fetchImpl = args.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  return async (bearer: string): Promise<{ userId: string; patientId?: string }> => {
+    const body = new URLSearchParams({
+      token: bearer,
+      client_id: args.clientId,
+      client_secret: args.clientSecret,
+    });
+    const res = await fetchImpl(args.introspectUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'application/json',
+      },
+      body: body.toString(),
+    });
+    if (!res.ok) {
+      throw new Error('introspection failed');
+    }
+    const text = await res.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('introspection returned malformed JSON');
+    }
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new Error('introspection returned non-object body');
+    }
+    const o = parsed as Record<string, unknown>;
+    if (o['active'] !== true) {
+      throw new Error('token inactive');
+    }
+    // OpenEMR introspection returns: sub (user UUID), patient (FHIR patient
+    // id when SMART launch context bound), client_id, scope, etc.
+    const sub = typeof o['sub'] === 'string' ? o['sub'] : undefined;
+    const username = typeof o['username'] === 'string' ? o['username'] : undefined;
+    const userId = sub ?? username;
+    if (typeof userId !== 'string' || userId.length === 0) {
+      throw new Error('introspection missing sub/username');
+    }
+    const patient = typeof o['patient'] === 'string' ? o['patient'] : undefined;
+    return patient !== undefined ? { userId, patientId: patient } : { userId };
+  };
+}
+
+export interface RunningApp {
+  readonly app: ComposedApp;
+  readonly httpServer: http.Server;
+  shutdown(): Promise<void>;
+}
+
+/**
+ * Boot the full app: build collaborators, optionally start pre-warm, bind
+ * HTTP listener, and register signal handlers. Returns a handle so the
+ * caller (or a graceful-shutdown test) can drive teardown explicitly.
+ */
+export async function start(config: Config): Promise<RunningApp> {
+  const app = compose(config);
+  const built = buildServer(app.serverDeps);
+
+  if (app.prewarm !== null) {
+    await app.prewarm.start();
+  }
+
+  const httpServer = await built.listen(config.server.port);
+  // eslint-disable-next-line no-console
+  console.log(
+    JSON.stringify({
+      level: 'info',
+      msg: 'agent service listening',
+      port: config.server.port,
+      site: config.server.siteId,
+      prewarm: app.prewarm !== null,
+      tracing: app.config.langfuse.baseUrl !== undefined,
+    }),
+  );
+
+  let shuttingDown = false;
+  const shutdown = async (): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    // 1. Stop accepting new connections.
+    await built.close(httpServer).catch(() => undefined);
+    // 2. Stop pre-warm tick.
+    if (app.prewarm !== null) {
+      await app.prewarm.stop().catch(() => undefined);
+    }
+    // 3. Best-effort tracer flush.
+    const flushable = app.tracer as { flushAsync?: () => Promise<unknown> };
+    if (typeof flushable.flushAsync === 'function') {
+      await flushable.flushAsync().catch(() => undefined);
+    }
+    // 4. Close Redis.
+    try {
+      await app.redis.quit();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  return { app, httpServer, shutdown };
+}
+
+// ---------------------------------------------------------------------------
+// Boot path: only runs when invoked as the program entry point.
+// ---------------------------------------------------------------------------
+
+const isEntry = (() => {
+  try {
+    if (typeof process === 'undefined' || !Array.isArray(process.argv)) return false;
+    const entry = process.argv[1] ?? '';
+    if (entry.length === 0) return false;
+    const url = new URL(import.meta.url);
+    return (
+      url.pathname === entry ||
+      (url.pathname.endsWith('/main.js') && entry.endsWith('/main.js')) ||
+      (url.pathname.endsWith('/main.ts') && entry.endsWith('/main.ts'))
+    );
+  } catch {
+    return false;
+  }
+})();
+
+if (isEntry) {
+  const config = loadConfig();
+  start(config)
+    .then((running) => {
+      const handler = (signal: NodeJS.Signals): void => {
+        // eslint-disable-next-line no-console
+        console.log(JSON.stringify({ level: 'info', msg: 'shutdown signal', signal }));
+        void running.shutdown().then(() => process.exit(0));
+      };
+      process.on('SIGTERM', handler);
+      process.on('SIGINT', handler);
+    })
+    .catch((err: unknown) => {
+      // eslint-disable-next-line no-console
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          msg: 'agent service boot failed',
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+      process.exit(1);
+    });
+}
