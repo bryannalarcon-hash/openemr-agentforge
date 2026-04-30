@@ -27,6 +27,12 @@ export {
     type SubmitFinalAnswerDeps,
 } from './submit-final-answer.ts';
 
+export {
+    InMemoryToolRegistry,
+    buildToolRegistry,
+    type BuildToolRegistryDeps,
+} from './registry.ts';
+
 export * as getEncounterNote from './get-encounter-note.ts';
 export * as getLabTrend from './get-lab-trend.ts';
 export * as getRecentEncounters from './get-recent-encounters.ts';
