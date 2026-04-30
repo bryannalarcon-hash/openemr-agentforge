@@ -1,0 +1,8 @@
+{
+  "id": "warm-bundle",
+  "description": "Bundle warm path: tick() invokes FhirClient.fetchSummaryBundle with the system token and writes to BundleCache.",
+  "scenario": "warm-bundle",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-warm-bundle",
+  "expectedSystemToken": "mock-system-token"
+}

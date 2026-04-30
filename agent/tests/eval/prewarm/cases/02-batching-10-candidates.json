@@ -1,0 +1,8 @@
+{
+  "id": "batching-10-candidates",
+  "description": "10 appointments → 20 candidates (10 bundle + 10 briefing); first tick processes BATCH_SIZE=5; deferred remainder picked up next tick.",
+  "scenario": "batching",
+  "appointmentCount": 10,
+  "expectedFirstTickWarmed": 5,
+  "expectedSecondTickAtLeast": 5
+}

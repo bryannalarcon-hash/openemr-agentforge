@@ -1,0 +1,7 @@
+{
+  "id": "already-cached-skipped",
+  "description": "Bundle already in Layer 1 → not a candidate; FhirClient.fetchSummaryBundle is not called for that patient.",
+  "scenario": "already-cached",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-cached"
+}

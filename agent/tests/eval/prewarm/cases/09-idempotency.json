@@ -1,0 +1,7 @@
+{
+  "id": "idempotency-two-ticks",
+  "description": "Two ticks against the same candidate set issue exactly one underlying FHIR fetchSummaryBundle call (S4 single-flight).",
+  "scenario": "idempotency",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-idempotent"
+}

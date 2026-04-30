@@ -1,0 +1,8 @@
+{
+  "id": "warm-briefing",
+  "description": "Briefing warm path: tick() calls Orchestrator.briefing for the upcoming appointment and writes to SummaryCache keyed by (site, userId, patientId, apptId).",
+  "scenario": "warm-briefing",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-warm-briefing",
+  "practitionerId": "prac-anand"
+}

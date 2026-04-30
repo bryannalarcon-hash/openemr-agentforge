@@ -1,0 +1,7 @@
+{
+  "id": "batching-concurrency-cap",
+  "description": "Confirms BATCH_SIZE=5 cap: with 7 candidates, no more than 5 fetches are in flight simultaneously.",
+  "scenario": "batching-concurrency",
+  "appointmentCount": 7,
+  "expectedMaxInFlight": 5
+}

@@ -1,0 +1,10 @@
+{
+  "id": "panel-scan-empty",
+  "description": "Panel scan with no candidates returns zero candidates and issues exactly two FHIR queries.",
+  "scenario": "panel-scan",
+  "appointments": [],
+  "encounters": [],
+  "expectedSearchCalls": 2,
+  "expectedAppointmentParams": { "date": "ge2026-04-30T10:00:00.000Z" },
+  "expectedEncounterParams": { "status": "in-progress" }
+}

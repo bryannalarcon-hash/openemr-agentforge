@@ -1,0 +1,9 @@
+{
+  "id": "eviction-fulfilled",
+  "description": "Appointment status `fulfilled` (OpenEMR `>` checked-out) clears the matching Layer-2 entry within one tick (≤30s, satisfies the ≤60s SLA).",
+  "scenario": "eviction-status",
+  "status": "fulfilled",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-checkout",
+  "practitionerId": "prac-anand"
+}

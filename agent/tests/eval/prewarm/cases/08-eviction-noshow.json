@@ -1,0 +1,9 @@
+{
+  "id": "eviction-noshow",
+  "description": "Appointment status `noshow` (OpenEMR `?` no-show) clears the matching Layer-2 entry within one tick.",
+  "scenario": "eviction-status",
+  "status": "noshow",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-noshow",
+  "practitionerId": "prac-anand"
+}

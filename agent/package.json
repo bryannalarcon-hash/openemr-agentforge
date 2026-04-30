@@ -23,7 +23,8 @@
     "eval:observability": "node --experimental-strip-types --no-warnings tests/eval/observability/runner.ts",
     "eval:tools": "node --experimental-strip-types --no-warnings tests/eval/tools/runner.ts",
     "eval:fhir": "node --experimental-strip-types --no-warnings tests/eval/fhir/runner.ts",
-    "eval:http": "node --experimental-strip-types --no-warnings tests/eval/http/runner.ts"
+    "eval:http": "node --experimental-strip-types --no-warnings tests/eval/http/runner.ts",
+    "eval:prewarm": "node --experimental-strip-types --no-warnings tests/eval/prewarm/runner.ts"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.91.1",
