@@ -49,5 +49,6 @@ docker/development-easy-redis/docker-compose.override.yml
 PRD.md
 report-agent.md
 
-# Local Claude Code proxy for dev (uses CC subscription instead of API tokens)
+# Local dev tooling (Claude Code proxy + Phase C smoke runner)
 tools/cc-proxy/
+tools/smoke-e2e/
