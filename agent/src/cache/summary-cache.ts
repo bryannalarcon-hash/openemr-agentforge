@@ -31,7 +31,11 @@ export function summaryCacheKey(
 }
 
 export class RedisSummaryCache implements SummaryCache {
-  constructor(private readonly redis: RedisLike) {}
+  private readonly redis: RedisLike;
+
+  constructor(redis: RedisLike) {
+    this.redis = redis;
+  }
 
   async get(
     site: SiteId,

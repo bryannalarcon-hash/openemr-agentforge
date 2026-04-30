@@ -39,6 +39,14 @@ function resolveUrl(options: CreateRedisClientOptions): string {
 }
 
 /**
+ * Counter that disambiguates per-call mock instances. ioredis-mock shares
+ * its data namespace across all instances on the same host:port (mirrors
+ * real Redis), so tests that want isolated state instantiate against a
+ * unique fake port. We only allocate one when callers don't pass options.
+ */
+let mockPortCounter = 0;
+
+/**
  * Build a Redis client. Returns the real `ioredis` connection by default; when
  * `mock` is true (or `REDIS_USE_MOCK=1`) returns an `ioredis-mock` instance
  * that satisfies the same surface API used elsewhere in this layer.
@@ -47,8 +55,11 @@ export function createRedisClient(options: CreateRedisClientOptions = {}): Redis
   if (resolveMock(options)) {
     // ioredis-mock's constructor signature mirrors ioredis; we deliberately
     // accept the type-cast at the boundary so the rest of the cache layer
-    // sees a single `RedisLike` shape.
-    return new RedisMock() as unknown as RedisLike;
+    // sees a single `RedisLike` shape. Each mock instance gets its own
+    // fake port so the in-memory data namespace is per-instance — required
+    // for hermetic test isolation (see ioredis-mock README on shared state).
+    mockPortCounter += 1;
+    return new RedisMock({ port: 60_000 + mockPortCounter }) as unknown as RedisLike;
   }
 
   const url = resolveUrl(options);

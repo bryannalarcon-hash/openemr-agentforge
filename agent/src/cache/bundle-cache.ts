@@ -28,8 +28,11 @@ export function bundleCacheKey(site: SiteId, patientId: PatientId): string {
 export class RedisBundleCache implements BundleCache {
   /** In-flight fetches keyed by canonical Redis key, for single-flight collapsing. */
   private readonly inFlight = new Map<string, Promise<PatientBundle | null>>();
+  private readonly redis: RedisLike;
 
-  constructor(private readonly redis: RedisLike) {}
+  constructor(redis: RedisLike) {
+    this.redis = redis;
+  }
 
   async get(site: SiteId, patientId: PatientId): Promise<PatientBundle | null> {
     const key = bundleCacheKey(site, patientId);

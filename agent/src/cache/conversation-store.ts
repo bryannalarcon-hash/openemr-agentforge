@@ -30,13 +30,12 @@ export interface RedisConversationStoreOptions {
 }
 
 export class RedisConversationStore implements ConversationStore {
+  private readonly redis: RedisLike;
   private readonly slidingWindowSeconds: number;
   private readonly now: () => Date;
 
-  constructor(
-    private readonly redis: RedisLike,
-    options: RedisConversationStoreOptions = {},
-  ) {
+  constructor(redis: RedisLike, options: RedisConversationStoreOptions = {}) {
+    this.redis = redis;
     this.slidingWindowSeconds =
       options.slidingWindowSeconds ?? DEFAULT_CONVERSATION_TTL_SECONDS;
     this.now = options.now ?? (() => new Date());
