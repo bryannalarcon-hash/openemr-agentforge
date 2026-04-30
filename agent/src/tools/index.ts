@@ -16,3 +16,10 @@ export {
     type Stop,
     type StopKind,
 } from './loop-guard.ts';
+
+export * as getActiveMedications from './get-active-medications.ts';
+export * as getActiveProblems from './get-active-problems.ts';
+export * as getAllergies from './get-allergies.ts';
+export * as getPatientSummary from './get-patient-summary.ts';
+export * as getRecentEncounters from './get-recent-encounters.ts';
+export * as getRecentLabs from './get-recent-labs.ts';
