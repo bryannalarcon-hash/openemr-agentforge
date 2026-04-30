@@ -1,0 +1,81 @@
+/**
+ * Unit test for the tracing middleware — verifies a span is opened per
+ * request with the documented attributes and ended on response finish.
+ *
+ * @package   AgentForge
+ */
+
+import * as assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import express from 'express';
+import request from 'supertest';
+
+import { buildAuthMiddleware } from '../../../src/http/middleware/auth.ts';
+import { buildTracingMiddleware } from '../../../src/http/middleware/tracing.ts';
+import type { Span, Tracer } from '../../../src/types/observability.ts';
+
+interface RecordedSpan {
+  name: string;
+  attrs: Record<string, unknown>;
+  status?: { status: 'ok' | 'error'; message?: string };
+  ended: boolean;
+}
+
+class RecordingTracer implements Tracer {
+  public readonly spans: RecordedSpan[] = [];
+  startSpan(name: string, attrs: Record<string, unknown> = {}): Span {
+    const record: RecordedSpan = { name, attrs: { ...attrs }, ended: false };
+    this.spans.push(record);
+    return {
+      setAttribute(key, value) { record.attrs[key] = value; },
+      setStatus(status, message) { record.status = { status, message }; },
+      end() { record.ended = true; },
+    };
+  }
+  async trace<T>(_name: string, fn: (span: Span) => Promise<T>): Promise<T> {
+    return fn(this.startSpan(_name, {}));
+  }
+}
+
+test('tracing: span opened per request with {userId, patientId, route}; ended on finish', async () => {
+  const tracer = new RecordingTracer();
+  const app = express();
+  app.use(express.json());
+  app.use(buildAuthMiddleware({
+    validateToken: async () => ({ userId: 'dr-chen', patientId: 'patient-elena-rivera' }),
+  }));
+  app.use(buildTracingMiddleware({ tracer }));
+  app.get('/whatever', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  const res = await request(app).get('/whatever').set('Authorization', 'Bearer t');
+  assert.equal(res.status, 200);
+  assert.equal(tracer.spans.length, 1);
+  const span = tracer.spans[0]!;
+  assert.equal(span.attrs['route'], '/whatever');
+  assert.equal(span.attrs['method'], 'GET');
+  assert.equal(span.attrs['userId'], 'dr-chen');
+  assert.equal(span.attrs['patientId'], 'patient-elena-rivera');
+  assert.equal(span.status?.status, 'ok');
+  assert.equal(span.ended, true);
+});
+
+test('tracing: 5xx response sets span status to error', async () => {
+  const tracer = new RecordingTracer();
+  const app = express();
+  app.use(express.json());
+  app.use(buildAuthMiddleware({
+    validateToken: async () => ({ userId: 'dr-chen' }),
+  }));
+  app.use(buildTracingMiddleware({ tracer }));
+  app.get('/boom', (_req, res) => {
+    res.status(500).json({ error: 'boom' });
+  });
+
+  const res = await request(app).get('/boom').set('Authorization', 'Bearer t');
+  assert.equal(res.status, 500);
+  assert.equal(tracer.spans[0]?.status?.status, 'error');
+  assert.match(tracer.spans[0]?.status?.message ?? '', /^http_500$/);
+});
