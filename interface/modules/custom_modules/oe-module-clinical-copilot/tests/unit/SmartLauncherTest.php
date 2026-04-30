@@ -91,7 +91,7 @@ final class SmartLauncherTest extends TestCase
             }
 
             /** @return array<string, mixed> */
-            private function &session(): array
+            protected function &session(): array
             {
                 $ns = 'clinical_copilot_smart';
                 if (!isset($this->sessionRef[$ns])) {

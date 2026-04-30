@@ -342,9 +342,11 @@ class SmartLauncher
      * All session keys for this module are nested under self::SESSION_NS to
      * avoid collisions with OpenEMR core and other modules.
      *
+     * Declared protected so test doubles can substitute an in-memory array.
+     *
      * @return array<string, mixed>
      */
-    private function &session(): array
+    protected function &session(): array
     {
         if (!isset($_SESSION[self::SESSION_NS])) {
             $_SESSION[self::SESSION_NS] = [];
