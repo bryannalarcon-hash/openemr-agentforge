@@ -1,0 +1,24 @@
+{
+  "id": "submit-verify-pass",
+  "description": "submit_final_answer with all citations verifying yields ok.",
+  "input": {
+    "kind": "submit",
+    "fixture": "patient-elena-rivera",
+    "answer": "Active conditions: Type 2 diabetes mellitus.",
+    "citations": [
+      {
+        "resource_type": "Condition",
+        "resource_id": "cond-elena-t2dm",
+        "claim": "Type 2 diabetes mellitus"
+      }
+    ],
+    "confidence": "high"
+  },
+  "expected": {
+    "status": "ok",
+    "data": {
+      "final": { "answer": "Active conditions: Type 2 diabetes mellitus." }
+    }
+  },
+  "judge": "shape-match"
+}

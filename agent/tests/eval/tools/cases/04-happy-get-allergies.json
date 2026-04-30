@@ -1,0 +1,15 @@
+{
+  "id": "happy-get-allergies",
+  "description": "get_allergies returns Elena's allergies; zero FHIR calls.",
+  "input": {
+    "kind": "tool",
+    "tool": "get_allergies",
+    "args": {},
+    "fixture": "patient-elena-rivera"
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 0
+  },
+  "judge": "shape-match"
+}

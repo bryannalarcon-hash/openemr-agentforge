@@ -1,0 +1,18 @@
+{
+  "id": "happy-get-patient-summary",
+  "description": "get_patient_summary returns Elena's demographics and zero FHIR calls.",
+  "input": {
+    "kind": "tool",
+    "tool": "get_patient_summary",
+    "args": {},
+    "fixture": "patient-elena-rivera"
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 0,
+    "data": {
+      "patient": { "id": "patient-elena-rivera", "mrn": "MRN-1001" }
+    }
+  },
+  "judge": "shape-match"
+}

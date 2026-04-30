@@ -1,0 +1,16 @@
+{
+  "id": "happy-get-recent-labs",
+  "description": "get_recent_labs serves from bundle for the default 90-day window; zero FHIR calls.",
+  "input": {
+    "kind": "tool",
+    "tool": "get_recent_labs",
+    "args": {},
+    "fixture": "patient-elena-rivera"
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 0,
+    "data": { "source": "bundle" }
+  },
+  "judge": "shape-match"
+}

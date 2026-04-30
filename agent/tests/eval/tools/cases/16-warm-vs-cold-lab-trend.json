@@ -1,0 +1,20 @@
+{
+  "id": "warm-vs-cold-lab-trend",
+  "description": "get_lab_trend asks for more samples than the bundle has (3 A1Cs); falls through to FhirClient.search.",
+  "input": {
+    "kind": "tool-cold",
+    "tool": "get_lab_trend",
+    "args": { "labName": "A1C", "count": 25 },
+    "fixture": "patient-elena-rivera"
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 1,
+    "fhirMethods": ["search"],
+    "data": {
+      "loinc": { "code": "4548-4" },
+      "source": "fhir"
+    }
+  },
+  "judge": "shape-match"
+}

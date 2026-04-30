@@ -1,0 +1,17 @@
+{
+  "id": "loop-guard-mixed-errors-and-rounds",
+  "description": "Successful + errored mixed; guard tracks rounds and errors independently.",
+  "input": {
+    "kind": "loop-guard",
+    "sequence": [
+      { "tool": "t", "args": { "i": 0 } },
+      { "tool": "t", "args": { "i": 1 }, "errored": true },
+      { "tool": "t", "args": { "i": 2 } },
+      { "tool": "t", "args": { "i": 3 }, "errored": true }
+    ]
+  },
+  "expected": {
+    "stops": [null, null, null, null]
+  },
+  "judge": "shape-match"
+}

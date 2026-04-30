@@ -1,0 +1,20 @@
+{
+  "id": "happy-submit-final-answer",
+  "description": "submit_final_answer with verifier returning pass=true yields ok status with the FinalAnswer.",
+  "input": {
+    "kind": "submit",
+    "fixture": "patient-elena-rivera",
+    "answer": "Patient is on metformin 1000 mg PO BID.",
+    "citations": [
+      { "resource_type": "MedicationRequest", "resource_id": "med-elena-metformin", "claim": "metformin 1000 mg BID" }
+    ],
+    "confidence": "high"
+  },
+  "expected": {
+    "status": "ok",
+    "data": {
+      "final": { "answer": "Patient is on metformin 1000 mg PO BID." }
+    }
+  },
+  "judge": "shape-match"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "validate-extra-property",
+  "description": "Tools reject unexpected properties as invalid_input rather than throwing.",
+  "input": {
+    "kind": "tool-validate",
+    "tool": "get_active_problems",
+    "args": { "extraneous": true }
+  },
+  "expected": { "status": "error", "error": "invalid_input" },
+  "judge": "shape-match"
+}

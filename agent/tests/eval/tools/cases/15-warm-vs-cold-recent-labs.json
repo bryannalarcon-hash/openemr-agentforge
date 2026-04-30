@@ -1,0 +1,17 @@
+{
+  "id": "warm-vs-cold-recent-labs",
+  "description": "get_recent_labs with `since` predating the bundle window goes cold via FhirClient.search.",
+  "input": {
+    "kind": "tool-cold",
+    "tool": "get_recent_labs",
+    "args": { "since": "2018-01-01" },
+    "fixture": "patient-elena-rivera"
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 1,
+    "fhirMethods": ["search"],
+    "data": { "source": "fhir" }
+  },
+  "judge": "shape-match"
+}

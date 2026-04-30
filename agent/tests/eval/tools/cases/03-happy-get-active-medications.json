@@ -1,0 +1,15 @@
+{
+  "id": "happy-get-active-medications",
+  "description": "get_active_medications returns Elena's active meds; zero FHIR calls.",
+  "input": {
+    "kind": "tool",
+    "tool": "get_active_medications",
+    "args": {},
+    "fixture": "patient-elena-rivera"
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 0
+  },
+  "judge": "shape-match"
+}

@@ -1,0 +1,15 @@
+{
+  "id": "loop-guard-arg-order-normalized",
+  "description": "Object-key reordering still hashes equal — soft repetition fires on call #2.",
+  "input": {
+    "kind": "loop-guard",
+    "sequence": [
+      { "tool": "get_lab_trend", "args": { "labName": "A1C", "count": 5 } },
+      { "tool": "get_lab_trend", "args": { "count": 5, "labName": "A1C" } }
+    ]
+  },
+  "expected": {
+    "stops": [null, { "kind": "repetition_soft" }]
+  },
+  "judge": "shape-match"
+}

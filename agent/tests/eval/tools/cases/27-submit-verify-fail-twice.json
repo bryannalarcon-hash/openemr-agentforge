@@ -1,0 +1,37 @@
+{
+  "id": "submit-verify-fail-twice",
+  "description": "submit_final_answer with multiple failed citations surfaces the full failure list so the orchestrator can drop unsupported lines.",
+  "input": {
+    "kind": "submit",
+    "fixture": "patient-elena-rivera",
+    "answer": "Patient is on metformin and insulin.",
+    "citations": [
+      {
+        "resource_type": "MedicationRequest",
+        "resource_id": "med-elena-metformin",
+        "claim": "metformin"
+      },
+      {
+        "resource_type": "MedicationRequest",
+        "resource_id": "med-elena-insulin-fake",
+        "claim": "insulin"
+      }
+    ],
+    "confidence": "low",
+    "verdicts": {
+      "MedicationRequest/med-elena-metformin": false,
+      "MedicationRequest/med-elena-insulin-fake": false
+    }
+  },
+  "expected": {
+    "status": "error",
+    "error": "verification_failed",
+    "data": {
+      "failures": [
+        { "citation": { "resourceId": "med-elena-metformin" } },
+        { "citation": { "resourceId": "med-elena-insulin-fake" } }
+      ]
+    }
+  },
+  "judge": "shape-match"
+}

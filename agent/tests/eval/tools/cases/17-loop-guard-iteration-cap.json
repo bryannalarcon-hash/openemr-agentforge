@@ -1,0 +1,20 @@
+{
+  "id": "loop-guard-iteration-cap",
+  "description": "Seven distinct calls trigger iteration_cap on the seventh.",
+  "input": {
+    "kind": "loop-guard",
+    "sequence": [
+      { "tool": "t", "args": { "i": 0 } },
+      { "tool": "t", "args": { "i": 1 } },
+      { "tool": "t", "args": { "i": 2 } },
+      { "tool": "t", "args": { "i": 3 } },
+      { "tool": "t", "args": { "i": 4 } },
+      { "tool": "t", "args": { "i": 5 } },
+      { "tool": "t", "args": { "i": 6 } }
+    ]
+  },
+  "expected": {
+    "stops": [null, null, null, null, null, null, { "kind": "iteration_cap" }]
+  },
+  "judge": "shape-match"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "validate-bad-pattern",
+  "description": "get_recent_labs with malformed since date returns invalid_input.",
+  "input": {
+    "kind": "tool-validate",
+    "tool": "get_recent_labs",
+    "args": { "since": "not-a-date" }
+  },
+  "expected": { "status": "error", "error": "invalid_input" },
+  "judge": "shape-match"
+}

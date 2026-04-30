@@ -1,0 +1,11 @@
+{
+  "id": "validate-out-of-range",
+  "description": "get_recent_encounters with count above the cap returns invalid_input.",
+  "input": {
+    "kind": "tool-validate",
+    "tool": "get_recent_encounters",
+    "args": { "count": 9999 }
+  },
+  "expected": { "status": "error", "error": "invalid_input" },
+  "judge": "shape-match"
+}

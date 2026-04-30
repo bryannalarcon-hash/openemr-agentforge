@@ -1,0 +1,27 @@
+{
+  "id": "happy-get-encounter-note",
+  "description": "get_encounter_note fetches a synthetic DocumentReference and decodes the attachment.",
+  "input": {
+    "kind": "tool",
+    "tool": "get_encounter_note",
+    "args": { "documentReferenceId": "doc-elena-1" },
+    "fixture": "patient-elena-rivera",
+    "docRef": {
+      "id": "doc-elena-1",
+      "text": "Patient reports improved control after metformin titration.",
+      "encounterRef": "Encounter/enc-elena-2025-04"
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 1,
+    "fhirMethods": ["fetchResource"],
+    "data": {
+      "id": "doc-elena-1",
+      "text": "Patient reports improved control after metformin titration.",
+      "encounterRef": "Encounter/enc-elena-2025-04",
+      "contentType": "text/plain"
+    }
+  },
+  "judge": "shape-match"
+}

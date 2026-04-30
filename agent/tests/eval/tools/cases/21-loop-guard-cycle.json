@@ -1,0 +1,17 @@
+{
+  "id": "loop-guard-cycle",
+  "description": "ABAB pattern with same args triggers cycle on the fourth call.",
+  "input": {
+    "kind": "loop-guard",
+    "sequence": [
+      { "tool": "a", "args": {} },
+      { "tool": "b", "args": {} },
+      { "tool": "a", "args": {} },
+      { "tool": "b", "args": {} }
+    ]
+  },
+  "expected": {
+    "stops": [null, null, { "kind": "repetition_soft" }, { "kind": "cycle" }]
+  },
+  "judge": "shape-match"
+}

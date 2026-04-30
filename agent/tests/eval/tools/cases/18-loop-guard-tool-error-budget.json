@@ -1,0 +1,17 @@
+{
+  "id": "loop-guard-tool-error-budget",
+  "description": "Four errored calls trigger tool_error_budget on the fourth.",
+  "input": {
+    "kind": "loop-guard",
+    "sequence": [
+      { "tool": "t", "args": { "i": 0 }, "errored": true },
+      { "tool": "t", "args": { "i": 1 }, "errored": true },
+      { "tool": "t", "args": { "i": 2 }, "errored": true },
+      { "tool": "t", "args": { "i": 3 }, "errored": true }
+    ]
+  },
+  "expected": {
+    "stops": [null, null, null, { "kind": "tool_error_budget" }]
+  },
+  "judge": "shape-match"
+}

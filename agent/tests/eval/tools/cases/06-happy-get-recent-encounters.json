@@ -1,0 +1,15 @@
+{
+  "id": "happy-get-recent-encounters",
+  "description": "get_recent_encounters returns the most-recent N from the bundle; zero FHIR calls.",
+  "input": {
+    "kind": "tool",
+    "tool": "get_recent_encounters",
+    "args": { "count": 5 },
+    "fixture": "patient-elena-rivera"
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 0
+  },
+  "judge": "shape-match"
+}

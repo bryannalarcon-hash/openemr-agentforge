@@ -1,0 +1,19 @@
+{
+  "id": "happy-get-lab-trend",
+  "description": "get_lab_trend resolves 'A1C' to LOINC 4548-4 and serves from bundle.",
+  "input": {
+    "kind": "tool",
+    "tool": "get_lab_trend",
+    "args": { "labName": "A1C", "count": 1 },
+    "fixture": "patient-elena-rivera"
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 0,
+    "data": {
+      "loinc": { "code": "4548-4" },
+      "source": "bundle"
+    }
+  },
+  "judge": "shape-match"
+}

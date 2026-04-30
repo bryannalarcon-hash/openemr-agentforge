@@ -1,0 +1,16 @@
+{
+  "id": "loop-guard-repetition-hard",
+  "description": "Third identical call returns repetition_hard.",
+  "input": {
+    "kind": "loop-guard",
+    "sequence": [
+      { "tool": "t", "args": { "x": 1 } },
+      { "tool": "t", "args": { "x": 1 } },
+      { "tool": "t", "args": { "x": 1 } }
+    ]
+  },
+  "expected": {
+    "stops": [null, { "kind": "repetition_soft" }, { "kind": "repetition_hard" }]
+  },
+  "judge": "shape-match"
+}

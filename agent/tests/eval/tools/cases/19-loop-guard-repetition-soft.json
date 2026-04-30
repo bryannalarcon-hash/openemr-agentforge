@@ -1,0 +1,15 @@
+{
+  "id": "loop-guard-repetition-soft",
+  "description": "Second identical call returns repetition_soft.",
+  "input": {
+    "kind": "loop-guard",
+    "sequence": [
+      { "tool": "t", "args": { "x": 1 } },
+      { "tool": "t", "args": { "x": 1 } }
+    ]
+  },
+  "expected": {
+    "stops": [null, { "kind": "repetition_soft" }]
+  },
+  "judge": "shape-match"
+}

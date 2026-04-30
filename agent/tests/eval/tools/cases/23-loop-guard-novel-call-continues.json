@@ -1,0 +1,10 @@
+{
+  "id": "loop-guard-novel-call-continues",
+  "description": "A single novel call returns null — the loop continues.",
+  "input": {
+    "kind": "loop-guard",
+    "sequence": [{ "tool": "get_active_problems", "args": {} }]
+  },
+  "expected": { "stops": [null] },
+  "judge": "shape-match"
+}

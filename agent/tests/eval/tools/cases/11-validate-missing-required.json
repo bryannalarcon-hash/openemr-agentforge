@@ -1,0 +1,11 @@
+{
+  "id": "validate-missing-required",
+  "description": "get_lab_trend without labName returns invalid_input.",
+  "input": {
+    "kind": "tool-validate",
+    "tool": "get_lab_trend",
+    "args": {}
+  },
+  "expected": { "status": "error", "error": "invalid_input" },
+  "judge": "shape-match"
+}

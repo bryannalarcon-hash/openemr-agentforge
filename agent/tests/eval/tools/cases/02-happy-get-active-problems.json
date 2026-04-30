@@ -1,0 +1,15 @@
+{
+  "id": "happy-get-active-problems",
+  "description": "get_active_problems returns Elena's active conditions; zero FHIR calls.",
+  "input": {
+    "kind": "tool",
+    "tool": "get_active_problems",
+    "args": {},
+    "fixture": "patient-elena-rivera"
+  },
+  "expected": {
+    "status": "ok",
+    "fhirCalls": 0
+  },
+  "judge": "shape-match"
+}

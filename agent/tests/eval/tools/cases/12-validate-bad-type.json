@@ -1,0 +1,11 @@
+{
+  "id": "validate-bad-type",
+  "description": "get_recent_encounters with non-integer count returns invalid_input.",
+  "input": {
+    "kind": "tool-validate",
+    "tool": "get_recent_encounters",
+    "args": { "count": "five" }
+  },
+  "expected": { "status": "error", "error": "invalid_input" },
+  "judge": "shape-match"
+}

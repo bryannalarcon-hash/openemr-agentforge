@@ -1,0 +1,23 @@
+{
+  "id": "submit-verify-fail-then-revise",
+  "description": "submit_final_answer with one verifier-failed citation returns verification_failed (the LLM gets a chance to revise on the next loop round).",
+  "input": {
+    "kind": "submit",
+    "fixture": "patient-elena-rivera",
+    "answer": "Patient has uncontrolled diabetes.",
+    "citations": [
+      {
+        "resource_type": "Condition",
+        "resource_id": "cond-elena-t2dm",
+        "claim": "uncontrolled"
+      }
+    ],
+    "confidence": "medium",
+    "verdicts": { "Condition/cond-elena-t2dm": false }
+  },
+  "expected": {
+    "status": "error",
+    "error": "verification_failed"
+  },
+  "judge": "shape-match"
+}
