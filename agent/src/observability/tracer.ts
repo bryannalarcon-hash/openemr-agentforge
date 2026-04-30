@@ -89,14 +89,14 @@ class LangfuseTracer implements LlmTracer {
     const span = new LangfuseSpan(lfSpan);
     try {
       const result = await fn(span);
-      lfSpan.end({ endTime: new Date(), statusMessage: 'ok' });
+      lfSpan.end({ statusMessage: 'ok' });
       trace.update({
         output: { status: 'ok', durationMs: Date.now() - startTime },
       });
       return result;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      lfSpan.end({ endTime: new Date(), statusMessage: message, level: 'ERROR' });
+      lfSpan.end({ statusMessage: message, level: 'ERROR' });
       trace.update({
         output: { status: 'error', durationMs: Date.now() - startTime },
       });
