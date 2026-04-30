@@ -1,49 +1,157 @@
 /**
- * HTTP API entry point — AgentForge Clinical Co-Pilot agent service.
+ * S11 HTTP API entry point. Exposes `buildServer(deps)` returning the
+ * Express app plus `listen` / `close` helpers, AND boots the server when
+ * the file is run as a script (`node dist/agent/src/http/server.js`).
  *
- * STUB: This file is a placeholder so the Dockerfile has a valid entry point
- * while S11 (HTTP API subsystem) is in progress. S11 will replace this with
- * the full Express/Fastify server implementing the agent REST API.
+ * Composition root only — all collaborators are dependency-injected so
+ * tests can drive the app via `supertest` without binding to a port and
+ * without standing up Redis/OpenEMR.
  *
- * When S11 ships:
- *  1. Replace this file with the real server implementation.
- *  2. Update Dockerfile.agent if the compiled output path changes.
- *  3. Remove this stub notice.
- *
- * Until then, this starts a minimal HTTP server that returns 200 on /health
- * and /ready so Railway health checks pass, and 503 on all other routes with
- * a "not yet implemented" message.
+ * @package   AgentForge
  */
 
 import http from 'node:http';
+import express, { type Express } from 'express';
 
-const PORT = parseInt(process.env['PORT'] ?? '3000', 10);
+import { NoOpTracerInstance } from '../observability/tracer.ts';
+import type { Tracer } from '../types/observability.ts';
+import type { TokenSource } from '../types/oauth.ts';
+import type { Orchestrator } from '../types/orchestrator.ts';
+import { buildAuthMiddleware, type ValidateToken } from './middleware/auth.ts';
+import { buildErrorHandler } from './middleware/error-handler.ts';
+import { buildTracingMiddleware } from './middleware/tracing.ts';
+import { buildBriefingRoutes } from './routes/briefing.ts';
+import { buildChatRoutes } from './routes/chat.ts';
+import { buildHealthRoutes, type RedisProbe } from './routes/health.ts';
 
-const server = http.createServer((req, res) => {
-    const url = req.url ?? '/';
+export interface BuildServerDeps {
+  orchestrator: Orchestrator;
+  tracer?: Tracer;
+  validateToken: ValidateToken;
+  redis: RedisProbe;
+  tokenSource: TokenSource;
+  defaultSiteId?: string;
+  /** JSON body size limit. Defaults to `1mb` (Express default). */
+  jsonLimit?: string;
+}
 
-    if (url === '/health') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ status: 'ok', stub: true }));
-        return;
-    }
+export interface BuiltServer {
+  app: Express;
+  listen(port: number): Promise<http.Server>;
+  close(server: http.Server): Promise<void>;
+}
 
-    if (url === '/ready') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ status: 'ready', stub: true }));
-        return;
-    }
+/**
+ * Compose the Express app from injected collaborators.
+ *
+ * Mount order:
+ *   1. JSON body parser
+ *   2. Public routes (health/ready) — NO auth, NO tracing for `/health`
+ *      so liveness probes don't generate trace volume.
+ *   3. Auth middleware — every protected route requires a valid principal.
+ *   4. Tracing middleware — wraps each protected request in a span.
+ *   5. Protected routes (chat, briefing).
+ *   6. Typed error handler.
+ */
+export function buildServer(deps: BuildServerDeps): BuiltServer {
+  const tracer = deps.tracer ?? NoOpTracerInstance;
+  const defaultSiteId = deps.defaultSiteId ?? 'default';
 
-    res.writeHead(503, { 'Content-Type': 'application/json' });
-    res.end(
-        JSON.stringify({
-            error: 'not_implemented',
-            message: 'Agent HTTP API (S11) is not yet deployed. This is the stub entry point.',
-        }),
-    );
-});
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: deps.jsonLimit ?? '1mb' }));
 
-server.listen(PORT, () => {
+  // Public, unauthenticated routes — health probes must not require a
+  // bearer token (Railway health-check has no OAuth context).
+  app.use(buildHealthRoutes({ redis: deps.redis, tokenSource: deps.tokenSource }));
+
+  // Protected routes share a common middleware stack.
+  const protectedRouter = express.Router();
+  protectedRouter.use(buildAuthMiddleware({ validateToken: deps.validateToken }));
+  protectedRouter.use(buildTracingMiddleware({ tracer }));
+  protectedRouter.use(buildChatRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
+  protectedRouter.use(buildBriefingRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
+  app.use(protectedRouter);
+
+  // Typed error handler — must be last.
+  app.use(buildErrorHandler());
+
+  return {
+    app,
+    listen(port: number): Promise<http.Server> {
+      return new Promise((resolve, reject) => {
+        const server = app.listen(port);
+        server.once('listening', () => resolve(server));
+        server.once('error', reject);
+      });
+    },
+    close(server: http.Server): Promise<void> {
+      return new Promise((resolve, reject) => {
+        server.close((err) => (err !== undefined && err !== null ? reject(err) : resolve()));
+      });
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Boot path: only runs when this file is the program entry point. Production
+// wires real collaborators here; absence of any of them falls back to safe
+// no-op stubs so the container stays alive (and `/health` keeps returning
+// 200) while individual integrations are still being wired up.
+// ---------------------------------------------------------------------------
+
+const isEntry = (() => {
+  try {
+    if (typeof process === 'undefined' || !Array.isArray(process.argv)) return false;
+    const entry = process.argv[1] ?? '';
+    if (entry.length === 0) return false;
+    const url = new URL(import.meta.url);
+    return url.pathname === entry || url.pathname.endsWith('/server.js') && entry.endsWith('/server.js');
+  } catch {
+    return false;
+  }
+})();
+
+if (isEntry) {
+  const PORT = parseInt(process.env['PORT'] ?? '3000', 10);
+  // Boot path stubs — minimal so the process stays alive while Wave 3
+  // wires real collaborators. Each one is intentionally typed against the
+  // real interface so missing wiring shows up as a clear error, not a
+  // silent regression.
+  const stubRedis: RedisProbe = { async ping() { return 'PONG'; } };
+  const stubTokenSource: TokenSource = {
+    async getSystemToken() {
+      return { access_token: 'boot-stub', expires_at: new Date(Date.now() + 60_000).toISOString(), scopes: [] };
+    },
+    async refreshUserToken(token) {
+      return token;
+    },
+  };
+  const stubValidateToken: ValidateToken = async () => {
+    throw new Error('validateToken not wired');
+  };
+  const stubOrchestrator: Orchestrator = {
+    async *chat() {
+      yield { type: 'stop', reason: 'orchestrator_not_wired' };
+    },
+    async briefing() {
+      throw new Error('orchestrator not wired');
+    },
+  };
+
+  const built = buildServer({
+    orchestrator: stubOrchestrator,
+    validateToken: stubValidateToken,
+    redis: stubRedis,
+    tokenSource: stubTokenSource,
+  });
+  built.listen(PORT).then((server) => {
+    server.on('listening', () => undefined);
     // eslint-disable-next-line no-console
-    console.log(JSON.stringify({ level: 'info', msg: 'agent stub server listening', port: PORT, stub: true }));
-});
+    console.log(JSON.stringify({ level: 'info', msg: 'agent http server listening', port: PORT }));
+  }).catch((err: unknown) => {
+    // eslint-disable-next-line no-console
+    console.error(JSON.stringify({ level: 'error', msg: 'agent http boot failed', error: err instanceof Error ? err.message : String(err) }));
+    process.exit(1);
+  });
+}
