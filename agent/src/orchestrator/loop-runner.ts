@@ -1,0 +1,602 @@
+/**
+ * Loop runner — the turn-by-turn driver for the LLM tool-use loop.
+ *
+ * Per round it:
+ *   1. Calls Anthropic `messages.create` with system + history + tools.
+ *   2. Iterates over response `content` blocks.
+ *   3. For each `tool_use`: dispatches via `ToolRegistry.get(name).execute`,
+ *      appends a `tool_result` block to the assistant turn, records the
+ *      call in `ConversationState.toolCalls`, feeds `LoopGuard.observe`.
+ *   4. On any `Stop` from LoopGuard: terminates per §4.11
+ *      (`repetition_soft` injects a soft warning + continues; everything
+ *      else terminates).
+ *   5. On `submit_final_answer` returning verifier success: emits `final`
+ *      and terminates normally.
+ *   6. On `submit_final_answer` returning verifier failure: emits the
+ *      revision opportunity. After two failures, emits the trimmed
+ *      answer with hidden-count.
+ *   7. Emits `OrchestratorEvent`s in order: `tool_call` before
+ *      `tool_result`; `final` is the last non-stop event; `stop` only on
+ *      abnormal termination.
+ *
+ * @package   AgentForge
+ */
+
+import { LoopGuard, type Stop } from '../tools/loop-guard.ts';
+import type { Citation, FinalAnswer } from '../types/citations.ts';
+import type {
+  ChatMessage,
+  ContentBlock,
+  ConversationState,
+  ToolCallRecord,
+} from '../types/conversation.ts';
+import { UpstreamError } from '../types/errors.ts';
+import type { OrchestratorEvent } from '../types/orchestrator.ts';
+import type {
+  ToolContext,
+  ToolRegistry,
+  ToolResult,
+} from '../types/tools.ts';
+import type {
+  AnthropicCreateParams,
+  AnthropicMessage,
+  AnthropicMessages,
+} from '../observability/llm-middleware.ts';
+import { hashCall } from '../tools/loop-guard.ts';
+
+import { refreshOn401, type TokenRefreshHooks } from './refresh-token.ts';
+
+const SUBMIT_FINAL_ANSWER = 'submit_final_answer';
+const HIDDEN_COUNT_PREFIX = 'verification failed';
+
+/** Defaults for parameters that are not security-critical. */
+const DEFAULT_MODEL = 'claude-sonnet-4-5';
+const DEFAULT_MAX_TOKENS = 4096;
+
+export interface LoopRunnerOptions {
+  readonly model?: string;
+  readonly maxTokens?: number;
+  /**
+   * Skip the soft-warning behavior — used by tests that want to assert
+   * the soft injection path independently. Default false (production).
+   */
+  readonly disableSoftRepetitionInjection?: boolean;
+}
+
+export interface LoopRunnerInputs {
+  readonly state: ConversationState;
+  readonly toolContext: ToolContext;
+  readonly anthropic: AnthropicMessages;
+  readonly registry: ToolRegistry;
+  readonly systemPrompt: string;
+  readonly options?: LoopRunnerOptions;
+  /**
+   * Optional 401 refresh hooks. When supplied, any tool that throws an
+   * UpstreamError matching the 401 predicate triggers exactly one
+   * `refreshUserToken` retry.
+   */
+  readonly tokenRefresh?: TokenRefreshHooks;
+}
+
+interface ToolCallTurn {
+  readonly id: string;
+  readonly name: string;
+  readonly input: unknown;
+}
+
+interface ExecutedTool {
+  readonly turn: ToolCallTurn;
+  readonly result: ToolResult;
+  readonly errored: boolean;
+  readonly durationMs: number;
+}
+
+interface SubmittedAnswer {
+  readonly answer: FinalAnswer;
+  readonly verificationOk: boolean;
+  readonly hiddenCount?: number;
+}
+
+function isToolUseBlock(
+  block: AnthropicMessage['content'][number],
+): block is { type: 'tool_use'; id: string; name: string; input: unknown } {
+  return (
+    block.type === 'tool_use' &&
+    typeof (block as { id?: unknown }).id === 'string' &&
+    typeof (block as { name?: unknown }).name === 'string'
+  );
+}
+
+function isTextBlock(
+  block: AnthropicMessage['content'][number],
+): block is { type: 'text'; text: string } {
+  return block.type === 'text' && typeof (block as { text?: unknown }).text === 'string';
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+/** Build a JSON-serializable text body for the tool_result content block. */
+function renderToolResult(result: ToolResult): string {
+  const payload: Record<string, unknown> = { status: result.status };
+  if (result.data !== undefined) payload['data'] = result.data;
+  if (result.error !== undefined) payload['error'] = result.error;
+  if (result.citations !== undefined) payload['citations'] = result.citations;
+  return JSON.stringify(payload);
+}
+
+function isErroredResult(result: ToolResult): boolean {
+  return result.status === 'error' || result.status === 'denied';
+}
+
+function softRepetitionMessage(): string {
+  return JSON.stringify({
+    status: 'error',
+    error: 'repetition_soft',
+    message:
+      'You just called this tool with the same arguments; the result was the same. Choose a different tool, refine arguments, or call submit_final_answer if you have enough information.',
+  });
+}
+
+function rebuildMessagesFromHistory(history: ReadonlyArray<ChatMessage>): Array<{ role: string; content: unknown }> {
+  return history.map((m) => ({ role: m.role, content: m.content }));
+}
+
+function asContentBlocks(message: AnthropicMessage): ContentBlock[] {
+  const out: ContentBlock[] = [];
+  for (const block of message.content) {
+    if (isTextBlock(block)) {
+      out.push({ type: 'text', text: block.text });
+    } else if (isToolUseBlock(block)) {
+      out.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input });
+    }
+  }
+  return out;
+}
+
+function extractFinalAnswerFromInput(input: unknown): FinalAnswer | null {
+  if (typeof input !== 'object' || input === null) return null;
+  const o = input as Record<string, unknown>;
+  if (typeof o['answer'] !== 'string' || !Array.isArray(o['citations'])) return null;
+  const confidence = o['confidence'];
+  if (confidence !== 'high' && confidence !== 'medium' && confidence !== 'low') {
+    return null;
+  }
+  const citations: Citation[] = [];
+  for (const c of o['citations'] as unknown[]) {
+    if (typeof c !== 'object' || c === null) continue;
+    const cc = c as Record<string, unknown>;
+    const resourceType = cc['resource_type'] ?? cc['resourceType'];
+    const resourceId = cc['resource_id'] ?? cc['resourceId'];
+    const claim = cc['claim'];
+    if (typeof resourceType !== 'string' || typeof resourceId !== 'string' || typeof claim !== 'string') {
+      continue;
+    }
+    const cite: Citation = { resourceType, resourceId, claim };
+    const field = cc['field'];
+    if (typeof field === 'string') cite.field = field;
+    const versionId = cc['source_version_id'] ?? cc['sourceVersionId'];
+    if (typeof versionId === 'string') cite.sourceVersionId = versionId;
+    citations.push(cite);
+  }
+  const answer: FinalAnswer = {
+    answer: o['answer'] as string,
+    citations,
+    confidence,
+  };
+  if (Array.isArray(o['uncertainties'])) {
+    answer.uncertainties = (o['uncertainties'] as unknown[]).filter((u): u is string => typeof u === 'string');
+  }
+  return answer;
+}
+
+/**
+ * Build the trimmed answer for the "second verification failure" terminal
+ * case (§4.11 #2). Drops any citation whose resource is in the failures
+ * list and rewrites the answer body with a hidden-count footer.
+ */
+function trimAnswerForFailures(answer: FinalAnswer, failures: ReadonlyArray<unknown>): { trimmed: FinalAnswer; hiddenCount: number } {
+  const failedKeys = new Set<string>();
+  for (const f of failures) {
+    if (typeof f !== 'object' || f === null) continue;
+    const c = (f as { citation?: unknown }).citation;
+    if (typeof c !== 'object' || c === null) continue;
+    const cc = c as Record<string, unknown>;
+    const rt = cc['resourceType'] ?? cc['resource_type'];
+    const ri = cc['resourceId'] ?? cc['resource_id'];
+    if (typeof rt === 'string' && typeof ri === 'string') {
+      failedKeys.add(`${rt}/${ri}`);
+    }
+  }
+  const kept = answer.citations.filter((c) => !failedKeys.has(`${c.resourceType}/${c.resourceId}`));
+  const hiddenCount = answer.citations.length - kept.length;
+  const trailer = hiddenCount > 0 ? ` (${hiddenCount} item${hiddenCount === 1 ? '' : 's'} hidden — ${HIDDEN_COUNT_PREFIX})` : '';
+  const trimmed: FinalAnswer = {
+    answer: `${answer.answer}${trailer}`,
+    citations: kept,
+    confidence: kept.length === 0 ? 'low' : answer.confidence,
+  };
+  if (answer.uncertainties) trimmed.uncertainties = answer.uncertainties;
+  if (answer.refusals) trimmed.refusals = answer.refusals;
+  return { trimmed, hiddenCount };
+}
+
+/**
+ * Async generator that drives the LLM tool-use loop until termination.
+ *
+ * The generator yields `OrchestratorEvent`s in real time. The caller is
+ * expected to mutate the supplied `ConversationState` between turns
+ * (we mutate `state.messages` and `state.toolCalls` in place so the
+ * caller can persist the snapshot at the end).
+ */
+export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<OrchestratorEvent> {
+  const { state, toolContext, anthropic, registry, systemPrompt } = inputs;
+  const opts: Required<Omit<LoopRunnerOptions, 'disableSoftRepetitionInjection'>> & {
+    disableSoftRepetitionInjection: boolean;
+  } = {
+    model: inputs.options?.model ?? DEFAULT_MODEL,
+    maxTokens: inputs.options?.maxTokens ?? DEFAULT_MAX_TOKENS,
+    disableSoftRepetitionInjection: inputs.options?.disableSoftRepetitionInjection ?? false,
+  };
+
+  const guard = new LoopGuard();
+  const toolDefs = registry.list().map((d) => ({
+    name: d.name,
+    description: d.description,
+    input_schema: d.input_schema,
+  }));
+
+  let revisionAttempted = false;
+  let pendingSubmitFailure: SubmittedAnswer | null = null;
+
+  // Drive the loop. Cap defensively at MAX_TOOL_ROUNDS+2 — LoopGuard fires
+  // first, but a runaway model outside our guard shouldn't run forever.
+  const HARD_CEILING = 12;
+  for (let round = 0; round < HARD_CEILING; round += 1) {
+    const params: AnthropicCreateParams = {
+      model: opts.model,
+      max_tokens: opts.maxTokens,
+      system: systemPrompt,
+      messages: rebuildMessagesFromHistory(state.messages),
+      tools: toolDefs,
+    };
+
+    let response: AnthropicMessage;
+    try {
+      response = await anthropic.create(params);
+    } catch (err) {
+      yield { type: 'stop', reason: `llm_call_failed:${err instanceof Error ? err.message : String(err)}` };
+      return;
+    }
+
+    const blocks = asContentBlocks(response);
+    state.messages.push({
+      role: 'assistant',
+      content: blocks,
+      timestamp: nowIso(),
+    });
+    state.lastActivityAt = nowIso();
+
+    // Stop reason #3: max_tokens.
+    if (response.stop_reason === 'max_tokens') {
+      // Still attempt to surface any final answer in this turn before
+      // bailing — but if there isn't one, terminate per §4.11 #3.
+      const submitted = await processToolUses(blocks, {
+        registry,
+        toolContext,
+        guard,
+        state,
+        revisionAttempted,
+        opts,
+        tokenRefresh: inputs.tokenRefresh,
+      });
+      yield* submitted.events;
+      if (submitted.terminate) {
+        if (submitted.finalAnswer) yield { type: 'final', answer: submitted.finalAnswer };
+        yield { type: 'stop', reason: 'max_tokens' };
+        return;
+      }
+      yield { type: 'stop', reason: 'max_tokens' };
+      return;
+    }
+
+    const submitted = await processToolUses(blocks, {
+      registry,
+      toolContext,
+      guard,
+      state,
+      revisionAttempted,
+      opts,
+      tokenRefresh: inputs.tokenRefresh,
+    });
+    yield* submitted.events;
+
+    // Hard termination from a tool failure / loop-guard event:
+    if (submitted.terminate) {
+      if (submitted.finalAnswer) {
+        yield { type: 'final', answer: submitted.finalAnswer };
+        return;
+      }
+      if (submitted.stopReason) {
+        yield { type: 'stop', reason: submitted.stopReason };
+        return;
+      }
+    }
+
+    // submit_final_answer flow — verification path.
+    if (submitted.submission) {
+      if (submitted.submission.verificationOk) {
+        yield { type: 'final', answer: submitted.submission.answer };
+        return;
+      }
+      // Verification failed.
+      if (!revisionAttempted) {
+        // Inject the failure as a tool_result already done above; let the
+        // next round give the model its one revision attempt.
+        revisionAttempted = true;
+        pendingSubmitFailure = submitted.submission;
+        continue;
+      }
+      // Second failure → trimmed render with hidden-count.
+      const lastFailures = (submitted.submission.answer as FinalAnswer | null) !== null
+        ? extractFailureList(submitted.lastSubmitResult)
+        : [];
+      const { trimmed, hiddenCount } = trimAnswerForFailures(
+        submitted.submission.answer,
+        lastFailures,
+      );
+      void hiddenCount;
+      yield { type: 'final', answer: trimmed };
+      return;
+    }
+
+    // Stop reason #9: end_turn without submit_final_answer.
+    if (response.stop_reason === 'end_turn') {
+      // The model "ended" without invoking the terminator — system prompt
+      // failure case. Still surface what text we got, but mark abnormal.
+      const textOut = blocks
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+        .map((b) => b.text)
+        .join(' ')
+        .trim();
+      if (textOut.length > 0) {
+        yield {
+          type: 'final',
+          answer: {
+            answer: textOut,
+            citations: [],
+            confidence: 'low',
+            uncertainties: ['agent did not call submit_final_answer'],
+          },
+        };
+      }
+      yield { type: 'stop', reason: 'end_turn_without_submit' };
+      return;
+    }
+
+    // Otherwise stop_reason === 'tool_use'; loop continues.
+  }
+  void pendingSubmitFailure;
+  yield { type: 'stop', reason: 'hard_ceiling' };
+}
+
+interface ProcessToolUsesContext {
+  readonly registry: ToolRegistry;
+  readonly toolContext: ToolContext;
+  readonly guard: LoopGuard;
+  readonly state: ConversationState;
+  readonly revisionAttempted: boolean;
+  readonly opts: { disableSoftRepetitionInjection: boolean };
+  readonly tokenRefresh?: TokenRefreshHooks;
+}
+
+interface ProcessToolUsesResult {
+  readonly events: OrchestratorEvent[];
+  readonly terminate: boolean;
+  readonly finalAnswer?: FinalAnswer;
+  readonly stopReason?: string;
+  readonly submission?: SubmittedAnswer;
+  /** Raw tool result of the most recent submit_final_answer (for trim path). */
+  readonly lastSubmitResult?: ToolResult;
+}
+
+function extractFailureList(result: ToolResult | undefined): unknown[] {
+  if (!result || typeof result.data !== 'object' || result.data === null) return [];
+  const failures = (result.data as { failures?: unknown }).failures;
+  return Array.isArray(failures) ? failures : [];
+}
+
+/** Returns the tool-side error body that the LLM will see when LoopGuard halts. */
+function loopGuardToolResultText(stop: Stop): string {
+  return JSON.stringify({ status: 'error', error: `loop_guard_${stop.kind}`, hash: stop.hash });
+}
+
+/**
+ * Walk the assistant content blocks, dispatch each tool_use, append the
+ * matching tool_result blocks to the state messages, and decide whether
+ * the loop should terminate.
+ */
+async function processToolUses(
+  blocks: ContentBlock[],
+  ctx: ProcessToolUsesContext,
+): Promise<ProcessToolUsesResult> {
+  const events: OrchestratorEvent[] = [];
+  const toolResultBlocks: ContentBlock[] = [];
+
+  for (const block of blocks) {
+    if (block.type === 'text') {
+      // Stream text out as a token event. The orchestrator emits these in
+      // real time; here we coalesce per-block.
+      if (block.text.length > 0) {
+        events.push({ type: 'token', text: block.text });
+      }
+      continue;
+    }
+    if (block.type !== 'tool_use') continue;
+    const turn: ToolCallTurn = { id: block.id, name: block.name, input: block.input };
+    events.push({ type: 'tool_call', name: turn.name, input: turn.input });
+
+    // Execute the tool (with optional 401-refresh retry).
+    const executed = await executeTool(turn, ctx);
+    events.push({ type: 'tool_result', name: turn.name, result: executed.result });
+
+    // Record the call.
+    const record: ToolCallRecord = {
+      id: turn.id,
+      toolName: turn.name,
+      input: turn.input,
+      result: executed.result,
+      durationMs: executed.durationMs,
+      hash: hashCall(turn.name, turn.input),
+      timestamp: nowIso(),
+    };
+    ctx.state.toolCalls.push(record);
+
+    // Append the tool_result content block to be sent back to the model.
+    toolResultBlocks.push({
+      type: 'tool_result',
+      tool_use_id: turn.id,
+      content: renderToolResult(executed.result),
+      is_error: executed.errored,
+    });
+
+    // Special handling for submit_final_answer: parse + decide.
+    if (turn.name === SUBMIT_FINAL_ANSWER) {
+      const parsed = extractFinalAnswerFromInput(turn.input);
+      // status === 'ok' from submit_final_answer means the verifier passed.
+      const ok = executed.result.status === 'ok';
+      if (parsed) {
+        const submission: SubmittedAnswer = {
+          answer: parsed,
+          verificationOk: ok,
+        };
+        // Persist the synthesized tool-result message before returning so
+        // the next round's `messages` carries the failure feedback.
+        if (toolResultBlocks.length > 0) {
+          ctx.state.messages.push({
+            role: 'user',
+            content: toolResultBlocks,
+            timestamp: nowIso(),
+          });
+        }
+        return {
+          events,
+          terminate: false,
+          submission,
+          lastSubmitResult: executed.result,
+        };
+      }
+      // Malformed submit input — treat as terminal text response.
+      ctx.state.messages.push({
+        role: 'user',
+        content: toolResultBlocks,
+        timestamp: nowIso(),
+      });
+      return {
+        events,
+        terminate: true,
+        stopReason: 'submit_final_answer_malformed',
+      };
+    }
+
+    // Feed LoopGuard.
+    const stop = ctx.guard.observe(turn.name, turn.input, executed.errored);
+    if (stop !== null) {
+      // soft repetition: inject a soft-warning tool_result and continue.
+      if (stop.kind === 'repetition_soft' && !ctx.opts.disableSoftRepetitionInjection) {
+        toolResultBlocks.push({
+          type: 'tool_result',
+          tool_use_id: `loopguard-${stop.hash ?? 'soft'}`,
+          content: softRepetitionMessage(),
+          is_error: true,
+        });
+        continue;
+      }
+      // every other stop kind terminates the loop.
+      // Append any pending tool_result blocks before terminating so the
+      // assistant transcript is complete.
+      ctx.state.messages.push({
+        role: 'user',
+        content: [
+          ...toolResultBlocks,
+          {
+            type: 'tool_result',
+            tool_use_id: `loopguard-${stop.hash ?? stop.kind}`,
+            content: loopGuardToolResultText(stop),
+            is_error: true,
+          },
+        ],
+        timestamp: nowIso(),
+      });
+      return {
+        events,
+        terminate: true,
+        stopReason: stop.kind,
+      };
+    }
+  }
+
+  // Append the synthesized user-role tool_result message for the next round.
+  if (toolResultBlocks.length > 0) {
+    ctx.state.messages.push({
+      role: 'user',
+      content: toolResultBlocks,
+      timestamp: nowIso(),
+    });
+  }
+
+  return { events, terminate: false };
+}
+
+interface ExecuteToolInput {
+  readonly id: string;
+  readonly name: string;
+  readonly input: unknown;
+}
+
+async function executeTool(
+  turn: ExecuteToolInput,
+  ctx: ProcessToolUsesContext,
+): Promise<ExecutedTool> {
+  const handler = ctx.registry.get(turn.name);
+  const startedAt = Date.now();
+  if (!handler) {
+    return {
+      turn,
+      result: { status: 'error', error: `unknown_tool:${turn.name}` },
+      errored: true,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const dispatch = async (): Promise<ToolResult> => {
+    try {
+      return await handler.execute(turn.input, ctx.toolContext);
+    } catch (err) {
+      // Re-throw UpstreamError so the 401 refresh hook can branch.
+      if (err instanceof UpstreamError) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      return { status: 'error', error: `tool_threw:${message}` };
+    }
+  };
+
+  let result: ToolResult;
+  try {
+    if (ctx.tokenRefresh) {
+      result = await refreshOn401(dispatch, ctx.tokenRefresh);
+    } else {
+      result = await dispatch();
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    result = { status: 'error', error: `upstream:${message}` };
+  }
+
+  return {
+    turn,
+    result,
+    errored: isErroredResult(result),
+    durationMs: Date.now() - startedAt,
+  };
+}
