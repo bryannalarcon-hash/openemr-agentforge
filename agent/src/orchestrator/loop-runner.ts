@@ -50,7 +50,7 @@ const SUBMIT_FINAL_ANSWER = 'submit_final_answer';
 const HIDDEN_COUNT_PREFIX = 'verification failed';
 
 /** Defaults for parameters that are not security-critical. */
-const DEFAULT_MODEL = 'claude-sonnet-4-5';
+const DEFAULT_MODEL = 'claude-haiku-4-5-20251001';
 const DEFAULT_MAX_TOKENS = 4096;
 
 export interface LoopRunnerOptions {

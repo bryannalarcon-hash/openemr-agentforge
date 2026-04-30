@@ -17,7 +17,7 @@
  *   SITE_ID              (default: default)
  *   PREWARM_ENABLED      (default: true)
  *   PREWARM_TICK_MS      (default: 30000)
- *   ANTHROPIC_MODEL      (default: claude-sonnet-4-5)
+ *   ANTHROPIC_MODEL      (default: claude-haiku-4-5-20251001)
  *   ANTHROPIC_MAX_TOKENS (default: 4096)
  *   BUNDLE_TTL_SECONDS   (default: 600)
  *
@@ -196,7 +196,7 @@ export function loadConfig(options: LoadConfigOptions = {}): Config {
   const prewarmEnabled = readBool(env, 'PREWARM_ENABLED', true);
   const prewarmTickMs = readInt(env, 'PREWARM_TICK_MS', 30_000);
 
-  const model = readString(env, 'ANTHROPIC_MODEL', 'claude-sonnet-4-5', false, allowMissing);
+  const model = readString(env, 'ANTHROPIC_MODEL', 'claude-haiku-4-5-20251001', false, allowMissing);
   const maxTokens = readInt(env, 'ANTHROPIC_MAX_TOKENS', 4096);
   const anthropicBaseUrl = readOptional(env, 'ANTHROPIC_BASE_URL');
   const bundleTtl = readInt(env, 'BUNDLE_TTL_SECONDS', 600);

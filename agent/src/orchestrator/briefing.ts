@@ -31,7 +31,7 @@ import type {
 import { buildSummaryCard } from './context-builder.ts';
 import { buildSystemPrompt } from './system-prompt.ts';
 
-const DEFAULT_MODEL = 'claude-sonnet-4-5';
+const DEFAULT_MODEL = 'claude-haiku-4-5-20251001';
 const DEFAULT_MAX_TOKENS = 1024;
 const HIDDEN_COUNT_PREFIX = 'verification failed';
 
