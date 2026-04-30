@@ -30,7 +30,8 @@
     "@types/node": "^20.11.0",
     "express": "^4.21.0",
     "ioredis-mock": "^8.13.1",
-    "typescript": "^5.5.0"
+    "typescript": "^5.5.0",
+    "undici": "^8.1.0"
   },
   "dependencies": {
     "ioredis": "^5.10.1",
