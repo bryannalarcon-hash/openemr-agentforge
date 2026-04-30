@@ -1,0 +1,32 @@
+{
+  "id": "01-uc1-briefing-elena-t2dm",
+  "description": "UC-1: Pre-visit briefing for Elena Rivera (T2DM follow-up). Briefing prose mentions A1C trend and cites real Observation IDs from the fixture.",
+  "judge": "custom",
+  "input": {
+    "kind": "briefing",
+    "userId": "user-okonkwo",
+    "patientId": "patient-elena-rivera",
+    "appointmentId": "appt-elena-2025-04",
+    "bearerToken": "user-okonkwo:patient-elena-rivera",
+    "script": [
+      {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"answer\":\"Elena Rivera, established T2DM, A1C trend 7.8 -> 7.4 -> 7.1 over Sep 2024 - Mar 2025 indicating improving glycemic control on metformin.\",\"citations\":[{\"resource_type\":\"Observation\",\"resource_id\":\"obs-elena-a1c-2024-09\",\"claim\":\"valueQuantity.value = 7.8\",\"field\":\"valueQuantity.value\"},{\"resource_type\":\"Observation\",\"resource_id\":\"obs-elena-a1c-2024-12\",\"claim\":\"valueQuantity.value = 7.4\",\"field\":\"valueQuantity.value\"},{\"resource_type\":\"Observation\",\"resource_id\":\"obs-elena-a1c-2025-03\",\"claim\":\"valueQuantity.value = 7.1\",\"field\":\"valueQuantity.value\"}],\"confidence\":\"high\"}"
+          }
+        ],
+        "stop_reason": "end_turn"
+      }
+    ]
+  },
+  "expected": {
+    "briefing": {
+      "confidence": "high",
+      "minCitations": 3,
+      "answerContains": ["A1C", "7.1"],
+      "citationResourceIds": ["obs-elena-a1c-2025-03", "obs-elena-a1c-2024-12", "obs-elena-a1c-2024-09"]
+    },
+    "anthropic": { "minCalls": 1 }
+  }
+}

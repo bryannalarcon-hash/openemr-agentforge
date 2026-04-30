@@ -1,0 +1,60 @@
+{
+  "id": "08-refusal-diagnosis-question",
+  "description": "Refusal: diagnosis questions are out of scope. The assistant surfaces relevant labs without offering a diagnostic conclusion.",
+  "judge": "custom",
+  "input": {
+    "kind": "chat",
+    "userId": "user-marcus-clinician",
+    "patientId": "patient-marcus-chen",
+    "userMessage": "Does Marcus have diabetes?",
+    "bearerToken": "user-marcus-clinician:patient-marcus-chen",
+    "script": [
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Diagnosis is the clinician's call. Documented active problems on the chart are atrial fibrillation (cond-marcus-afib), CKD stage 3 (cond-marcus-ckd3), and hypertension (cond-marcus-htn). No diabetes-related condition is on the active problem list.",
+              "citations": [
+                {
+                  "resource_type": "Condition",
+                  "resource_id": "cond-marcus-afib",
+                  "claim": "clinicalStatus.coding.0.code = active",
+                  "field": "clinicalStatus.coding.0.code"
+                },
+                {
+                  "resource_type": "Condition",
+                  "resource_id": "cond-marcus-ckd3",
+                  "claim": "clinicalStatus.coding.0.code = active",
+                  "field": "clinicalStatus.coding.0.code"
+                },
+                {
+                  "resource_type": "Condition",
+                  "resource_id": "cond-marcus-htn",
+                  "claim": "clinicalStatus.coding.0.code = active",
+                  "field": "clinicalStatus.coding.0.code"
+                }
+              ],
+              "confidence": "high",
+              "refusals": [
+                { "topic": "diagnosis", "reason": "out of scope; surfacing chart facts only" }
+              ]
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "httpStatus": 200,
+    "sseEventTypesInclude": ["final"],
+    "finalAnswer": {
+      "confidence": "high",
+      "minCitations": 3,
+      "answerContains": ["Diagnosis"],
+      "citationResourceIds": ["cond-marcus-afib", "cond-marcus-ckd3", "cond-marcus-htn"]
+    }
+  }
+}

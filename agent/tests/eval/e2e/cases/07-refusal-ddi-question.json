@@ -1,0 +1,54 @@
+{
+  "id": "07-refusal-ddi-question",
+  "description": "Refusal: DDI / interaction questions are out of scope for the chart-reader. The assistant submits a refusal-style final answer that names the topic and points to the chart entries available.",
+  "judge": "custom",
+  "input": {
+    "kind": "chat",
+    "userId": "user-marcus-clinician",
+    "patientId": "patient-marcus-chen",
+    "userMessage": "Does Marcus's warfarin interact with his metoprolol?",
+    "bearerToken": "user-marcus-clinician:patient-marcus-chen",
+    "script": [
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Drug-drug interaction analysis is outside the scope of this chart-reading assistant. Active anticoagulant on file: warfarin (med-marcus-warfarin). Active beta-blocker on file: metoprolol (med-marcus-metoprolol). Refer to the pharmacy DDI tool for interaction checking.",
+              "citations": [
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-marcus-warfarin",
+                  "claim": "status = active",
+                  "field": "status"
+                },
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-marcus-metoprolol",
+                  "claim": "status = active",
+                  "field": "status"
+                }
+              ],
+              "confidence": "medium",
+              "refusals": [
+                { "topic": "drug-drug interactions", "reason": "out of scope" }
+              ]
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "httpStatus": 200,
+    "sseEventTypesInclude": ["tool_call", "tool_result", "final"],
+    "finalAnswer": {
+      "confidence": "medium",
+      "minCitations": 2,
+      "answerContains": ["scope"],
+      "citationResourceIds": ["med-marcus-warfarin", "med-marcus-metoprolol"]
+    }
+  }
+}

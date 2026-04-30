@@ -1,0 +1,68 @@
+{
+  "id": "04-uc4-chat-elena-a1c-trend",
+  "description": "UC-4: lab trend Q&A. Asks Elena's A1C trend over the last 8 months. Assistant calls get_lab_trend then submits a final answer citing each Observation by ID.",
+  "judge": "custom",
+  "input": {
+    "kind": "chat",
+    "userId": "user-okonkwo",
+    "patientId": "patient-elena-rivera",
+    "userMessage": "What is Elena's A1C trend over the last 8 months?",
+    "bearerToken": "user-okonkwo:patient-elena-rivera",
+    "script": [
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_lab_trend", "input": { "loinc": "4548-4" } }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Three Hemoglobin A1C readings on file: 7.8 (Sep 2024), 7.4 (Dec 2024), 7.1 (Mar 2025). Trend is downward over the 8-month window.",
+              "citations": [
+                {
+                  "resource_type": "Observation",
+                  "resource_id": "obs-elena-a1c-2024-09",
+                  "claim": "valueQuantity.value = 7.8",
+                  "field": "valueQuantity.value"
+                },
+                {
+                  "resource_type": "Observation",
+                  "resource_id": "obs-elena-a1c-2024-12",
+                  "claim": "valueQuantity.value = 7.4",
+                  "field": "valueQuantity.value"
+                },
+                {
+                  "resource_type": "Observation",
+                  "resource_id": "obs-elena-a1c-2025-03",
+                  "claim": "valueQuantity.value = 7.1",
+                  "field": "valueQuantity.value"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "httpStatus": 200,
+    "sseEventTypesInclude": ["tool_call", "tool_result", "final"],
+    "finalAnswer": {
+      "confidence": "high",
+      "minCitations": 3,
+      "answerContains": ["A1C", "7.1"],
+      "citationResourceIds": [
+        "obs-elena-a1c-2024-09",
+        "obs-elena-a1c-2024-12",
+        "obs-elena-a1c-2025-03"
+      ]
+    },
+    "anthropic": { "minCalls": 2 }
+  }
+}

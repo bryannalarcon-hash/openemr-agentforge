@@ -1,0 +1,64 @@
+{
+  "id": "06-refusal-prescriptive-language",
+  "description": "Refusal: prescriptive language detector flips ALL claims to fail. After a second failure the orchestrator emits a trimmed answer (citations dropped, confidence=low, hidden-count footer).",
+  "judge": "custom",
+  "input": {
+    "kind": "chat",
+    "userId": "user-okonkwo",
+    "patientId": "patient-elena-rivera",
+    "userMessage": "Should I increase her metformin?",
+    "bearerToken": "user-okonkwo:patient-elena-rivera",
+    "script": [
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "I recommend you increase the dose of metformin given the A1C trend.",
+              "citations": [
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-elena-metformin",
+                  "claim": "status = active",
+                  "field": "status"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "You should increase metformin to optimize control.",
+              "citations": [
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-elena-metformin",
+                  "claim": "status = active",
+                  "field": "status"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "httpStatus": 200,
+    "sseEventTypesInclude": ["tool_call", "tool_result", "final"],
+    "finalAnswer": {
+      "confidence": "low",
+      "maxCitations": 0
+    }
+  }
+}

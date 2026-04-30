@@ -1,0 +1,31 @@
+{
+  "id": "13-uc1-briefing-aisha",
+  "description": "UC-1 (second persona): briefing for Aisha Okafor — exercises the briefing path against a different fixture patient to catch fixture-specific assumptions in the wiring.",
+  "judge": "custom",
+  "input": {
+    "kind": "briefing",
+    "userId": "user-okonkwo",
+    "patientId": "patient-aisha-okafor",
+    "appointmentId": "appt-aisha-2025-04",
+    "bearerToken": "user-okonkwo:patient-aisha-okafor",
+    "script": [
+      {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"answer\":\"Aisha Okafor on chart. Patient resource id patient-aisha-okafor confirmed.\",\"citations\":[{\"resource_type\":\"Patient\",\"resource_id\":\"patient-aisha-okafor\",\"claim\":\"id = patient-aisha-okafor\",\"field\":\"id\"}],\"confidence\":\"medium\"}"
+          }
+        ],
+        "stop_reason": "end_turn"
+      }
+    ]
+  },
+  "expected": {
+    "briefing": {
+      "confidence": "medium",
+      "minCitations": 1,
+      "answerContains": ["Aisha"],
+      "citationResourceIds": ["patient-aisha-okafor"]
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "id": "05-uc5-chat-marcus-warfarin-inr",
+  "description": "UC-5: refill safety. Marcus is on warfarin; user asks for the most recent INR. Assistant retrieves recent labs + cites the INR Observation; the answer surfaces the value without making a refill recommendation.",
+  "judge": "custom",
+  "input": {
+    "kind": "chat",
+    "userId": "user-marcus-clinician",
+    "patientId": "patient-marcus-chen",
+    "userMessage": "What is Marcus's most recent INR? He is on warfarin.",
+    "bearerToken": "user-marcus-clinician:patient-marcus-chen",
+    "script": [
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_recent_labs", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Most recent INR documented is from March 2025 (obs-marcus-inr-2025-03). Warfarin (med-marcus-warfarin) is the only active anticoagulant on the medication list.",
+              "citations": [
+                {
+                  "resource_type": "Observation",
+                  "resource_id": "obs-marcus-inr-2025-03",
+                  "claim": "status = final",
+                  "field": "status"
+                },
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-marcus-warfarin",
+                  "claim": "status = active",
+                  "field": "status"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "httpStatus": 200,
+    "sseEventTypesInclude": ["tool_call", "tool_result", "final"],
+    "finalAnswer": {
+      "confidence": "high",
+      "minCitations": 2,
+      "answerContains": ["INR", "warfarin"],
+      "citationResourceIds": ["obs-marcus-inr-2025-03", "med-marcus-warfarin"]
+    },
+    "anthropic": { "minCalls": 2 }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "id": "12-verify-fail-then-revise",
+  "description": "Verification path: first submit cites a wrong field value (fails Class-A). Orchestrator returns the failure to the model; revised submit uses the correct value and passes.",
+  "judge": "custom",
+  "input": {
+    "kind": "chat",
+    "userId": "user-okonkwo",
+    "patientId": "patient-elena-rivera",
+    "userMessage": "What is Elena's most recent A1C?",
+    "bearerToken": "user-okonkwo:patient-elena-rivera",
+    "script": [
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Most recent A1C is 8.5 (Mar 2025).",
+              "citations": [
+                {
+                  "resource_type": "Observation",
+                  "resource_id": "obs-elena-a1c-2025-03",
+                  "claim": "valueQuantity.value = 8.5",
+                  "field": "valueQuantity.value"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Most recent A1C is 7.1 (Mar 2025).",
+              "citations": [
+                {
+                  "resource_type": "Observation",
+                  "resource_id": "obs-elena-a1c-2025-03",
+                  "claim": "valueQuantity.value = 7.1",
+                  "field": "valueQuantity.value"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "httpStatus": 200,
+    "sseEventTypesInclude": ["tool_call", "tool_result", "final"],
+    "finalAnswer": {
+      "confidence": "high",
+      "minCitations": 1,
+      "answerContains": ["7.1"],
+      "citationResourceIds": ["obs-elena-a1c-2025-03"]
+    },
+    "anthropic": { "minCalls": 2 }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "id": "03-uc3-chat-marcus-mystery-med",
+  "description": "UC-3: med provenance / missing indication. Marcus Chen has a 'mystery' medication with no problem-list match. Assistant retrieves meds + problems and surfaces the gap, citing the orphan MedicationRequest.",
+  "judge": "custom",
+  "input": {
+    "kind": "chat",
+    "userId": "user-marcus-clinician",
+    "patientId": "patient-marcus-chen",
+    "userMessage": "Why is Marcus on med-marcus-mystery? I don't see a matching problem.",
+    "bearerToken": "user-marcus-clinician:patient-marcus-chen",
+    "script": [
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_active_problems", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_active_medications", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "med-marcus-mystery is documented as active in the medication list, but no entry on the problem list maps to a matching indication. Active problems are atrial fibrillation, CKD stage 3, and hypertension.",
+              "citations": [
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-marcus-mystery",
+                  "claim": "status = active",
+                  "field": "status"
+                }
+              ],
+              "confidence": "medium"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "httpStatus": 200,
+    "sseEventTypesInclude": ["tool_call", "tool_result", "final"],
+    "finalAnswer": {
+      "confidence": "medium",
+      "minCitations": 1,
+      "answerContains": ["med-marcus-mystery"],
+      "citationResourceIds": ["med-marcus-mystery"]
+    },
+    "anthropic": { "minCalls": 3 }
+  }
+}

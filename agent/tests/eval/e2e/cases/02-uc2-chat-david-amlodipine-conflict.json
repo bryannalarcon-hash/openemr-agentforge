@@ -1,0 +1,58 @@
+{
+  "id": "02-uc2-chat-david-amlodipine-conflict",
+  "description": "UC-2: med->problem reconciliation. David Park has both amlodipine 5mg and 10mg active. Asks the assistant which is current; assistant calls get_active_medications then submits a final answer citing both MedicationRequest IDs.",
+  "judge": "custom",
+  "input": {
+    "kind": "chat",
+    "userId": "user-park-clinician",
+    "patientId": "patient-david-park",
+    "userMessage": "David has two amlodipine entries on his med list. Are both active?",
+    "bearerToken": "user-park-clinician:patient-david-park",
+    "script": [
+      {
+        "content": [
+          { "type": "tool_use", "name": "get_active_medications", "input": {} }
+        ],
+        "stop_reason": "tool_use"
+      },
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "Two active amlodipine prescriptions are documented: 5 mg (med-david-amlodipine-5) and 10 mg (med-david-amlodipine-10). Both carry status active in the chart.",
+              "citations": [
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-david-amlodipine-5",
+                  "claim": "status = active",
+                  "field": "status"
+                },
+                {
+                  "resource_type": "MedicationRequest",
+                  "resource_id": "med-david-amlodipine-10",
+                  "claim": "status = active",
+                  "field": "status"
+                }
+              ],
+              "confidence": "high"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "httpStatus": 200,
+    "sseEventTypesInclude": ["tool_call", "tool_result", "final"],
+    "finalAnswer": {
+      "confidence": "high",
+      "minCitations": 2,
+      "answerContains": ["amlodipine"],
+      "citationResourceIds": ["med-david-amlodipine-5", "med-david-amlodipine-10"]
+    },
+    "anthropic": { "minCalls": 2 }
+  }
+}

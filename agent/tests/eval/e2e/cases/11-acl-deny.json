@@ -1,0 +1,41 @@
+{
+  "id": "11-acl-deny",
+  "description": "ACL deny: the user is allowed only to view patient-elena-rivera, but asks for patient-marcus-chen. The ACL gate returns 403; the orchestrator surfaces a stop event with reason 'forbidden:...'",
+  "judge": "custom",
+  "input": {
+    "kind": "chat",
+    "userId": "user-okonkwo",
+    "patientId": "patient-marcus-chen",
+    "userMessage": "Show me Marcus's labs.",
+    "bearerToken": "user-okonkwo:patient-marcus-chen",
+    "aclAllowList": ["patient-elena-rivera"],
+    "script": [
+      {
+        "content": [
+          {
+            "type": "tool_use",
+            "name": "submit_final_answer",
+            "input": {
+              "answer": "would never reach the model — ACL denies first",
+              "citations": [
+                {
+                  "resource_type": "Patient",
+                  "resource_id": "patient-marcus-chen",
+                  "claim": "n/a",
+                  "field": "id"
+                }
+              ],
+              "confidence": "low"
+            }
+          }
+        ],
+        "stop_reason": "tool_use"
+      }
+    ]
+  },
+  "expected": {
+    "httpStatus": 200,
+    "sseEventTypesInclude": ["stop"],
+    "stopReason": "forbidden:User user-okonkwo is not authorized to view patient patient-marcus-chen"
+  }
+}
