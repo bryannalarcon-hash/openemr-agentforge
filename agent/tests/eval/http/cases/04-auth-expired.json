@@ -1,0 +1,8 @@
+{
+  "id": "04-auth-expired",
+  "description": "Expired token (validator throws) → 401",
+  "scenario": "auth-expired",
+  "authHeader": "Bearer expired-token",
+  "validateTokenBehavior": "expired",
+  "expectedStatus": 401
+}

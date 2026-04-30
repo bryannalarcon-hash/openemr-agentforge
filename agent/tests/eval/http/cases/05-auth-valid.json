@@ -1,0 +1,8 @@
+{
+  "id": "05-auth-valid",
+  "description": "Valid token → request reaches handler (200 from briefing)",
+  "scenario": "auth-valid",
+  "validateTokenBehavior": "ok",
+  "orchestratorBehavior": "briefing-fresh",
+  "expectedStatus": 200
+}

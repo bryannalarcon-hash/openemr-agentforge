@@ -1,0 +1,6 @@
+{
+  "id": "09-chat-client-disconnect",
+  "description": "Client disconnect mid-stream cancels the orchestrator generator",
+  "scenario": "chat-disconnect",
+  "patientId": "patient-elena-rivera"
+}

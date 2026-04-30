@@ -1,0 +1,7 @@
+{
+  "id": "13-health-always-200",
+  "description": "/health returns 200 even when Redis is down and system token is unmintable",
+  "scenario": "health",
+  "redisStatus": "down",
+  "systemTokenStatus": "unmintable"
+}

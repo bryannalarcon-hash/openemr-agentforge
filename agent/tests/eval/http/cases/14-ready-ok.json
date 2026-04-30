@@ -1,0 +1,8 @@
+{
+  "id": "14-ready-ok",
+  "description": "/ready returns 200 when Redis up and system token mintable",
+  "scenario": "ready-ok",
+  "redisStatus": "ok",
+  "systemTokenStatus": "ok",
+  "expectedStatus": 200
+}

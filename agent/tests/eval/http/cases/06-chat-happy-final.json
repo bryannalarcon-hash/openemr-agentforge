@@ -1,0 +1,10 @@
+{
+  "id": "06-chat-happy-final",
+  "description": "POST /chat happy path streams events and terminates on `final`",
+  "scenario": "chat-happy",
+  "orchestratorBehavior": "long-stream",
+  "patientId": "patient-elena-rivera",
+  "message": "summarize most recent labs",
+  "expectedSseEventCount": 6,
+  "expectedSseLastType": "final"
+}

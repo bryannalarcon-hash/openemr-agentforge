@@ -1,0 +1,8 @@
+{
+  "id": "07-chat-stop-mid",
+  "description": "Stream terminates immediately on `stop` event (drops subsequent yields)",
+  "scenario": "chat-stop-mid",
+  "orchestratorBehavior": "stop-mid",
+  "patientId": "patient-elena-rivera",
+  "message": "expensive question"
+}

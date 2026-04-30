@@ -1,0 +1,7 @@
+{
+  "id": "02-auth-invalid-scheme",
+  "description": "Authorization header with non-Bearer scheme → 401",
+  "scenario": "auth-invalid",
+  "authHeader": "Basic abc123",
+  "expectedStatus": 401
+}

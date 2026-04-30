@@ -1,0 +1,8 @@
+{
+  "id": "12-briefing-forbidden",
+  "description": "GET /briefing → 403 when orchestrator throws ForbiddenError",
+  "scenario": "briefing-forbidden",
+  "orchestratorBehavior": "forbidden",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-denied"
+}

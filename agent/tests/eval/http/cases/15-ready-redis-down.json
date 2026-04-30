@@ -1,0 +1,8 @@
+{
+  "id": "15-ready-redis-down",
+  "description": "/ready returns 503 when Redis ping fails",
+  "scenario": "ready-redis-down",
+  "redisStatus": "down",
+  "systemTokenStatus": "ok",
+  "expectedStatus": 503
+}

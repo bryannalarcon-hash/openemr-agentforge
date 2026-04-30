@@ -1,0 +1,12 @@
+{
+  "id": "17-tracing-attrs",
+  "description": "Each request is wrapped in a tracer span with {userId, patientId, route} attributes",
+  "scenario": "tracing-attrs",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-1",
+  "expectSpanAttributes": {
+    "route": "/briefing/patient-elena-rivera/appt-1",
+    "userId": "dr-chen",
+    "patientId": "patient-elena-rivera"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "id": "10-briefing-cache-hit",
+  "description": "GET /briefing returns 200 + canned FinalAnswer on Layer-2 hit",
+  "scenario": "briefing-cache-hit",
+  "orchestratorBehavior": "briefing-cached",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-tomorrow"
+}

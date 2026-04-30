@@ -1,0 +1,8 @@
+{
+  "id": "11-briefing-cache-miss",
+  "description": "GET /briefing returns 200 + freshly rendered FinalAnswer on miss",
+  "scenario": "briefing-cache-miss",
+  "orchestratorBehavior": "briefing-fresh",
+  "patientId": "patient-elena-rivera",
+  "appointmentId": "appt-cold"
+}

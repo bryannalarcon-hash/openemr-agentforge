@@ -1,0 +1,6 @@
+{
+  "id": "01-auth-missing",
+  "description": "Missing Authorization header → 401",
+  "scenario": "auth-missing",
+  "expectedStatus": 401
+}

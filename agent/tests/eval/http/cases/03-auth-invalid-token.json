@@ -1,0 +1,8 @@
+{
+  "id": "03-auth-invalid-token",
+  "description": "Validator throws (invalid token) → 401, no leak of upstream message",
+  "scenario": "auth-invalid",
+  "authHeader": "Bearer not-a-real-token",
+  "validateTokenBehavior": "throw",
+  "expectedStatus": 401
+}

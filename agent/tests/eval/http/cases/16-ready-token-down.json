@@ -1,0 +1,8 @@
+{
+  "id": "16-ready-token-down",
+  "description": "/ready returns 503 when the system token is unmintable",
+  "scenario": "ready-token-down",
+  "redisStatus": "ok",
+  "systemTokenStatus": "unmintable",
+  "expectedStatus": 503
+}

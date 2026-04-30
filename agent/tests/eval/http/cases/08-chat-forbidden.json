@@ -1,0 +1,8 @@
+{
+  "id": "08-chat-forbidden",
+  "description": "ACL denial inside orchestrator → 403 (no SSE stream started)",
+  "scenario": "chat-forbidden",
+  "orchestratorBehavior": "forbidden",
+  "patientId": "patient-elena-rivera",
+  "message": "denied"
+}
