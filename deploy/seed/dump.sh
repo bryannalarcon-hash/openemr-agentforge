@@ -5,12 +5,13 @@
 # The output replaces deploy/seed/openemr-seed.sql.gz in-place; commit the
 # result to update the canonical seed for everyone else.
 #
-# What is excluded (same list as the original capture):
-#   log                 — audit log, not clinical state
-#   log_comment_encrypt — companion to log, same reason
-#   api_log             — API request log, not clinical state
-#   lang_definitions    — i18n strings (~27 MB uncompressed)
-#   lang_constants      — i18n keys (~3 MB uncompressed)
+# What is data-excluded (schemas are still captured separately so OpenEMR can boot):
+#   log                 — audit log; OpenEMR writes here on EVERY query
+#   api_log             — API request log; required by FHIR endpoint logging
+#
+# All other tables — INCLUDING lang_definitions / lang_constants /
+# log_comment_encrypt — are dumped IN FULL. Earlier exclusions broke OpenEMR
+# at boot (translation infinite-recursion + audit-write 1146 errors).
 #
 # Usage:
 #   bash deploy/seed/dump.sh
@@ -31,12 +32,11 @@ DB="openemr"
 DB_USER="root"
 DB_PASS="root"
 
-EXCLUDE_TABLES=(
+# Tables whose DATA we drop (schema still captured below). These accumulate
+# millions of rows in production; ship empty so OpenEMR can write to them.
+EXCLUDE_DATA_TABLES=(
     log
-    log_comment_encrypt
     api_log
-    lang_definitions
-    lang_constants
 )
 
 # ---------------------------------------------------------------------------
@@ -79,20 +79,23 @@ fi
 info "Pre-flight checks passed."
 
 # ---------------------------------------------------------------------------
-# Build the --ignore-table flags
+# Build the --ignore-table flags for the data-bearing dump pass
 # ---------------------------------------------------------------------------
 IGNORE_FLAGS=()
-for tbl in "${EXCLUDE_TABLES[@]}"; do
+for tbl in "${EXCLUDE_DATA_TABLES[@]}"; do
     IGNORE_FLAGS+=("--ignore-table=${DB}.${tbl}")
 done
 
 # ---------------------------------------------------------------------------
-# Dump
+# Dump in two passes:
+#   1. Full data dump excluding log/api_log
+#   2. Schema-only for log/api_log so OpenEMR has the tables to write to
 # ---------------------------------------------------------------------------
-info "Dumping '${DB}' database (excluding: ${EXCLUDE_TABLES[*]})..."
+info "Dumping '${DB}' database (data-excluding: ${EXCLUDE_DATA_TABLES[*]})..."
 info "Output: ${SEED_FILE}"
 
-TMPFILE="$(mktemp /tmp/openemr-seed-XXXXXX.sql.gz)"
+TMPDATA="$(mktemp /tmp/openemr-seed-data-XXXXXX.sql)"
+TMPSCHEMA="$(mktemp /tmp/openemr-seed-schema-XXXXXX.sql)"
 
 if ! docker exec "${CONTAINER}" mariadb-dump \
         -u"${DB_USER}" -p"${DB_PASS}" \
@@ -101,13 +104,21 @@ if ! docker exec "${CONTAINER}" mariadb-dump \
         --triggers \
         --skip-lock-tables \
         "${IGNORE_FLAGS[@]}" \
-        "${DB}" 2>/dev/null \
-    | gzip -9 > "${TMPFILE}"; then
-    rm -f "${TMPFILE}"
-    die 2 "mariadb-dump failed. Check container logs."
+        "${DB}" 2>/dev/null > "${TMPDATA}"; then
+    rm -f "${TMPDATA}" "${TMPSCHEMA}"
+    die 2 "mariadb-dump (data pass) failed."
 fi
 
-mv "${TMPFILE}" "${SEED_FILE}"
+if ! docker exec "${CONTAINER}" mariadb-dump \
+        -u"${DB_USER}" -p"${DB_PASS}" \
+        --no-data \
+        "${DB}" "${EXCLUDE_DATA_TABLES[@]}" 2>/dev/null > "${TMPSCHEMA}"; then
+    rm -f "${TMPDATA}" "${TMPSCHEMA}"
+    die 2 "mariadb-dump (schema pass for log/api_log) failed."
+fi
+
+cat "${TMPDATA}" "${TMPSCHEMA}" | gzip -9 > "${SEED_FILE}"
+rm -f "${TMPDATA}" "${TMPSCHEMA}"
 chmod 644 "${SEED_FILE}"
 
 COMPRESSED_SIZE=$(du -sh "${SEED_FILE}" | cut -f1)

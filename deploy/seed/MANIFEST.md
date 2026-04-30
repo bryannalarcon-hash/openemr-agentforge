@@ -16,11 +16,11 @@ present.**
 
 | Field            | Value                              |
 |------------------|------------------------------------|
-| Captured         | 2025-04-30                         |
+| Captured         | 2026-04-30 (re-captured with lang + log schemas) |
 | Source           | Synthea-generated CCDA bundles     |
-| OpenEMR version  | 7.0.3 (see `version.php`)          |
-| Uncompressed     | ~11.9 MB                           |
-| Compressed (.gz) | ~1.5 MB                            |
+| OpenEMR version  | 7.0.4 (see `version.php`)          |
+| Uncompressed     | ~25 MB                             |
+| Compressed (.gz) | ~5.3 MB                            |
 | Expected restore | 30–90 seconds                      |
 
 ---
@@ -71,20 +71,28 @@ Key clinical tables included:
 
 ---
 
-## Excluded tables
+## Tables with data dropped (schema still present)
 
-| Table                | Reason for exclusion                                   |
-|----------------------|--------------------------------------------------------|
-| `log`                | Audit log — 57 MB, irrelevant to clinical state        |
-| `log_comment_encrypt`| Companion to `log` — 17 MB, same reason               |
-| `api_log`            | API request log — 3.5 MB, not clinical state           |
-| `lang_definitions`   | i18n string translations — 27 MB, large + regenerable  |
-| `lang_constants`     | i18n constant keys — 3 MB, same reason                 |
+| Table     | Why data dropped                                                      |
+|-----------|-----------------------------------------------------------------------|
+| `log`     | Audit log; OpenEMR writes here on every query. Schema kept (empty).   |
+| `api_log` | FHIR/REST request log. Schema kept (empty).                           |
 
-`lang_definitions` and `lang_constants` are automatically repopulated by
-OpenEMR on first run from the bundled language files. The audit logs
-(`log`, `log_comment_encrypt`, `api_log`) accumulate at runtime and have no
-bearing on reproducible patient data.
+Earlier versions of this seed also excluded `lang_definitions`,
+`lang_constants`, and `log_comment_encrypt` — but doing so breaks OpenEMR
+at boot:
+
+- Missing `log` → `Table 'openemr.log' doesn't exist` SQLSTATE 42S02 on
+  every audit-emitting query (i.e. every query).
+- Missing `lang_definitions` → infinite recursion in `xlt() → SQL fail →
+  HelpfulDie() → xlt() → ...` until PHP runs out of memory (500 from every
+  page).
+- Missing `log_comment_encrypt` → audit log writes succeed but checksum
+  pairing fails.
+
+So those tables are now **fully captured**. Only `log` and `api_log` data
+is dropped because they grow unbounded; their schemas ship intact so
+OpenEMR has somewhere to write.
 
 ---
 
@@ -94,9 +102,13 @@ bearing on reproducible patient data.
 bash deploy/seed/dump.sh
 ```
 
-`dump.sh` runs `mariadb-dump` inside the `development-easy-mysql-1` container
-with `--single-transaction` (consistent snapshot) and `--ignore-table` flags
-for each excluded table, then pipes through `gzip -9`.
+`dump.sh` runs `mariadb-dump` inside `development-easy-mysql-1` in two
+passes:
+
+1. `--single-transaction` data dump excluding `log` + `api_log`
+2. `--no-data` schema-only dump of `log` + `api_log`
+
+Concatenates both, pipes through `gzip -9`.
 
 ---
 
