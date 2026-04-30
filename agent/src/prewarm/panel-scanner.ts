@@ -33,6 +33,8 @@ import type {
   EncounterSummary,
   RawBundle,
 } from '../types/fhir.ts';
+import { patientId as makePatientId } from '../types/ids.ts';
+import type { PatientId } from '../types/ids.ts';
 import type { TokenSource } from '../types/oauth.ts';
 
 /**
@@ -40,9 +42,20 @@ import type { TokenSource } from '../types/oauth.ts';
  */
 export const LOOKAHEAD_MS = 30 * 60 * 1000;
 
+/**
+ * Enrichment over EncounterSummary: the projected `EncounterSummary.raw`
+ * shape has no `subject` field, but the worker needs the patient reference
+ * to build a bundle-warm candidate. We extract it from the raw FHIR
+ * resource at scan time and surface it alongside the projection.
+ */
+export interface ActiveEncounter {
+  readonly encounter: EncounterSummary;
+  readonly patientId: PatientId | null;
+}
+
 export interface PanelScanResult {
   readonly appointments: ReadonlyArray<AppointmentSummary>;
-  readonly activeEncounters: ReadonlyArray<EncounterSummary>;
+  readonly activeEncounters: ReadonlyArray<ActiveEncounter>;
 }
 
 export interface PanelScannerDeps {
@@ -123,14 +136,33 @@ export class PanelScanner {
       appointments.push(projected);
     }
 
-    const activeEncounters: EncounterSummary[] = [];
+    const activeEncounters: ActiveEncounter[] = [];
     for (const resource of entriesOf(encBundle)) {
       const projected = tryProjectEncounter(resource);
       if (projected === null) continue;
-      activeEncounters.push(projected);
+      activeEncounters.push({
+        encounter: projected,
+        patientId: extractEncounterPatientId(resource),
+      });
     }
 
     return { appointments, activeEncounters };
+  }
+}
+
+function extractEncounterPatientId(resource: unknown): PatientId | null {
+  if (typeof resource !== 'object' || resource === null) return null;
+  const subject = (resource as { subject?: unknown }).subject;
+  if (typeof subject !== 'object' || subject === null) return null;
+  const ref = (subject as { reference?: unknown }).reference;
+  if (typeof ref !== 'string') return null;
+  const slash = ref.lastIndexOf('/');
+  const id = slash === -1 ? ref : ref.slice(slash + 1);
+  if (id === '') return null;
+  try {
+    return makePatientId(id);
+  } catch {
+    return null;
   }
 }
 
