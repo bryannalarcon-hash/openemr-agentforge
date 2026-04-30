@@ -34,3 +34,16 @@ export {
   createMockOrchestratorAPI,
   type MockOrchestratorAPIOptions,
 } from './mock-orchestrator-api.ts';
+export {
+  MockAnthropic,
+  MockAnthropicMessages,
+  textResponse,
+  toolUseResponse,
+  submitFinalAnswerResponse,
+  type MockContentBlock,
+  type MockResponseProducer,
+  type MockScriptedResponse,
+  type MockStopReason,
+  type MockTextBlock,
+  type MockToolUseBlock,
+} from './mock-anthropic.ts';
