@@ -7,8 +7,11 @@
  *  3. Token expired mid-conversation → re-launch prompt shown
  *  4. Patient switch → fresh conversation (no prior history)
  *
- * Tests that require a live OpenEMR Docker container are marked with
- * cy.skip('Requires OpenEMR Docker').
+ * Launch path (post UI redesign):
+ *  Top-menu "Clinical Co-Pilot" → navigateTab() → bottom tab loads panel.html
+ *  directly as a full-frame page (not an iframe in the right rail).
+ *  Tests that require a live OpenEMR Docker container are marked with
+ *  cy.skip('Requires OpenEMR Docker').
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -18,6 +21,9 @@
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+// After the UI redesign panel.html is loaded as a standalone full-frame page
+// inside the OpenEMR tab system (not inside a right-rail iframe).
+// In CI / component tests we visit panel.html directly via the dev server.
 const PANEL_URL = 'http://localhost:5173/panel.html';
 const API_URL   = 'http://localhost:3000';
 
@@ -46,7 +52,7 @@ function visitWithToken({ pid, apptId = '', token = 'test-bearer-token' }) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('Launch flow', () => {
+describe('Launch flow (top-menu → bottom tab)', () => {
   // ── 1. Successful launch ───────────────────────────────────────────────────
   it('shows ready state and enabled input after successful SMART launch', () => {
     const pid = 'patient-elena';
@@ -63,6 +69,7 @@ describe('Launch flow', () => {
 
     visitWithToken({ pid });
 
+    // panel.html loads as a full-frame page in the tab (same DOM structure as before)
     cy.get('[data-testid="copilot-panel"]').should('be.visible');
     cy.get('#status-text').should('contain', 'Ready');
     cy.get('[data-testid="chat-input"]').should('not.be.disabled');
@@ -71,7 +78,9 @@ describe('Launch flow', () => {
 
   // ── 2. ACL deny ───────────────────────────────────────────────────────────
   it('shows error toast and keeps input disabled on ACL deny (403)', () => {
-    cy.skip('Requires OpenEMR Docker — smart-launch.php ACL check needs live session');
+    // tab.php enforces ACL server-side; panel.js also handles 403 from smart-launch.php.
+    // This test exercises the panel.js path (requires live OpenEMR session).
+    cy.skip('Requires OpenEMR Docker — tab.php + smart-launch.php ACL check needs live session');
 
     // Stub the callback to simulate a 403.
     cy.intercept('GET', '**/smart-launch.php**', {
@@ -133,5 +142,24 @@ describe('Launch flow', () => {
     cy.get('.copilot-msg--user').should('not.exist');
     cy.get('.copilot-msg--assistant').should('not.exist');
     cy.get('[data-testid="chat-input"]').should('not.be.disabled');
+  });
+
+  // ── 5. Menu-driven tab open (integration, requires Docker) ─────────────────
+  it('opens Co-Pilot as bottom tab when "Clinical Co-Pilot" menu item is clicked', () => {
+    cy.skip('Requires OpenEMR Docker — tests navigateTab() wiring via live top-menu');
+
+    // Log in to OpenEMR
+    cy.visit('http://localhost:8300/');
+    cy.get('#authUser').type('admin');
+    cy.get('#clearPass').type('pass');
+    cy.get('[type=submit]').click();
+
+    // The top menu should contain "Clinical Co-Pilot" under Miscellaneous
+    cy.get('nav').contains('Miscellaneous').click();
+    cy.contains('Clinical Co-Pilot').click();
+
+    // The bottom tab bar should show a "ccp" tab with the correct label
+    // (tab title is set by the page's <title> after load)
+    cy.get('[data-testid="copilot-panel"]', { timeout: 10000 }).should('be.visible');
   });
 });
