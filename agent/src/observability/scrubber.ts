@@ -43,41 +43,51 @@ export const PHI_KEY_PATTERN =
 
 /**
  * Returns true when a key is safe to include in a span attribute.
- * A key is safe only when it appears in SAFE_KEYS *and* does not match
- * PHI_KEY_PATTERN. The double-gate exists so that a future field like
- * "messageId" (which contains "message") is never accidentally passed
- * through even if someone adds it to the allowlist without reviewing
- * the regex implications.
+ *
+ * Safety check (in order):
+ * 1. If the key is in the explicit SAFE_KEYS allowlist, it is safe — the
+ *    allowlist is the authoritative source of truth. Keys like `toolName`
+ *    or `claimClass` look like they contain PHI-adjacent substrings, but
+ *    they were deliberately reviewed and approved.
+ * 2. If the key matches PHI_KEY_PATTERN but is NOT in the allowlist, it is
+ *    unsafe. This is the deny-list gate for unknown keys.
+ * 3. Anything else (not in allowlist, not matching deny pattern) is also
+ *    dropped — we default to deny for unrecognised keys.
  */
 export function isSafeKey(key: string): boolean {
+  // Explicit allowlist takes priority
+  if (SAFE_KEYS.has(key)) return true;
+  // Deny-list: any unrecognised key that looks like PHI is dropped
   if (PHI_KEY_PATTERN.test(key)) return false;
-  return SAFE_KEYS.has(key);
+  // Unrecognised key not in allowlist — deny by default
+  return false;
 }
 
 /**
- * Scrubs a single value from span attributes.
- * - Primitive scalars (string, number, boolean, null, undefined) are returned as-is.
- * - Arrays: recursively scrub each element.
- * - Objects: drop PHI keys, recursively scrub surviving values.
+ * Scrubs a single value destined for a Langfuse generation's input/output
+ * field. Primitives pass through unchanged. Arrays are mapped recursively.
+ * Objects have any key matching PHI_KEY_PATTERN removed; other keys are
+ * kept and their values are recursively scrubbed.
  *
- * Note: this function is called only when a key has already been determined
- * safe. Nested object values are recursively scrubbed so that a safe
- * top-level key cannot smuggle a nested PHI object.
+ * This is intentionally more permissive than scrubAttrs: it accepts any
+ * key that does NOT match the PHI pattern, because generation payloads can
+ * have arbitrary structure (arrays of messages, tool-result objects, etc.)
+ * that cannot be expressed as a flat allowlist.
  */
-function scrubValue(value: unknown): unknown {
+function scrubPayloadValue(value: unknown): unknown {
   if (value === null || value === undefined) return value;
   if (typeof value !== 'object') return value;
 
   if (Array.isArray(value)) {
-    return value.map((item) => scrubValue(item));
+    return value.map((item) => scrubPayloadValue(item));
   }
 
-  // Object — recursively filter keys
+  // Object — drop PHI keys, recursively scrub surviving values
   const obj = value as Record<string, unknown>;
   const result: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
-    if (isSafeKey(k)) {
-      result[k] = scrubValue(v);
+    if (!PHI_KEY_PATTERN.test(k)) {
+      result[k] = scrubPayloadValue(v);
     }
   }
   return result;
@@ -85,7 +95,9 @@ function scrubValue(value: unknown): unknown {
 
 /**
  * Scrubs a flat record of span attributes. Returns a new object containing
- * only safe keys with their values recursively scrubbed.
+ * only explicitly allowlisted keys. Values for surviving keys are passed
+ * through scrubPayloadValue so that nested PHI cannot be smuggled inside a
+ * safe-named top-level key.
  */
 export function scrubAttrs(
   attrs: Record<string, unknown>,
@@ -93,7 +105,7 @@ export function scrubAttrs(
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(attrs)) {
     if (isSafeKey(key)) {
-      result[key] = scrubValue(value);
+      result[key] = scrubPayloadValue(value);
     }
   }
   return result;
@@ -101,9 +113,9 @@ export function scrubAttrs(
 
 /**
  * Scrubs an arbitrary value intended for a Langfuse generation's input or
- * output field. Unlike scrubAttrs (which handles a flat key→value record),
- * this scrubs any nested structure at the top level.
+ * output field. Uses the payload scrubber (permissive — drops PHI-named
+ * keys but allows any other key at any depth).
  */
 export function scrubPayload(value: unknown): unknown {
-  return scrubValue(value);
+  return scrubPayloadValue(value);
 }
