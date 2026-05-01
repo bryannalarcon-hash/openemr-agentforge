@@ -251,6 +251,7 @@ async function main() {
 async function loadInitialPatient() {
   const url = new URL(window.location.href);
   ['pid', 'iss', 'launch', 'apptId', 'code', 'state'].forEach((k) => url.searchParams.delete(k));
+  url.searchParams.set('site', 'default');
   url.searchParams.set('action', 'initial-patient');
   try {
     const resp = await fetch(url.toString(), { credentials: 'same-origin' });
@@ -281,6 +282,7 @@ async function loadInitialPatient() {
 async function refreshScheduledSoon() {
   const url = new URL(window.location.href);
   ['pid', 'iss', 'launch', 'apptId', 'code', 'state'].forEach((k) => url.searchParams.delete(k));
+  url.searchParams.set('site', 'default');
   url.searchParams.set('action', 'scheduled-soon');
   try {
     const resp = await fetch(url.toString(), { credentials: 'same-origin' });
@@ -353,7 +355,7 @@ async function loadPickerPatients(q) {
   if (!list) { return; }
 
   const base = window.location.pathname;
-  const params = new URLSearchParams({ action: 'list-patients', _t: String(Date.now()) });
+  const params = new URLSearchParams({ action: 'list-patients', site: 'default', _t: String(Date.now()) });
   if (q) params.set('q', q);
   const fetchUrl = `${base}?${params.toString()}`;
 
@@ -596,6 +598,7 @@ function startPatientPoller() {
   const url = new URL(window.location.href);
   url.searchParams.set('action', 'current-patient');
   ['pid', 'iss', 'launch', 'apptId'].forEach((k) => url.searchParams.delete(k));
+  url.searchParams.set('site', 'default');
   const pollUrl = url.toString();
 
   setInterval(async () => {
