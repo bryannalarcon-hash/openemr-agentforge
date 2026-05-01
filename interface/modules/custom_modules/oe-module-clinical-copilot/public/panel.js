@@ -55,16 +55,53 @@ const API_URL = (typeof window.__COPILOT_API_URL__ === 'string' && window.__COPI
   : 'http://localhost:3000';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2. sessionStorage key helpers — scoped per patient
+// 2. sessionStorage key helpers
+//    - TOKEN, HISTORY, LAST_ACTIVE_DATE are session-wide (one chat across
+//      patient switches; persisted only for the tab's lifetime).
+//    - convKeyFor(patientId) is per-patient because the server-side
+//      orchestrator scopes conversation state per (userId, patientId).
+//      When the user switches patients we look up that patient's prior
+//      conversationId or mint a fresh UUID for them.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** @param {string} suffix */
-const storageKey = (suffix) => `copilot_${PATIENT_ID}_${suffix}`;
+const TOKEN_KEY            = 'copilot_token';
+const HISTORY_KEY          = 'copilot_history';
+const LAST_ACTIVE_DATE_KEY = 'copilot_lastActiveDate';
 
-const TOKEN_KEY          = storageKey('token');
-const CONV_KEY           = storageKey('conversationId');
-const HISTORY_KEY        = storageKey('history');
-const LAST_ACTIVE_DATE_KEY = storageKey('lastActiveDate');
+/** @param {string} patientId */
+const convKeyFor = (patientId) => `copilot_conv_${patientId || 'NONE'}`;
+
+/**
+ * RFC4122 v4 UUID (lightweight; uses crypto.randomUUID() when available).
+ * @returns {string}
+ */
+function uuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  // Fallback: pseudo-UUID using Math.random.
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
+/**
+ * Get (or mint) the conversationId for the supplied patient. Persists in
+ * sessionStorage so the agent's ConversationStore can keep stitching
+ * messages together across turns.
+ * @param {string} patientId
+ * @returns {string}
+ */
+function getOrMintConversationId(patientId) {
+  const key = convKeyFor(patientId);
+  let id = sessionStorage.getItem(key);
+  if (!id) {
+    id = uuid();
+    sessionStorage.setItem(key, id);
+  }
+  return id;
+}
 
 /**
  * Get today's ISO date string (YYYY-MM-DD).
@@ -81,8 +118,15 @@ function todayIso() {
 function maybeExpireHistory() {
   const lastDate = sessionStorage.getItem(LAST_ACTIVE_DATE_KEY);
   if (lastDate && lastDate !== todayIso()) {
-    sessionStorage.removeItem(CONV_KEY);
     sessionStorage.removeItem(HISTORY_KEY);
+    // Sweep all per-patient conversation IDs so we don't carry stale
+    // server-side state across days.
+    const stale = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('copilot_conv_')) { stale.push(k); }
+    }
+    for (const k of stale) { sessionStorage.removeItem(k); }
   }
   sessionStorage.setItem(LAST_ACTIVE_DATE_KEY, todayIso());
 }
@@ -253,6 +297,109 @@ async function main() {
   }
 
   startPatientPoller();
+  initPatientPicker();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 5b. Patient picker — list + search patients the user can access
+// ─────────────────────────────────────────────────────────────────────────────
+
+let pickerLoaded = false;
+let pickerSearchTimeout = null;
+
+/**
+ * Wire the patient-picker toggle, search box, and list.
+ */
+function initPatientPicker() {
+  const toggle = document.getElementById('patient-picker-toggle');
+  const panel  = document.getElementById('patient-picker');
+  const search = document.getElementById('patient-picker-search');
+  if (!toggle || !panel || !search) { return; }
+
+  toggle.addEventListener('click', () => {
+    const open = panel.hidden;
+    panel.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    if (open && !pickerLoaded) {
+      loadPickerPatients('');
+      pickerLoaded = true;
+    }
+    if (open) { search.focus(); }
+  });
+
+  search.addEventListener('input', () => {
+    if (pickerSearchTimeout) { clearTimeout(pickerSearchTimeout); }
+    pickerSearchTimeout = setTimeout(() => {
+      loadPickerPatients(search.value.trim());
+    }, 250);
+  });
+}
+
+/**
+ * Fetch patients via tab.php?action=list-patients&q=… and render the list.
+ * @param {string} q  Optional search term.
+ */
+async function loadPickerPatients(q) {
+  const list = document.getElementById('patient-picker-list');
+  if (!list) { return; }
+
+  const url = new URL(window.location.href);
+  // Strip params that would confuse tab.php's action router.
+  ['pid', 'iss', 'launch', 'apptId', 'code', 'state'].forEach((k) => url.searchParams.delete(k));
+  url.searchParams.set('action', 'list-patients');
+  if (q) { url.searchParams.set('q', q); } else { url.searchParams.delete('q'); }
+
+  list.innerHTML = '<li class="copilot-picker__empty">Loading…</li>';
+  try {
+    const resp = await fetch(url.toString(), { credentials: 'same-origin' });
+    if (!resp.ok) { throw new Error(`HTTP ${resp.status}`); }
+    const data = await resp.json();
+    const patients = Array.isArray(data.patients) ? data.patients : [];
+    if (patients.length === 0) {
+      list.innerHTML = '<li class="copilot-picker__empty">No patients found.</li>';
+      return;
+    }
+    list.innerHTML = '';
+    for (const p of patients) {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      li.dataset.fhirId = p.fhirPatientId;
+      li.dataset.name   = p.name;
+      if (p.fhirPatientId === PATIENT_ID) { li.setAttribute('aria-selected', 'true'); }
+      const meta = [p.dob, p.sex].filter((s) => s && String(s).length > 0).join(' · ');
+      li.innerHTML = '<span></span><span class="picker-meta"></span>';
+      li.children[0].textContent = p.name || '(unnamed)';
+      li.children[1].textContent = meta;
+      li.addEventListener('click', () => switchToPatient(p.fhirPatientId, p.name));
+      list.appendChild(li);
+    }
+  } catch (err) {
+    list.innerHTML = '<li class="copilot-picker__empty">Patient list unavailable.</li>';
+    console.warn('[copilot] patient list error:', err);
+  }
+}
+
+/**
+ * Switch the active patient context to the supplied (fhirId, name).
+ * Drops a system note in the chat and closes the picker.
+ * @param {string} fhirId
+ * @param {string} name
+ */
+function switchToPatient(fhirId, name) {
+  if (fhirId === PATIENT_ID) { return; }
+  PATIENT_ID = fhirId;
+  PATIENT_NAME = name;
+  updatePatientHeader();
+  appendSystemNote(`Asking about ${name || fhirId} now`);
+  // Close the picker
+  const toggle = document.getElementById('patient-picker-toggle');
+  const panel  = document.getElementById('patient-picker');
+  if (toggle && panel) {
+    panel.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+  }
+  // Refresh the highlight + reload list to mark the new selection
+  pickerLoaded = false;
 }
 
 /**
@@ -454,13 +601,13 @@ async function sendMessage(userMessage) {
   disableInput();
   showTypingIndicator(true);
 
-  let conversationId = sessionStorage.getItem(CONV_KEY) ?? undefined;
+  const conversationId = getOrMintConversationId(PATIENT_ID);
 
   const body = {
     message:    userMessage,
     patientId:  PATIENT_ID,
-    ...(APPT_ID        && { appointmentId: APPT_ID }),
-    ...(conversationId && { conversationId }),
+    conversationId,
+    ...(APPT_ID && { appointmentId: APPT_ID }),
   };
 
   // We use fetch + ReadableStream instead of EventSource because POST /chat
@@ -515,8 +662,11 @@ async function sendMessage(userMessage) {
           }
           activateCitations(assistantBubble);
           // Store conversationId if returned (not in this mock but future-proof)
+          // Server may echo back the conversationId; we mint client-side
+          // so this is informational only. Keep the assignment for forward
+          // compatibility with future server-side rotation.
           if (answer.conversationId) {
-            sessionStorage.setItem(CONV_KEY, answer.conversationId);
+            sessionStorage.setItem(convKeyFor(PATIENT_ID), answer.conversationId);
           }
         }
       } else if (data.type === 'stop') {

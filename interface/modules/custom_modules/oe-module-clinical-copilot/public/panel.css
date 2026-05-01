@@ -417,3 +417,62 @@ body {
   border-top: 1px dashed #dee2e6;
   border-bottom: 1px dashed #dee2e6;
 }
+
+/* Patient picker — collapsed dropdown in the header */
+.copilot-picker-toggle {
+  background: rgba(255,255,255,0.15);
+  border: 1px solid rgba(255,255,255,0.25);
+  color: #fff;
+  font-size: 0.78rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  margin-left: 0.6rem;
+}
+.copilot-picker-toggle:hover { background: rgba(255,255,255,0.28); }
+.copilot-picker {
+  background: #fafafa;
+  border-bottom: 1px solid #e0e0e0;
+  padding: 0.5rem 0.75rem;
+  max-height: 18rem;
+  overflow-y: auto;
+}
+.copilot-picker__search {
+  width: 100%;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid #ced4da;
+  border-radius: 0.25rem;
+  font-size: 0.85rem;
+  margin-bottom: 0.4rem;
+}
+.copilot-picker__list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.copilot-picker__list li {
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.2rem;
+  cursor: pointer;
+  font-size: 0.83rem;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.copilot-picker__list li:hover { background: #e9ecef; }
+.copilot-picker__list li[aria-selected="true"] {
+  background: #007bff;
+  color: #fff;
+}
+.copilot-picker__list .picker-meta {
+  font-size: 0.72rem;
+  color: #6c757d;
+}
+.copilot-picker__list li[aria-selected="true"] .picker-meta { color: #cfe2ff; }
+.copilot-picker__empty {
+  padding: 0.6rem;
+  text-align: center;
+  color: #6c757d;
+  font-size: 0.8rem;
+  font-style: italic;
+}

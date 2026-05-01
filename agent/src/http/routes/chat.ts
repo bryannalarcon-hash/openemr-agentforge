@@ -172,14 +172,16 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
     } finally {
       req.off('close', onClose);
       res.off('close', onClose);
-      if (clientDisconnected && typeof iterator.return === 'function') {
-        // Best-effort: signal the generator to clean up. Errors here are
-        // non-fatal — the orchestrator's AbortController is the primary
-        // cancellation channel.
+      // ALWAYS call iterator.return() on exit. The orchestrator generator
+      // has a try/finally that persists ConversationState; breaking out of
+      // the for-await without returning leaves that finally pending and
+      // the conversation never gets saved (so the next turn starts cold,
+      // breaking multi-turn history).
+      if (typeof iterator.return === 'function') {
         try {
           await iterator.return();
         } catch {
-          /* swallow */
+          /* swallow — best-effort cleanup */
         }
       }
       if (!res.writableEnded) {

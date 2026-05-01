@@ -37,6 +37,44 @@ $webRoot  = OEGlobalsBag::getInstance()->getWebRoot();
 $fhirBase = $webRoot . '/apis/default/fhir';
 $pid      = (int) ($_SESSION['pid'] ?? $GLOBALS['pid'] ?? 0);
 
+// JSON: list patients the current user has authority over. Used by the
+// panel's patient picker. Returns up to 50 patients with FHIR uuid + name.
+// Filtered by name when ?q=<term> is supplied.
+if (($_GET['action'] ?? '') === 'list-patients') {
+    header('Content-Type: application/json; charset=utf-8');
+    $q = trim((string) ($_GET['q'] ?? ''));
+    $sql = 'SELECT pid, uuid, fname, lname, DOB, sex FROM patient_data ';
+    $bind = [];
+    if ($q !== '') {
+        $sql .= 'WHERE LOWER(fname) LIKE ? OR LOWER(lname) LIKE ? OR LOWER(CONCAT(fname, " ", lname)) LIKE ? ';
+        $like = '%' . strtolower($q) . '%';
+        $bind = [$like, $like, $like];
+    }
+    $sql .= 'ORDER BY lname, fname LIMIT 50';
+    $rs = sqlStatementNoLog($sql, $bind);
+    $rows = [];
+    while ($row = sqlFetchArray($rs)) {
+        $u = $row['uuid'] ?? '';
+        $fhirId = '';
+        if (is_string($u) && strlen($u) === 16) {
+            $hex = bin2hex($u);
+            $fhirId = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
+                . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
+        } elseif (is_string($u)) {
+            $fhirId = $u;
+        }
+        $rows[] = [
+            'pid' => (int) $row['pid'],
+            'fhirPatientId' => $fhirId,
+            'name' => trim((string) $row['fname'] . ' ' . (string) $row['lname']),
+            'dob' => (string) ($row['DOB'] ?? ''),
+            'sex' => (string) ($row['sex'] ?? ''),
+        ];
+    }
+    echo json_encode(['patients' => $rows]);
+    exit;
+}
+
 // JSON polling endpoint: panel.js hits /tab.php?action=current-patient every
 // few seconds to learn whether the user has opened a different chart since
 // the panel last loaded. Returns {pid, fhirPatientId, name}. Empty pid

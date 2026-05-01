@@ -33,7 +33,25 @@
       <span class="status-dot status-dot--connecting" id="status-dot"></span>
       <span id="status-text">Connecting…</span>
     </div>
+    <button type="button" id="patient-picker-toggle" class="copilot-picker-toggle" aria-expanded="false" aria-controls="patient-picker">
+      Switch patient ▾
+    </button>
   </header>
+
+  <!-- ─── Patient picker (collapsed by default) ──────────────────── -->
+  <section id="patient-picker" class="copilot-picker" hidden aria-label="Switch patient">
+    <input
+      type="search"
+      id="patient-picker-search"
+      class="copilot-picker__search"
+      placeholder="Search by name…"
+      autocomplete="off"
+      aria-label="Search patients"
+    />
+    <ul id="patient-picker-list" class="copilot-picker__list" role="listbox" aria-label="Patients you can access">
+      <!-- Patient rows are injected by panel.js -->
+    </ul>
+  </section>
 
   <!-- ─── Briefing area ──────────────────────────────────────────── -->
   <section class="copilot-briefing" id="briefing-section" aria-label="Patient briefing" hidden>
