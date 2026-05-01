@@ -33,6 +33,12 @@ export interface BuildServerDeps {
   defaultSiteId?: string;
   /** JSON body size limit. Defaults to `1mb` (Express default). */
   jsonLimit?: string;
+  /**
+   * Browser origins permitted by CORS. Empty/undefined disables CORS entirely
+   * (server-to-server only). Set to `['*']` for permissive dev — production
+   * should list explicit OpenEMR origins.
+   */
+  corsOrigins?: readonly string[];
 }
 
 export interface BuiltServer {
@@ -59,6 +65,33 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
 
   const app = express();
   app.disable('x-powered-by');
+
+  // CORS — required so the OpenEMR-hosted panel.js (loaded from a different
+  // origin like http://localhost:8300) can call POST /chat with Authorization
+  // and JSON body (which triggers an OPTIONS preflight).
+  const corsOrigins = deps.corsOrigins;
+  if (corsOrigins && corsOrigins.length > 0) {
+    const allowAll = corsOrigins.includes('*');
+    app.use((req, res, next) => {
+      const origin = req.headers.origin;
+      if (allowAll) {
+        res.setHeader('Access-Control-Allow-Origin', origin ?? '*');
+        res.setHeader('Vary', 'Origin');
+      } else if (typeof origin === 'string' && corsOrigins.includes(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+      }
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Site-Id');
+      res.setHeader('Access-Control-Max-Age', '86400');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
+    });
+  }
+
   app.use(express.json({ limit: deps.jsonLimit ?? '1mb' }));
 
   // Public, unauthenticated routes — health probes must not require a

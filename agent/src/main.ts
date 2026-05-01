@@ -189,6 +189,12 @@ export function compose(config: Config): ComposedApp {
     clientId: config.oauth.clientId,
     clientSecret: config.oauth.clientSecret,
   });
+  // CORS: comma-separated origins from env, or `*` for permissive dev.
+  const corsOriginsEnv = process.env['CORS_ORIGINS'];
+  const corsOrigins = corsOriginsEnv
+    ? corsOriginsEnv.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
+    : undefined;
+
   const serverDeps: BuildServerDeps = {
     orchestrator,
     tracer,
@@ -196,6 +202,7 @@ export function compose(config: Config): ComposedApp {
     redis: cache.redis,
     tokenSource,
     defaultSiteId: config.server.siteId,
+    ...(corsOrigins ? { corsOrigins } : {}),
   };
 
   return {
