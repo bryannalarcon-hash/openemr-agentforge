@@ -38,20 +38,30 @@ $fhirBase = $webRoot . '/apis/default/fhir';
 $pid      = (int) ($_SESSION['pid'] ?? $GLOBALS['pid'] ?? 0);
 
 /**
- * Resolve the next scheduled patient for the current user. Returns the
- * pid of the soonest upcoming appointment (today or future), or 0 if
- * none. We don't filter by provider — admin/dev sees all appointments;
+ * Return the next scheduled patient WITHIN THE NEXT HOUR (or null if
+ * nothing is on the schedule that soon). Returns ['pid' => N,
+ * 'startsAt' => 'YYYY-MM-DD HH:MM:SS'] when found.
+ *
+ * We don't filter by provider — admin/dev sees all appointments;
  * tighten to `pc_aid = ?` once user→provider mapping is wired.
  */
-function nextScheduledPid(): int
+function nextScheduledWithinOneHour(): ?array
 {
     $row = sqlQueryNoLog(
-        "SELECT pc_pid FROM openemr_postcalendar_events
-         WHERE pc_eventDate >= CURDATE() AND pc_pid IS NOT NULL AND pc_pid != ''
+        "SELECT pc_pid, pc_eventDate, pc_startTime
+         FROM openemr_postcalendar_events
+         WHERE pc_pid IS NOT NULL AND pc_pid != ''
+           AND TIMESTAMP(pc_eventDate, pc_startTime) BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 1 HOUR)
          ORDER BY pc_eventDate ASC, pc_startTime ASC
          LIMIT 1"
     );
-    return is_array($row) && isset($row['pc_pid']) ? (int) $row['pc_pid'] : 0;
+    if (!is_array($row) || empty($row['pc_pid'])) {
+        return null;
+    }
+    return [
+        'pid' => (int) $row['pc_pid'],
+        'startsAt' => trim((string) $row['pc_eventDate'] . ' ' . (string) $row['pc_startTime']),
+    ];
 }
 
 /**
@@ -134,26 +144,52 @@ if (($_GET['action'] ?? '') === 'current-patient') {
     exit;
 }
 
-// JSON: returns the next-scheduled patient when no chart is open, used by
-// panel.js on first load to provide a default working context. Returns
-// {pid, fhirPatientId, name, source} where source is 'chart' if a chart
-// is currently open, else 'next-scheduled', else 'none'.
+// JSON: resolves the default working context on panel load.
+//   - chart open                  → that patient (source='chart')
+//   - appt within next hour       → that patient (source='scheduled', startsAt='...')
+//   - otherwise                   → no patient (source='none')
 if (($_GET['action'] ?? '') === 'initial-patient') {
     header('Content-Type: application/json; charset=utf-8');
     $source = 'none';
+    $startsAt = '';
     $resolved = resolvePatient(0);
     if ($pid > 0) {
         $resolved = resolvePatient($pid);
         $source = 'chart';
     } else {
-        $next = nextScheduledPid();
-        if ($next > 0) {
-            $resolved = resolvePatient($next);
-            $source = 'next-scheduled';
+        $upcoming = nextScheduledWithinOneHour();
+        if ($upcoming !== null) {
+            $resolved = resolvePatient($upcoming['pid']);
+            $source = 'scheduled';
+            $startsAt = $upcoming['startsAt'];
         }
     }
     $resolved['source'] = $source;
+    if ($startsAt !== '') { $resolved['startsAt'] = $startsAt; }
     echo json_encode($resolved);
+    exit;
+}
+
+// JSON: list of patients scheduled within the next hour. Used by the
+// picker to mark scheduled patients with a teal badge.
+if (($_GET['action'] ?? '') === 'scheduled-soon') {
+    header('Content-Type: application/json; charset=utf-8');
+    $rs = sqlStatementNoLog(
+        "SELECT pc_pid, pc_eventDate, pc_startTime
+         FROM openemr_postcalendar_events
+         WHERE pc_pid IS NOT NULL AND pc_pid != ''
+           AND TIMESTAMP(pc_eventDate, pc_startTime) BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 1 HOUR)
+         ORDER BY pc_eventDate ASC, pc_startTime ASC"
+    );
+    $out = [];
+    while ($row = sqlFetchArray($rs)) {
+        $resolved = resolvePatient((int) $row['pc_pid']);
+        if ($resolved['fhirPatientId'] !== '') {
+            $resolved['startsAt'] = trim((string) $row['pc_eventDate'] . ' ' . (string) $row['pc_startTime']);
+            $out[] = $resolved;
+        }
+    }
+    echo json_encode(['scheduled' => $out]);
     exit;
 }
 

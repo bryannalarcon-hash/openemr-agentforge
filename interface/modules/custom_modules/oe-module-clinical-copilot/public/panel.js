@@ -228,8 +228,8 @@ async function main() {
     await handleOAuthCallback();
   }
 
-  // Resolve initial patient: chart > next-scheduled > none.
-  await loadInitialPatient();
+  // Resolve initial patient: chart > scheduled-within-1h > none.
+  await Promise.all([loadInitialPatient(), refreshScheduledSoon()]);
   showGreeting();
   updatePatientHeader();
 
@@ -258,12 +258,15 @@ async function loadInitialPatient() {
     const data = await resp.json();
     const newId = String(data.fhirPatientId ?? '');
     const newName = String(data.name ?? '');
+    patientSource = String(data.source ?? '');
     if (newId) {
       PATIENT_ID = newId;
       PATIENT_NAME = newName;
-      if (data.source === 'next-scheduled') {
-        // Note we'll show this AFTER the greeting in main().
-        pendingSystemNote = `Defaulted to your next scheduled patient: ${newName}`;
+      if (patientSource === 'scheduled') {
+        const at = String(data.startsAt ?? '').slice(11, 16);
+        pendingSystemNote = at
+          ? `Loaded ${newName} — your next appointment at ${at}`
+          : `Loaded ${newName} — your next scheduled appointment`;
       }
     }
   } catch {
@@ -271,8 +274,34 @@ async function loadInitialPatient() {
   }
 }
 
+/**
+ * Fetch the set of patient IDs scheduled within the next hour, used by
+ * the picker to mark them with a teal "Scheduled" badge.
+ */
+async function refreshScheduledSoon() {
+  const url = new URL(window.location.href);
+  ['pid', 'iss', 'launch', 'apptId', 'code', 'state'].forEach((k) => url.searchParams.delete(k));
+  url.searchParams.set('action', 'scheduled-soon');
+  try {
+    const resp = await fetch(url.toString(), { credentials: 'same-origin' });
+    if (!resp.ok) { return; }
+    const data = await resp.json();
+    const ids = new Set();
+    for (const p of data.scheduled ?? []) {
+      if (p.fhirPatientId) ids.add(p.fhirPatientId);
+    }
+    scheduledSoonIds = ids;
+  } catch { /* non-fatal */ }
+}
+
 /** Note to drop into the chat after the greeting renders. */
 let pendingSystemNote = '';
+
+/** Source of the current PATIENT_ID: 'chart' | 'scheduled' | 'manual' | ''. */
+let patientSource = '';
+
+/** Set<fhirPatientId> of patients with an appointment in the next hour. */
+let scheduledSoonIds = new Set();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 5b. Patient picker — list + search patients the user can access
@@ -333,41 +362,65 @@ async function loadPickerPatients(q) {
       list.innerHTML = '<li class="copilot-picker__empty">No patients found.</li>';
       return;
     }
-    // Sort: active-conversation patients to top, then alpha by name.
+    // Annotate each row with status flags + sort:
+    //   1. The CURRENT patient (whether scheduled, chart, or manual)
+    //   2. Other scheduled-soon patients
+    //   3. Other patients with an active conversation
+    //   4. Everything else (alpha)
     const active = getActiveConversationPatients();
     const annotated = patients.map((p) => ({
       ...p,
-      hasConv: active.has(p.fhirPatientId),
+      isCurrent:   p.fhirPatientId === PATIENT_ID,
+      isScheduled: scheduledSoonIds.has(p.fhirPatientId),
+      hasConv:     active.has(p.fhirPatientId),
     }));
+    const rank = (p) =>
+      p.isCurrent ? 0 :
+      p.isScheduled ? 1 :
+      p.hasConv ? 2 : 3;
     annotated.sort((a, b) => {
-      if (a.hasConv !== b.hasConv) return a.hasConv ? -1 : 1;
+      const ra = rank(a), rb = rank(b);
+      if (ra !== rb) return ra - rb;
       return (a.name || '').localeCompare(b.name || '');
     });
 
     list.innerHTML = '';
-    let lastWasActive = false;
+    let lastRank = -1;
     for (const p of annotated) {
-      // Insert a divider once when transitioning from active → others.
-      if (lastWasActive && !p.hasConv) {
+      const r = rank(p);
+      // Insert a divider when entering the "Other patients" bucket
+      // (everything that isn't current/scheduled/has-conv).
+      if (lastRank < 3 && r === 3) {
         const sep = document.createElement('li');
         sep.className = 'copilot-picker__divider';
         sep.textContent = 'Other patients';
         list.appendChild(sep);
       }
-      lastWasActive = p.hasConv;
+      lastRank = r;
 
       const li = document.createElement('li');
       li.setAttribute('role', 'option');
       li.dataset.fhirId = p.fhirPatientId;
       li.dataset.name   = p.name;
-      const isCurrent = p.fhirPatientId === PATIENT_ID;
-      if (isCurrent) { li.setAttribute('aria-selected', 'true'); }
-      if (p.hasConv) { li.classList.add('copilot-picker__row--has-conv'); }
+      if (p.isCurrent)   li.setAttribute('aria-selected', 'true');
+      if (p.isScheduled) li.classList.add('copilot-picker__row--scheduled');
+      else if (p.hasConv) li.classList.add('copilot-picker__row--has-conv');
 
       const meta = [p.dob, p.sex].filter((s) => s && String(s).length > 0).join(' · ');
-      const dot  = p.hasConv ? '<span class="copilot-picker__dot" title="Active conversation">●</span>' : '<span class="copilot-picker__dot copilot-picker__dot--empty"></span>';
-      const currentBadge = isCurrent ? '<span class="copilot-picker__current">Current</span>' : '';
-      li.innerHTML = `${dot}<span class="copilot-picker__name"></span>${currentBadge}<span class="picker-meta"></span><span class="copilot-picker__arrow">›</span>`;
+      const dot = (p.isScheduled || p.hasConv)
+        ? '<span class="copilot-picker__dot"></span>'
+        : '<span class="copilot-picker__dot copilot-picker__dot--empty"></span>';
+
+      let badge = '';
+      if (p.isCurrent && p.isScheduled) {
+        badge = '<span class="copilot-picker__current copilot-picker__current--scheduled">Scheduled · Current</span>';
+      } else if (p.isCurrent) {
+        badge = '<span class="copilot-picker__current">Current</span>';
+      } else if (p.isScheduled) {
+        badge = '<span class="copilot-picker__current copilot-picker__current--scheduled">Scheduled</span>';
+      }
+
+      li.innerHTML = `${dot}<span class="copilot-picker__name"></span>${badge}<span class="picker-meta"></span><span class="copilot-picker__arrow">›</span>`;
       li.querySelector('.copilot-picker__name').textContent = p.name || '(unnamed)';
       li.querySelector('.picker-meta').textContent = meta;
       li.addEventListener('click', () => switchToPatient(p.fhirPatientId, p.name));
@@ -389,6 +442,7 @@ function switchToPatient(fhirId, name) {
   if (fhirId === PATIENT_ID) { return; }
   PATIENT_ID = fhirId;
   PATIENT_NAME = name;
+  patientSource = 'manual';
   // Mark this as a user override so the chart poller leaves it alone
   // until OpenEMR's session shows a NEW chart open.
   userPickerOverride = true;
@@ -452,7 +506,11 @@ function showGreeting() {
 function updatePatientHeader() {
   const statusText = document.getElementById('status-text');
   if (!statusText) { return; }
-  const prefix = userPickerOverride ? 'Manual' : 'Active';
+  let prefix;
+  if (userPickerOverride) prefix = 'Manual';
+  else if (patientSource === 'scheduled') prefix = 'Scheduled';
+  else if (patientSource === 'chart') prefix = 'Active';
+  else prefix = 'Active';
   if (PATIENT_ID && PATIENT_NAME) {
     statusText.textContent = `${prefix}: ${PATIENT_NAME}`;
   } else if (PATIENT_ID) {
