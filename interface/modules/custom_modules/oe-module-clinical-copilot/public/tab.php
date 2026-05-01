@@ -21,14 +21,22 @@
 
 declare(strict_types=1);
 
-// IMPORTANT: do NOT call session_start() here. OpenEMR uses a custom
-// session handler set up inside globals.php; pre-starting the session
-// triggers a session-conflict logout when the auto-open tab fires
-// during login. Site-ID safety is handled exclusively via the
-// ?site=default query param in:
-//   - Bootstrap.php's menu URL
-//   - default_open_tabs.notes (the auto-open URL)
-//   - panel.js fetch URLs (current-patient, list-patients, etc.)
+// Defensive: globals.php returns HTTP 400 "Site ID is missing from
+// session data!" when the request arrives without either ?site=… in
+// the URL or a session-bound site_id. Existing user sessions can have
+// a CACHED default_open_tabs entry that predates our addition of
+// ?site=default to the auto-open URL — so a refresh re-fires the
+// stale URL and 400s.
+//
+// Force ?site=default into $_GET BEFORE globals.php sees it. This is
+// just a superglobal mutation (no session_start() — that conflicts
+// with OpenEMR's custom session handler), so it's safe to do during
+// any concurrent login flow.
+if (empty($_GET['site']) && empty($_REQUEST['site'])) {
+    $_GET['site'] = 'default';
+    $_REQUEST['site'] = 'default';
+}
+
 require_once __DIR__ . '/../../../../globals.php';
 
 use OpenEMR\Common\Acl\AclMain;

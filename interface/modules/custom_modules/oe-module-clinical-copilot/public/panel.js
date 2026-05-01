@@ -334,8 +334,11 @@ function initPatientPicker() {
     panel.hidden = !open;
     toggle.setAttribute('aria-expanded', String(open));
     if (open) {
-      // Always reload — gives the user a fresh + accurate view every time.
-      loadPickerPatients(search.value.trim());
+      // Clear any leftover filter from a previous open — otherwise a
+      // stale search term from before a patient switch can make the
+      // next open look empty.
+      search.value = '';
+      loadPickerPatients('');
       search.focus();
     }
   });
@@ -352,6 +355,40 @@ function initPatientPicker() {
  * Fetch patients via tab.php?action=list-patients&q=… and render the list.
  * @param {string} q  Optional search term.
  */
+/**
+ * Inner fetch+parse for loadPickerPatients. Returns a patients array
+ * on success. Throws Error('STALE') if a newer load token superseded
+ * us (caller should silently return). Otherwise throws with a useful
+ * .message for the inline error UI.
+ */
+async function fetchPatients(fetchUrl, myToken) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const resp = await fetch(fetchUrl, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (myToken !== pickerLoadToken) throw new Error('STALE');
+    if (!resp.ok) {
+      const transient = resp.status >= 500 || resp.status === 0;
+      if (attempt === 1 && transient) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const text = await resp.text();
+    let data;
+    try { data = JSON.parse(text); }
+    catch {
+      throw new Error('session check failed; reopen the tab if this persists');
+    }
+    if (myToken !== pickerLoadToken) throw new Error('STALE');
+    return Array.isArray(data.patients) ? data.patients : [];
+  }
+  throw new Error('exhausted retries');
+}
+
 async function loadPickerPatients(q) {
   const list = document.getElementById('patient-picker-list');
   if (!list) { return; }
@@ -368,68 +405,21 @@ async function loadPickerPatients(q) {
   const myToken = ++pickerLoadToken;
   list.innerHTML = '<li class="copilot-picker__empty">Loading…</li>';
 
-  // Try once, then retry once after 250ms on transient failure (network
-  // blip, session lock contention from the chart-poller running in the
-  // same PHP process pool).
-  let lastError = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const resp = await fetch(fetchUrl, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { Accept: 'application/json' },
-      });
-      if (myToken !== pickerLoadToken) return;
-      if (!resp.ok) {
-        lastError = `HTTP ${resp.status}`;
-        if (attempt === 1 && (resp.status >= 500 || resp.status === 0)) {
-          await new Promise((r) => setTimeout(r, 250));
-          continue;
-        }
-        throw new Error(lastError);
-      }
-      const text = await resp.text();
-      let data;
-      try { data = JSON.parse(text); }
-      catch (e) {
-        // OpenEMR returned HTML instead of JSON — typically the
-        // session-expired login redirect. Surface a friendly error
-        // WITHOUT triggering a reload — reloading the iframe causes
-        // tab.php's session-expired HTML to fire `top.location.href =
-        // login.php`, which logs the parent OpenEMR session out
-        // entirely. Better to leave the chat UI working and let the
-        // user manually retry.
-        lastError = 'session check failed; close and reopen the Co-Pilot tab if this persists';
-        throw new Error(lastError);
-      }
-      if (myToken !== pickerLoadToken) return;
-      const patients = Array.isArray(data.patients) ? data.patients : [];
-      if (patients.length === 0) {
-        list.innerHTML = '<li class="copilot-picker__empty">No patients found.</li>';
-        return;
-      }
-      lastError = null;
-      // Fall through to render below — break out of the retry loop.
-      data.__rendered = true;
-      window.__copilotLastListData = data;
-      break;
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
-      if (attempt === 1) {
-        await new Promise((r) => setTimeout(r, 250));
-        continue;
-      }
-      console.warn('[copilot] patient list load failed:', lastError);
-      list.innerHTML = `<li class="copilot-picker__empty">Patient list unavailable (${escapeHtml(lastError).slice(0, 80)}). Click again to retry.</li>`;
-      return;
-    }
+  // Fetch patients with one transient retry. On non-recoverable failure,
+  // render an inline error and stop. On success, fall through to render.
+  let patients;
+  try {
+    patients = await fetchPatients(fetchUrl, myToken);
+  } catch (err) {
+    // myToken-stale returns the sentinel 'STALE' which we ignore.
+    if (err && err.message === 'STALE') return;
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[copilot] patient list load failed:', msg);
+    list.innerHTML =
+      `<li class="copilot-picker__empty">Patient list unavailable (${escapeHtml(msg).slice(0, 80)}). Click again to retry.</li>`;
+    return;
   }
-
-  // Re-fetch the rendered data from the closure (we broke out of the loop
-  // when render-ready). Fall through to the original render block.
-  const data = window.__copilotLastListData;
-  if (!data) return;
-  const patients = Array.isArray(data.patients) ? data.patients : [];
+  if (myToken !== pickerLoadToken) return;
   if (patients.length === 0) {
     list.innerHTML = '<li class="copilot-picker__empty">No patients found.</li>';
     return;
