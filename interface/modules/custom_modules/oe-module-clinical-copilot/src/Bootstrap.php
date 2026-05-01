@@ -3,10 +3,16 @@
 /**
  * Clinical Co-Pilot Module Bootstrap class.
  *
- * Registers a listener on MenuEvent::MENU_UPDATE to inject a "Clinical Co-Pilot"
- * entry under the Miscellaneous top-level menu item.  When clicked, the menu
- * item triggers OpenEMR's navigateTab() JS API to open the chat UI as a named
- * bottom tab ("ccp") — the same mechanism Calendar and Messages use.
+ * Registers listeners on MenuEvent::MENU_UPDATE to inject menu entries under
+ * the Miscellaneous top-level menu item:
+ *
+ *   - "Clinical Co-Pilot": triggers OpenEMR's navigateTab() JS API to open the
+ *     chat UI as a named bottom tab ("ccp") — the same mechanism Calendar and
+ *     Messages use.
+ *
+ *   - "Langfuse Observability" (admin/super only): opens the Langfuse dashboard
+ *     (read from the LANGFUSE_BASE_URL env var) in a new browser tab.  The
+ *     entry is hidden when LANGFUSE_BASE_URL is unset or empty.
  *
  * The old right-rail SectionEvent listener has been removed.  The chat UI now
  * lives exclusively as a standalone tab page at
@@ -27,6 +33,7 @@ declare(strict_types=1);
 
 namespace OpenEMR\Modules\ClinicalCopilot;
 
+use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Core\OEGlobalsBag;
 use OpenEMR\Menu\MenuEvent;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
@@ -63,6 +70,7 @@ class Bootstrap
     public function subscribeToEvents(): void
     {
         $this->registerMenuEntry();
+        $this->registerLangfuseMenuEntry();
     }
 
     /**
@@ -78,6 +86,31 @@ class Bootstrap
         $this->eventDispatcher->addListener(
             MenuEvent::MENU_UPDATE,
             $this->addCopilotMenuItem(...)
+        );
+    }
+
+    /**
+     * Listen on MenuEvent::MENU_UPDATE and inject a "Langfuse Observability"
+     * item into the "Miscellaneous" top-level group.
+     *
+     * The item is only injected when:
+     *   - LANGFUSE_BASE_URL is set and non-empty in the environment.
+     *   - The currently logged-in user has the admin/super ACL.
+     *
+     * The link opens in a new browser tab using a javascript: pseudo-URL that
+     * calls window.open() with noopener,noreferrer features.  OpenEMR's menu
+     * click handler (menuActionClick in tabs_view_model.js) routes all menu
+     * items through navigateTab(), which opens content inside the bottom iframe
+     * tab strip — NOT in a new window — so a plain https:// URL with
+     * target="_blank" would have no effect.  A javascript: URL that calls
+     * window.open() directly on the top frame is the only supported mechanism
+     * for externalising a menu link to a real browser tab.
+     */
+    public function registerLangfuseMenuEntry(): void
+    {
+        $this->eventDispatcher->addListener(
+            MenuEvent::MENU_UPDATE,
+            $this->addLangfuseMenuItem(...)
         );
     }
 
@@ -116,6 +149,76 @@ class Bootstrap
         foreach ($menu as $topItem) {
             if (isset($topItem->label) && $topItem->label === 'Miscellaneous') {
                 $topItem->children[] = $copilotItem;
+                break;
+            }
+        }
+
+        $event->setMenu($menu);
+        return $event;
+    }
+
+    /**
+     * Listener: inject the Langfuse Observability menu entry.
+     *
+     * Reads LANGFUSE_BASE_URL from the process environment (getenv() first,
+     * then $_ENV as fallback).  If the variable is absent or empty the method
+     * returns immediately so no broken link is added to the menu.
+     *
+     * The entry is additionally gated behind the admin/super ACL so that
+     * regular clinician accounts never see it even when the env var is set.
+     *
+     * Because OpenEMR's menuActionClick() handler always routes menu items
+     * through navigateTab() (bottom-frame tab strip), the only way to force
+     * a real browser-tab open is to put the navigation logic inside a
+     * javascript: pseudo-URL.  window.open() is called with the features
+     * string "noopener,noreferrer", which is the programmatic equivalent of
+     * <a rel="noopener noreferrer" target="_blank">.  This prevents the newly
+     * opened Langfuse tab from retaining a reference to the OpenEMR window
+     * object via window.opener.
+     *
+     * @param MenuEvent $event
+     * @return MenuEvent
+     */
+    public function addLangfuseMenuItem(MenuEvent $event): MenuEvent
+    {
+        // 1. Resolve env var — getenv() covers apache/CLI; $_ENV covers
+        //    php-fpm environments where putenv() was not called.
+        $langfuseUrl = getenv('LANGFUSE_BASE_URL');
+        if ($langfuseUrl === false || $langfuseUrl === '') {
+            $langfuseUrl = $_ENV['LANGFUSE_BASE_URL'] ?? '';
+        }
+
+        if ($langfuseUrl === '') {
+            return $event;
+        }
+
+        // 2. ACL gate — admin/super only.
+        if (!AclMain::aclCheckCore('admin', 'super')) {
+            return $event;
+        }
+
+        // 3. Build a javascript: URL that opens the Langfuse dashboard in a
+        //    new browser tab with noopener,noreferrer.
+        //    json_encode() is used to safely embed the URL string inside the
+        //    JS expression — it handles any characters that would otherwise
+        //    break the javascript: pseudo-URL.
+        $jsUrl = 'javascript:window.open(' . json_encode($langfuseUrl) . ",'_blank','noopener,noreferrer');void 0;";
+
+        $langfuseItem = (object) [
+            'label'       => xl('Langfuse Observability'),
+            'menu_id'     => 'langfuse0',
+            'target'      => 'langfuse',
+            'url'         => $jsUrl,
+            'children'    => [],
+            'requirement' => 0,
+            'acl_req'     => ['admin', 'super'],
+        ];
+
+        $menu = $event->getMenu();
+
+        foreach ($menu as $topItem) {
+            if (isset($topItem->label) && $topItem->label === 'Miscellaneous') {
+                $topItem->children[] = $langfuseItem;
                 break;
             }
         }
