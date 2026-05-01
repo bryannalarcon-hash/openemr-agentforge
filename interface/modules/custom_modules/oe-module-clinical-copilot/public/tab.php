@@ -37,6 +37,55 @@ $webRoot  = OEGlobalsBag::getInstance()->getWebRoot();
 $fhirBase = $webRoot . '/apis/default/fhir';
 $pid      = (int) ($_SESSION['pid'] ?? $GLOBALS['pid'] ?? 0);
 
+/**
+ * Resolve the next scheduled patient for the current user. Returns the
+ * pid of the soonest upcoming appointment (today or future), or 0 if
+ * none. We don't filter by provider — admin/dev sees all appointments;
+ * tighten to `pc_aid = ?` once user→provider mapping is wired.
+ */
+function nextScheduledPid(): int
+{
+    $row = sqlQueryNoLog(
+        "SELECT pc_pid FROM openemr_postcalendar_events
+         WHERE pc_eventDate >= CURDATE() AND pc_pid IS NOT NULL AND pc_pid != ''
+         ORDER BY pc_eventDate ASC, pc_startTime ASC
+         LIMIT 1"
+    );
+    return is_array($row) && isset($row['pc_pid']) ? (int) $row['pc_pid'] : 0;
+}
+
+/**
+ * Resolve {pid → fhirPatientId, name} for any pid. Empty values when
+ * the patient row doesn't exist.
+ */
+function resolvePatient(int $pid): array
+{
+    if ($pid <= 0) {
+        return ['pid' => 0, 'fhirPatientId' => '', 'name' => ''];
+    }
+    $row = sqlQueryNoLog(
+        'SELECT uuid, fname, lname FROM patient_data WHERE pid = ? LIMIT 1',
+        [$pid]
+    );
+    if (!is_array($row)) {
+        return ['pid' => $pid, 'fhirPatientId' => '', 'name' => ''];
+    }
+    $u = $row['uuid'] ?? '';
+    $fhirId = '';
+    if (is_string($u) && strlen($u) === 16) {
+        $hex = bin2hex($u);
+        $fhirId = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
+            . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
+    } elseif (is_string($u)) {
+        $fhirId = $u;
+    }
+    return [
+        'pid' => $pid,
+        'fhirPatientId' => $fhirId,
+        'name' => trim((string) ($row['fname'] ?? '') . ' ' . (string) ($row['lname'] ?? '')),
+    ];
+}
+
 // JSON: list patients the current user has authority over. Used by the
 // panel's patient picker. Returns up to 50 patients with FHIR uuid + name.
 // Filtered by name when ?q=<term> is supplied.
@@ -81,31 +130,30 @@ if (($_GET['action'] ?? '') === 'list-patients') {
 // means no patient is currently selected in OpenEMR.
 if (($_GET['action'] ?? '') === 'current-patient') {
     header('Content-Type: application/json; charset=utf-8');
-    $name = '';
-    $fhirPatientId = '';
+    echo json_encode(resolvePatient($pid));
+    exit;
+}
+
+// JSON: returns the next-scheduled patient when no chart is open, used by
+// panel.js on first load to provide a default working context. Returns
+// {pid, fhirPatientId, name, source} where source is 'chart' if a chart
+// is currently open, else 'next-scheduled', else 'none'.
+if (($_GET['action'] ?? '') === 'initial-patient') {
+    header('Content-Type: application/json; charset=utf-8');
+    $source = 'none';
+    $resolved = resolvePatient(0);
     if ($pid > 0) {
-        $row = sqlQueryNoLog(
-            'SELECT uuid, fname, lname FROM patient_data WHERE pid = ? LIMIT 1',
-            [$pid]
-        );
-        if (is_array($row)) {
-            $name = trim((string) ($row['fname'] ?? '') . ' ' . (string) ($row['lname'] ?? ''));
-            // FHIR patient id is the lowercased-hex uuid form OpenEMR exposes.
-            $u = $row['uuid'] ?? '';
-            if (is_string($u) && strlen($u) === 16) {
-                $hex = bin2hex($u);
-                $fhirPatientId = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
-                    . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
-            } elseif (is_string($u)) {
-                $fhirPatientId = $u;
-            }
+        $resolved = resolvePatient($pid);
+        $source = 'chart';
+    } else {
+        $next = nextScheduledPid();
+        if ($next > 0) {
+            $resolved = resolvePatient($next);
+            $source = 'next-scheduled';
         }
     }
-    echo json_encode([
-        'pid' => $pid,
-        'fhirPatientId' => $fhirPatientId,
-        'name' => $name,
-    ]);
+    $resolved['source'] = $source;
+    echo json_encode($resolved);
     exit;
 }
 

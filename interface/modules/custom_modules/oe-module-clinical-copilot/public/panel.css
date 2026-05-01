@@ -529,3 +529,22 @@ body {
   font-size: 0.8rem;
   font-style: italic;
 }
+
+/* "Current" badge on the picker row whose patient matches PATIENT_ID. */
+.copilot-picker__current {
+  display: inline-block;
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 700;
+  background: #198754;
+  color: #fff;
+  padding: 0.05rem 0.35rem;
+  border-radius: 0.2rem;
+  margin-left: 0.4rem;
+  vertical-align: middle;
+}
+.copilot-picker__list li[aria-selected="true"] .copilot-picker__current {
+  background: #fff;
+  color: #0d6efd;
+}

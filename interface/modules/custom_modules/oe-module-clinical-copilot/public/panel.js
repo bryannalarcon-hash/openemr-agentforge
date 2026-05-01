@@ -55,31 +55,25 @@ const API_URL = (typeof window.__COPILOT_API_URL__ === 'string' && window.__COPI
   : 'http://localhost:3000';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2. sessionStorage key helpers
-//    - TOKEN, HISTORY, LAST_ACTIVE_DATE are session-wide (one chat across
-//      patient switches; persisted only for the tab's lifetime).
-//    - convKeyFor(patientId) is per-patient because the server-side
-//      orchestrator scopes conversation state per (userId, patientId).
-//      When the user switches patients we look up that patient's prior
-//      conversationId or mint a fresh UUID for them.
+// 2. In-memory conversation state — page-load scoped per user request
+//    Conversation IDs and chat history are JS variables only. Refresh =
+//    new page-load = clean slate. Auth token also lives only in-memory
+//    (re-injected by tab.php on every load via window.__COPILOT_TOKEN__).
 // ─────────────────────────────────────────────────────────────────────────────
 
-const TOKEN_KEY            = 'copilot_token';
-const HISTORY_KEY          = 'copilot_history';
-const LAST_ACTIVE_DATE_KEY = 'copilot_lastActiveDate';
+/** Map<patientId, conversationId> — in-memory only. */
+const conversationsByPatient = new Map();
 
-/** @param {string} patientId */
-const convKeyFor = (patientId) => `copilot_conv_${patientId || 'NONE'}`;
+/** Map<patientId, ChatMessage[]> — in-memory chat bubbles per patient. */
+const historyByPatient = new Map();
 
 /**
  * RFC4122 v4 UUID (lightweight; uses crypto.randomUUID() when available).
- * @returns {string}
  */
 function uuid() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  // Fallback: pseudo-UUID using Math.random.
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
     return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
@@ -87,18 +81,18 @@ function uuid() {
 }
 
 /**
- * Get (or mint) the conversationId for the supplied patient. Persists in
- * sessionStorage so the agent's ConversationStore can keep stitching
- * messages together across turns.
+ * Get (or mint) the conversationId for the supplied patient. The agent's
+ * ConversationStore can keep stitching messages together across turns
+ * within this page load.
  * @param {string} patientId
  * @returns {string}
  */
 function getOrMintConversationId(patientId) {
-  const key = convKeyFor(patientId);
-  let id = sessionStorage.getItem(key);
+  const key = patientId || 'NONE';
+  let id = conversationsByPatient.get(key);
   if (!id) {
     id = uuid();
-    sessionStorage.setItem(key, id);
+    conversationsByPatient.set(key, id);
   }
   return id;
 }
@@ -112,86 +106,33 @@ function todayIso() {
 }
 
 /**
- * Discard conversation history if it belongs to a previous calendar day.
- * Per PRD §6 S8 AC6: across-day conversations are discarded.
- */
-function maybeExpireHistory() {
-  const lastDate = sessionStorage.getItem(LAST_ACTIVE_DATE_KEY);
-  if (lastDate && lastDate !== todayIso()) {
-    sessionStorage.removeItem(HISTORY_KEY);
-    // Sweep all per-patient conversation IDs so we don't carry stale
-    // server-side state across days.
-    const stale = [];
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const k = sessionStorage.key(i);
-      if (k && k.startsWith('copilot_conv_')) { stale.push(k); }
-    }
-    for (const k of stale) { sessionStorage.removeItem(k); }
-  }
-  sessionStorage.setItem(LAST_ACTIVE_DATE_KEY, todayIso());
-}
-
-/**
- * Persist a single message to session history.
+ * Persist a single message to in-memory history (page-load scoped).
  * @param {{ role: string, content: string }} msg
  */
 function pushHistory(msg) {
-  const raw = sessionStorage.getItem(HISTORY_KEY);
-  const history = raw ? JSON.parse(raw) : [];
-  history.push(msg);
-  sessionStorage.setItem(HISTORY_KEY, JSON.stringify(history));
-}
-
-/**
- * Load all persisted messages and replay them into the UI.
- */
-function replayHistory() {
-  const raw = sessionStorage.getItem(HISTORY_KEY);
-  if (!raw) { return; }
-  const history = JSON.parse(raw);
-  for (const msg of history) {
-    if (msg.role === 'user') {
-      appendUserMessage(msg.content);
-    } else if (msg.role === 'assistant') {
-      // Replay as a completed assistant bubble (no streaming)
-      const bubble = createAssistantBubble();
-      bubble.innerHTML = renderMarkdownLike(msg.content);
-      activateCitations(bubble);
-    }
-  }
+  const key = PATIENT_ID || 'NONE';
+  const arr = historyByPatient.get(key) ?? [];
+  arr.push(msg);
+  historyByPatient.set(key, arr);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 3. Token management — PHP session bridge
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Return the stored bearer token for the current patient, or null.
- * Prefers a server-injected token (window.__COPILOT_TOKEN__) over
- * sessionStorage so the local-dev path can skip the SMART OAuth dance.
- * @returns {string|null}
- */
+// In-memory token cache. Refresh = page reload = re-injected by tab.php
+// via window.__COPILOT_TOKEN__. Never written to sessionStorage so the
+// chat lifetime tracks the page-load (per user request).
+let inMemoryToken = '';
+
 function getToken() {
   if (typeof window.__COPILOT_TOKEN__ === 'string' && window.__COPILOT_TOKEN__) {
     return window.__COPILOT_TOKEN__;
   }
-  return sessionStorage.getItem(TOKEN_KEY);
+  return inMemoryToken || null;
 }
-
-/**
- * Persist the bearer token in sessionStorage.
- * @param {string} token
- */
-function setToken(token) {
-  sessionStorage.setItem(TOKEN_KEY, token);
-}
-
-/**
- * Clear the token (e.g. on 401 mid-conversation).
- */
-function clearToken() {
-  sessionStorage.removeItem(TOKEN_KEY);
-}
+function setToken(token) { inMemoryToken = token; }
+function clearToken()    { inMemoryToken = ''; }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 4. SMART launch handshake
@@ -280,16 +221,17 @@ async function handleOAuthCallback() {
  * opens a different chart.
  */
 async function main() {
-  maybeExpireHistory();
   setStatus('online', 'Ready');
   enableInput();
-  showGreeting();
-  updatePatientHeader();
-  replayHistory();
 
   if (isOAuthCallback()) {
     await handleOAuthCallback();
   }
+
+  // Resolve initial patient: chart > next-scheduled > none.
+  await loadInitialPatient();
+  showGreeting();
+  updatePatientHeader();
 
   // Try briefing only if we have a patient + appointment.
   if (PATIENT_ID && APPT_ID) {
@@ -299,6 +241,38 @@ async function main() {
   startPatientPoller();
   initPatientPicker();
 }
+
+/**
+ * On first paint, ask the server which patient should be the working
+ * context: an open chart wins; otherwise the next-scheduled patient
+ * (today/forward); otherwise no patient. Sets PATIENT_ID + PATIENT_NAME
+ * accordingly, drops a system note when defaulting to next-scheduled.
+ */
+async function loadInitialPatient() {
+  const url = new URL(window.location.href);
+  ['pid', 'iss', 'launch', 'apptId', 'code', 'state'].forEach((k) => url.searchParams.delete(k));
+  url.searchParams.set('action', 'initial-patient');
+  try {
+    const resp = await fetch(url.toString(), { credentials: 'same-origin' });
+    if (!resp.ok) { return; }
+    const data = await resp.json();
+    const newId = String(data.fhirPatientId ?? '');
+    const newName = String(data.name ?? '');
+    if (newId) {
+      PATIENT_ID = newId;
+      PATIENT_NAME = newName;
+      if (data.source === 'next-scheduled') {
+        // Note we'll show this AFTER the greeting in main().
+        pendingSystemNote = `Defaulted to your next scheduled patient: ${newName}`;
+      }
+    }
+  } catch {
+    /* no-op — fall back to no-patient state */
+  }
+}
+
+/** Note to drop into the chat after the greeting renders. */
+let pendingSystemNote = '';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 5b. Patient picker — list + search patients the user can access
@@ -386,12 +360,14 @@ async function loadPickerPatients(q) {
       li.setAttribute('role', 'option');
       li.dataset.fhirId = p.fhirPatientId;
       li.dataset.name   = p.name;
-      if (p.fhirPatientId === PATIENT_ID) { li.setAttribute('aria-selected', 'true'); }
+      const isCurrent = p.fhirPatientId === PATIENT_ID;
+      if (isCurrent) { li.setAttribute('aria-selected', 'true'); }
       if (p.hasConv) { li.classList.add('copilot-picker__row--has-conv'); }
 
       const meta = [p.dob, p.sex].filter((s) => s && String(s).length > 0).join(' · ');
       const dot  = p.hasConv ? '<span class="copilot-picker__dot" title="Active conversation">●</span>' : '<span class="copilot-picker__dot copilot-picker__dot--empty"></span>';
-      li.innerHTML = `${dot}<span class="copilot-picker__name"></span><span class="picker-meta"></span><span class="copilot-picker__arrow">›</span>`;
+      const currentBadge = isCurrent ? '<span class="copilot-picker__current">Current</span>' : '';
+      li.innerHTML = `${dot}<span class="copilot-picker__name"></span>${currentBadge}<span class="picker-meta"></span><span class="copilot-picker__arrow">›</span>`;
       li.querySelector('.copilot-picker__name').textContent = p.name || '(unnamed)';
       li.querySelector('.picker-meta').textContent = meta;
       li.addEventListener('click', () => switchToPatient(p.fhirPatientId, p.name));
@@ -435,11 +411,8 @@ function switchToPatient(fhirId, name) {
  */
 function getActiveConversationPatients() {
   const out = new Set();
-  for (let i = 0; i < sessionStorage.length; i++) {
-    const k = sessionStorage.key(i);
-    if (k && k.startsWith('copilot_conv_') && k !== 'copilot_conv_NONE') {
-      out.add(k.slice('copilot_conv_'.length));
-    }
+  for (const key of conversationsByPatient.keys()) {
+    if (key && key !== 'NONE') { out.add(key); }
   }
   return out;
 }
@@ -451,18 +424,25 @@ function getActiveConversationPatients() {
 function showGreeting() {
   const container = document.getElementById('messages-container');
   if (!container) { return; }
-  // Skip if history has already been replayed (avoid a duplicate greeting).
-  const raw = sessionStorage.getItem(HISTORY_KEY);
-  if (raw && JSON.parse(raw).length > 0) { return; }
   const bubble = createAssistantBubble();
-  bubble.innerHTML = renderMarkdownLike(
-    'Hello — I\'m your **Clinical Co-Pilot**.\n\n' +
-    'You can ask me anything about a patient on your panel: their problems, ' +
-    'medications, recent labs, encounter notes, or whatever else is in their chart. ' +
-    'I\'ll cite the FHIR resource ID for every claim I make.\n\n' +
-    'Open a patient\'s chart in OpenEMR (or paste a patient name in your message) ' +
-    'and I\'ll pick up the context automatically.',
-  );
+  let text;
+  if (PATIENT_ID && PATIENT_NAME) {
+    text = `Hello — I'm your **Clinical Co-Pilot**.\n\n` +
+      `Currently working on **${PATIENT_NAME}**. Ask me about their problems, ` +
+      `medications, recent labs, encounter notes, or anything else in their chart. ` +
+      `I'll cite the FHIR resource ID for every claim I make.\n\n` +
+      `Use the **Switch patient ▾** menu to ask about someone else.`;
+  } else {
+    text = `Hello — I'm your **Clinical Co-Pilot**.\n\n` +
+      `You don't have a patient open right now and nothing is on your schedule. ` +
+      `Open a chart in OpenEMR or pick a patient from **Switch patient ▾** ` +
+      `to get started. I'll cite the FHIR resource ID for every claim I make.`;
+  }
+  bubble.innerHTML = renderMarkdownLike(text);
+  if (pendingSystemNote) {
+    appendSystemNote(pendingSystemNote);
+    pendingSystemNote = '';
+  }
 }
 
 /**
@@ -733,10 +713,9 @@ async function sendMessage(userMessage) {
           activateCitations(assistantBubble);
           // Store conversationId if returned (not in this mock but future-proof)
           // Server may echo back the conversationId; we mint client-side
-          // so this is informational only. Keep the assignment for forward
-          // compatibility with future server-side rotation.
+          // so this is informational only.
           if (answer.conversationId) {
-            sessionStorage.setItem(convKeyFor(PATIENT_ID), answer.conversationId);
+            conversationsByPatient.set(PATIENT_ID || 'NONE', answer.conversationId);
           }
         }
       } else if (data.type === 'stop') {
