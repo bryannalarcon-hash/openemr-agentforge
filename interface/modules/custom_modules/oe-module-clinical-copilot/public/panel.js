@@ -384,6 +384,11 @@ async function fetchPatients(fetchUrl, myToken) {
       throw new Error('session check failed; reopen the tab if this persists');
     }
     if (myToken !== pickerLoadToken) throw new Error('STALE');
+    // Pick up bundled scheduled-soon list so the picker can mark teal
+    // rows in the same render (no second fetch needed).
+    if (Array.isArray(data.scheduledSoon)) {
+      scheduledSoonIds = new Set(data.scheduledSoon);
+    }
     return Array.isArray(data.patients) ? data.patients : [];
   }
   throw new Error('exhausted retries');
@@ -398,9 +403,8 @@ async function loadPickerPatients(q) {
   if (q) params.set('q', q);
   const fetchUrl = `${base}?${params.toString()}`;
 
-  // Refresh scheduled-soon ASYNC (don't await — list loads independently
-  // and a slow scheduled-soon shouldn't block patient rendering).
-  void refreshScheduledSoon();
+  // (scheduled-soon is now bundled into list-patients — saves a
+  // concurrent request that was contending on OpenEMR's session lock.)
 
   const myToken = ++pickerLoadToken;
   list.innerHTML = '<li class="copilot-picker__empty">Loading…</li>';

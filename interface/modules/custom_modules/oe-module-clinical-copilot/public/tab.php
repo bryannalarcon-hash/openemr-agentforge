@@ -112,9 +112,27 @@ function resolvePatient(int $pid): array
     ];
 }
 
+// Tiny on-disk request log so we can see what's actually hitting tab.php
+// when intermittent failures happen. Local dev only.
+@file_put_contents(
+    '/tmp/copilot-tab.log',
+    sprintf(
+        "[%s] %s %s sid=%s site_get=%s site_sess=%s\n",
+        date('H:i:s'),
+        $_SERVER['REQUEST_METHOD'] ?? '?',
+        ($_SERVER['REQUEST_URI'] ?? '?'),
+        substr(session_id() ?: 'NONE', 0, 8),
+        $_GET['site'] ?? '(missing)',
+        $_SESSION['site_id'] ?? '(missing)',
+    ),
+    FILE_APPEND
+);
+
 // JSON: list patients the current user has authority over. Used by the
 // panel's patient picker. Returns up to 50 patients with FHIR uuid + name.
-// Filtered by name when ?q=<term> is supplied.
+// Filtered by name when ?q=<term> is supplied. Also includes the
+// scheduled-soon set so the panel renders in one round-trip (was two,
+// causing concurrent session-lock contention).
 if (($_GET['action'] ?? '') === 'list-patients') {
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store, no-cache, must-revalidate');
@@ -148,7 +166,19 @@ if (($_GET['action'] ?? '') === 'list-patients') {
             'sex' => (string) ($row['sex'] ?? ''),
         ];
     }
-    echo json_encode(['patients' => $rows]);
+    // Bundle the scheduled-soon FHIR-id set into the same payload so the
+    // picker doesn't have to make a second concurrent fetch.
+    $scheduledIds = [];
+    $rs2 = sqlStatementNoLog(
+        "SELECT pc_pid FROM openemr_postcalendar_events
+         WHERE pc_pid IS NOT NULL AND pc_pid != ''
+           AND TIMESTAMP(pc_eventDate, pc_startTime) BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 1 HOUR)"
+    );
+    while ($r2 = sqlFetchArray($rs2)) {
+        $r = resolvePatient((int) $r2['pc_pid']);
+        if ($r['fhirPatientId'] !== '') $scheduledIds[] = $r['fhirPatientId'];
+    }
+    echo json_encode(['patients' => $rows, 'scheduledSoon' => $scheduledIds]);
     exit;
 }
 
