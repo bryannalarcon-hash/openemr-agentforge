@@ -392,17 +392,14 @@ async function loadPickerPatients(q) {
       let data;
       try { data = JSON.parse(text); }
       catch (e) {
-        // OpenEMR returned HTML instead of JSON — almost always a
-        // session-expired login redirect. Auto-recover by reloading the
-        // iframe (tab.php will mint a fresh user token via the password
-        // grant on every load). User sees a brief flash, no broken UI.
-        if (!sessionRecoveryAttempted) {
-          sessionRecoveryAttempted = true;
-          console.warn('[copilot] session expired — reloading panel to recover');
-          window.location.reload();
-          return;
-        }
-        lastError = 'session expired; please reload the page';
+        // OpenEMR returned HTML instead of JSON — typically the
+        // session-expired login redirect. Surface a friendly error
+        // WITHOUT triggering a reload — reloading the iframe causes
+        // tab.php's session-expired HTML to fire `top.location.href =
+        // login.php`, which logs the parent OpenEMR session out
+        // entirely. Better to leave the chat UI working and let the
+        // user manually retry.
+        lastError = 'session check failed; close and reopen the Co-Pilot tab if this persists';
         throw new Error(lastError);
       }
       if (myToken !== pickerLoadToken) return;
@@ -612,6 +609,11 @@ function startPatientPoller() {
   url.searchParams.set('site', 'default');
   const pollUrl = url.toString();
 
+  // 30-second cadence (was 3s). Polling more frequently does nothing
+  // for the user — they don't switch charts that fast — and it makes
+  // each chat turn race against ~3 background requests, raising the
+  // odds of hitting an OpenEMR session-rotation window in the wrong
+  // moment.
   setInterval(async () => {
     try {
       const resp = await fetch(pollUrl, {
@@ -624,12 +626,13 @@ function startPatientPoller() {
       let data;
       try { data = JSON.parse(text); }
       catch {
-        // HTML instead of JSON → session expired. Auto-recover.
-        if (!sessionRecoveryAttempted) {
-          sessionRecoveryAttempted = true;
-          console.warn('[copilot] chart-poller session expired — reloading');
-          window.location.reload();
-        }
+        // HTML instead of JSON → session timeout / OpenEMR redirect.
+        // Stay silent — DO NOT call window.location.reload(). A reload
+        // here would re-fetch tab.php, hit OpenEMR's session-expired
+        // page, whose `top.location.href = login` script kicks the
+        // PARENT window out to the login screen (the user just gets
+        // logged out of OpenEMR mid-session). Better to drop one poll
+        // tick and let the next one succeed.
         return;
       }
       const newId = String(data.fhirPatientId ?? '');
@@ -667,7 +670,7 @@ function startPatientPoller() {
     } catch (err) {
       // Polling failure is non-fatal — try again next tick.
     }
-  }, 3000);
+  }, 30000);
 }
 
 /**
