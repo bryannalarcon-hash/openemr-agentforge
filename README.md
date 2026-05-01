@@ -1,109 +1,209 @@
-[![Syntax Status](https://github.com/openemr/openemr/actions/workflows/syntax.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/syntax.yml)
-[![Styling Status](https://github.com/openemr/openemr/actions/workflows/styling.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/styling.yml)
-[![Testing Status](https://github.com/openemr/openemr/actions/workflows/test.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/test.yml)
-[![JS Unit Testing Status](https://github.com/openemr/openemr/actions/workflows/js-test.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/js-test.yml)
-[![PHPStan](https://github.com/openemr/openemr/actions/workflows/phpstan.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/phpstan.yml)
-[![Rector](https://github.com/openemr/openemr/actions/workflows/rector.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/rector.yml)
-[![ShellCheck](https://github.com/openemr/openemr/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/shellcheck.yml)
-[![Docker Compose Linting](https://github.com/openemr/openemr/actions/workflows/docker-compose-lint.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/docker-compose-lint.yml)
-[![Dockerfile Linting](https://github.com/openemr/openemr/actions/workflows/hadolint.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/hadolint.yml)
-[![Isolated Tests](https://github.com/openemr/openemr/actions/workflows/isolated-tests.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/isolated-tests.yml)
-[![Inferno Certification Test](https://github.com/openemr/openemr/actions/workflows/inferno-test.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/inferno-test.yml)
-[![Composer Checks](https://github.com/openemr/openemr/actions/workflows/composer.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/composer.yml)
-[![Composer Require Checker](https://github.com/openemr/openemr/actions/workflows/composer-require-checker.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/composer-require-checker.yml)
-[![API Docs Freshness Checks](https://github.com/openemr/openemr/actions/workflows/api-docs.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/api-docs.yml)
-[![codecov](https://codecov.io/gh/openemr/openemr/graph/badge.svg?token=7Eu3U1Ozdq)](https://codecov.io/gh/openemr/openemr)
+# AgentForge Clinical Co-Pilot — OpenEMR Fork
 
-[![Backers on Open Collective](https://opencollective.com/openemr/backers/badge.svg)](#backers) [![Sponsors on Open Collective](https://opencollective.com/openemr/sponsors/badge.svg)](#sponsors)
+A fork of [OpenEMR](https://www.open-emr.org) that adds an **AI clinical
+co-pilot** as a first-class tab inside the EHR, plus a self-hosted
+[Langfuse](https://langfuse.com/) observability stack so every LLM call is
+traceable and PHI-scrubbed.
 
-# OpenEMR
-
-[OpenEMR](https://open-emr.org) is a Free and Open Source electronic health records and medical practice management application. It features fully integrated electronic health records, practice management, scheduling, electronic billing, internationalization, free support, a vibrant community, and a whole lot more. It runs on Windows, Linux, Mac OS X, and many other platforms.
-
-## AgentForge MVP — local dev seed
-
-Pre-loaded with **33 Synthea synthetic patients** (no real PHI). One command restores
-the exact DB state from a fresh checkout.
-
-**Prerequisites:** Docker Compose stack must be running.
-
-```bash
-cd docker/development-easy && docker compose up -d --wait
-```
-
-**Seed the database** (drop + recreate + restore, ~60 s):
-
-```bash
-bash deploy/seed/restore.sh
-```
-
-**Refresh the seed** after adding test data:
-
-```bash
-bash deploy/seed/dump.sh
-```
-
-Login: `admin` / `pass` — URL: http://localhost:8300/
-
-See [`deploy/seed/MANIFEST.md`](deploy/seed/MANIFEST.md) for table-by-table row counts,
-what is included/excluded, and why.
+This README covers **only** the AgentForge additions. For installing OpenEMR
+itself (Composer setup, the web installer, production deployment, contributor
+guidelines, code style, etc.) see [README_OG.md](README_OG.md).
 
 ---
 
-### Contributing
+## What this fork adds on top of OpenEMR
 
-OpenEMR is a leader in healthcare open source software and comprises a large and diverse community of software developers, medical providers and educators with a very healthy mix of both volunteers and professionals. [Join us and learn how to start contributing today!](https://open-emr.org/wiki/index.php/FAQ#How_do_I_begin_to_volunteer_for_the_OpenEMR_project.3F)
+| Component | Where | What it does |
+|---|---|---|
+| **Clinical Co-Pilot tab** | `interface/modules/custom_modules/oe-module-clinical-copilot/` | Misc-menu entry that opens a chat panel scoped to the active patient. Grounded answers with citations to FHIR resources. |
+| **Agent service** (`agent/`) | Node + TypeScript microservice on `:3000` | Orchestrator + tool layer + cache. Speaks SSE to the panel, FHIR R4 to OpenEMR, Anthropic Messages to Claude. |
+| **Langfuse stack** (`deploy/langfuse/`) | 6 containers (web, worker, postgres, clickhouse, redis, minio) on `:3001` | Captures every chat turn, generation, tool call, and eval score. PHI is scrubbed before export. |
+| **Trivial-deploy installer** (`deploy/install-local.sh`) | One bash script | Brings up everything from a fresh clone in ~10 minutes. |
 
-> Already comfortable with git? Check out [CONTRIBUTING.md](CONTRIBUTING.md) for quick setup instructions and requirements for contributing to OpenEMR by resolving a bug or adding an awesome feature 😊.
+Everything runs locally on `127.0.0.1` only — no cloud dependency, no
+public ports.
 
-### Support
+---
 
-Community and Professional support can be found [here](https://open-emr.org/wiki/index.php/OpenEMR_Support_Guide).
+## Prerequisites
 
-Extensive documentation and forums can be found on the [OpenEMR website](https://open-emr.org) that can help you to become more familiar about the project 📖.
+- **Linux, macOS, or WSL2** (native Windows support is deferred — see open
+  questions in the PRD)
+- **Docker** with the Compose v2 plugin (`docker compose ...`, not
+  `docker-compose`). Docker daemon must be running.
+- **Node.js 20+** with `npm` (the agent service runs on the host, not in a
+  container, for fast dev-loop iteration)
+- **Bash 4+** (`/bin/bash`)
+- **`sudo` access** — the installer writes `/etc/agentforge/copilot.env` (mode
+  600, root-owned)
+- **Free TCP ports:** 3000 (agent), 3001 (Langfuse), 6379 (agent Redis), 8300
+  (OpenEMR HTTP), 9300 (OpenEMR HTTPS)
+- **An Anthropic API key** (`sk-ant-...`) — you can get one from
+  console.anthropic.com. If you don't have one, the installer accepts
+  `--use-cc-proxy` to route through a local Claude Code proxy, but tool-using
+  chat turns will return `501 not_supported` in that mode.
 
-### Reporting Issues and Bugs
+---
 
-Report these on the [Issue Tracker](https://github.com/openemr/openemr/issues). If you are unsure if it is an issue/bug, then always feel free to use the [Forum](https://community.open-emr.org/) and [Chat](https://www.open-emr.org/chat/) to discuss about the issue 🪲.
+## Quick start
 
-### Reporting Security Vulnerabilities
-
-Check out [SECURITY.md](.github/SECURITY.md)
-
-### API
-
-Check out [API_README.md](API_README.md)
-
-### Docker
-
-Check out [DOCKER_README.md](DOCKER_README.md)
-
-### FHIR
-
-Check out [FHIR_README.md](FHIR_README.md)
-
-### For Developers
-
-If using OpenEMR directly from the code repository, then the following commands will build OpenEMR (Node.js version 24.* is required) :
-
-```shell
-composer install --no-dev
-npm install
-npm run build
-composer dump-autoload -o
+```bash
+git clone <this-repo-url>
+cd openemr
+bash deploy/install-local.sh --api-key=sk-ant-YOUR_REAL_KEY
 ```
 
-### Contributors
+Wait ~3 minutes the first time (most of it is `docker pull`). On a warm cache,
+re-runs complete in 25-30 seconds.
 
-This project exists thanks to all the people who have contributed. [[Contribute]](CONTRIBUTING.md).
-<a href="https://github.com/openemr/openemr/graphs/contributors"><img src="https://opencollective.com/openemr/contributors.svg?width=890" /></a>
+When the script finishes, it prints a summary block:
 
+```
+══════════════════════════════════════════════
+  AgentForge Co-Pilot — Local Stack Ready
+══════════════════════════════════════════════
 
-### Sponsors
+OpenEMR:    http://localhost:8300/   (admin / pass)
+Co-Pilot:   Click "Clinical Co-Pilot" in Misc menu
+Langfuse:   http://localhost:3001/   (admin@local.host / password)
+            (Click "Langfuse Observability" in Misc menu)
 
-Thanks to our [ONC Certification Major Sponsors](https://www.open-emr.org/wiki/index.php/OpenEMR_Certification_Stage_III_Meaningful_Use#Major_sponsors)!
+Agent svc:  http://localhost:3000/health
+Logs:       (commands listed)
+══════════════════════════════════════════════
+```
 
+Open `http://localhost:8300/`, sign in, and click **Misc → Clinical Co-Pilot**.
 
-### License
+---
 
-[GNU GPL](LICENSE)
+## What `install-local.sh` actually does
+
+The installer is idempotent — every step detects existing state, so re-runs are
+safe. Steps in order:
+
+1. **Preflight** — verify Docker + Compose, check that ports 8300/9300/3000/
+   3001/6379 are free, confirm we're inside a git repo.
+2. **OpenEMR Docker stack** — `cd docker/development-easy && docker compose up
+   --detach --wait`. Brings up OpenEMR + MariaDB + phpMyAdmin + Selenium +
+   CouchDB + OpenLDAP + Mailpit (~7 containers).
+3. **Seed data** — restore 33 deterministic Synthea patients via
+   `deploy/seed/restore.sh`. Also registers the Clinical Co-Pilot custom module
+   in the `modules` table (the seed dump captures only upstream OpenEMR's
+   modules, so this row is added separately).
+4. **Agent Redis** — start a single `redis:7-alpine` container on
+   `127.0.0.1:6379` for the agent's bundle cache + conversation store.
+5. **Langfuse stack** (skip with `--without-langfuse`) — bring up `deploy/
+   langfuse/docker-compose.yml`. Six services with headless bootstrap via
+   `LANGFUSE_INIT_*` env vars; admin user is `admin@local.host` / `password`.
+6. **OAuth client** — provision an OpenEMR `oauth_clients` row for the agent's
+   password-grant token mint. Idempotent via `ON DUPLICATE KEY UPDATE`.
+7. **`/etc/agentforge/copilot.env`** — write the agent's runtime env (OAuth
+   creds + API key + Langfuse keys + bypass flags). Mode 600, root-owned. Also
+   `docker cp`'d into the OpenEMR container so PHP can read it.
+8. **Agent build + start** — `npm install` + typecheck + launch via
+   `nohup node --experimental-strip-types src/main.ts &`. PID written to
+   `/tmp/agent.pid`, logs to `/tmp/agent.log`.
+9. **Health checks** — wait for `http://localhost:3000/health` (200 OK) before
+   the summary block.
+
+---
+
+## Useful flags
+
+```bash
+# Use the local Claude Code proxy instead of a real API key.
+# Single-shot replies work; tool-using turns return 501.
+bash deploy/install-local.sh --use-cc-proxy
+
+# Skip Langfuse (agent runs with NoOpTracer; saves 4 containers + ~2 GB RAM).
+bash deploy/install-local.sh --api-key=sk-ant-... --without-langfuse
+
+# Tear down everything.
+bash deploy/uninstall-local.sh
+
+# Tear down containers but keep data volumes (faster reinstall).
+bash deploy/uninstall-local.sh --keep-data
+```
+
+---
+
+## Where to look when something is wrong
+
+| Where | What you'll see |
+|---|---|
+| `tail -f /tmp/agent.log` | Agent service: chat turns, tool calls, cache hits/misses, ACL denials, LLM errors. JSON-per-line via Pino. |
+| `docker compose -f docker/development-easy/docker-compose.yml logs -f openemr` | OpenEMR PHP errors + Apache access log |
+| `docker exec development-easy-openemr-1 tail -f /var/log/apache2/error.log` | More direct view of OpenEMR's PHP error log |
+| `docker compose -f deploy/langfuse/docker-compose.yml logs -f` | Langfuse stack — schema migrations on first boot, trace ingestion, queue worker |
+| `docker exec development-easy-openemr-1 tail -f /tmp/copilot-tab.log` | Per-request log from `tab.php` (one line per fetch from the panel) |
+| `tail -f /tmp/cc-proxy.log` | Only relevant when running with `--use-cc-proxy`; shows Claude Code subprocess output |
+
+To open a Langfuse trace: sign in at `http://localhost:3001` (admin@local.host
+/ password), select the `agentforge-copilot` project → **Tracing** → **Traces**.
+Each chat turn appears as a trace within ~5 seconds of completing.
+
+---
+
+## Day-2 operations
+
+```bash
+# Restart just the agent (e.g. after editing agent/src/...)
+pkill -f "node --experimental-strip-types --no-warnings src/main.ts"
+bash deploy/install-local.sh --api-key=sk-ant-...   # idempotent, ~25s
+
+# Run the full eval suite (hermetic, no Anthropic key needed):
+cd agent && npm run eval:all
+
+# Run a specific eval:
+cd agent && npm run eval:trace-shape   # Verifies Langfuse trace structure + PHI scrubber
+
+# Inspect the seeded OAuth client:
+docker exec development-easy-mysql-1 mariadb -uroot -proot openemr -e \
+  "SELECT client_id, client_name, is_enabled FROM oauth_clients WHERE client_name LIKE 'AgentForge%';"
+
+# Re-seed the database from scratch:
+bash deploy/uninstall-local.sh && bash deploy/install-local.sh --api-key=sk-ant-...
+```
+
+---
+
+## Architecture at a glance
+
+```
+┌─────────────────────────────────────────────────────┐
+│  Browser                                            │
+│  http://localhost:8300/  (OpenEMR clinician UI)     │
+│   └── Misc → Clinical Co-Pilot                      │
+│        └── iframe → tab.php → panel.html + panel.js │
+└──────────────┬──────────────────────────────────────┘
+               │  POST /chat (SSE), Authorization: Bearer <jwt>
+               ▼
+┌─────────────────────────────────────────────────────┐
+│  Agent service  (node, port 3000)                   │
+│   • Auth: bearer-token validation                   │
+│   • Orchestrator: tool-using loop with Anthropic    │
+│   • Cache: Redis bundle + conversation stores       │
+│   • Tracer: Langfuse SDK                            │
+└──────┬───────────────────────────┬──────────────────┘
+       │ FHIR R4                   │ Trace + generations
+       ▼                           ▼
+┌──────────────────┐       ┌────────────────────────┐
+│  OpenEMR         │       │  Langfuse stack        │
+│  :8300 / :9300   │       │  :3001                 │
+│  + MariaDB       │       │  + postgres + clickhouse│
+└──────────────────┘       │  + redis + minio       │
+                           └────────────────────────┘
+```
+
+For the full design — subsystem boundaries, eval cases, security model, the
+observability/PHI story — see the planning docs (gitignored locally,
+`PRD.md` / `report-agent.md`).
+
+---
+
+## Credits
+
+OpenEMR is a registered trademark of OEMR. AgentForge is an unaffiliated fork
+adding the AI co-pilot layer; the upstream OpenEMR codebase remains licensed
+under GPL v3.
