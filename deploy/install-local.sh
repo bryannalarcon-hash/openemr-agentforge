@@ -220,6 +220,28 @@ fi
 bash "${SEED_SCRIPT}" \
     || die "Seed restore failed. See output above for details."
 
+# Register the Clinical Co-Pilot custom module in OpenEMR's modules table.
+# The seed dump captures the upstream OpenEMR DB which doesn't know about our
+# custom_modules/oe-module-clinical-copilot/. Without this row the module's
+# Bootstrap.php listener never runs (no menu entries) AND tab.php returns
+# 401 because globals.php sees the module path as "disabled".
+info "Registering Clinical Co-Pilot custom module..."
+docker exec "${MYSQL_CONTAINER}" mariadb -uroot -proot openemr -sNe \
+    "INSERT INTO modules
+        (mod_name, mod_directory, mod_parent, mod_type, mod_active,
+         mod_ui_name, mod_relative_link, mod_ui_order, mod_ui_active,
+         mod_description, mod_nick_name, mod_enc_menu, directory, date,
+         sql_run, type, sql_version, acl_version)
+     VALUES (
+        'Clinical_Copilot', 'oe-module-clinical-copilot', '', 'custom_modules',
+        1, 'Clinical Co-Pilot', '', 0, 1,
+        'AgentForge Clinical Co-Pilot AI assistant', 'copilot', 'no',
+        'oe-module-clinical-copilot', NOW(), 1, 0, '', ''
+     )
+     ON DUPLICATE KEY UPDATE
+        mod_active=1, mod_ui_active=1, type=0;" 2>/dev/null \
+    || warn "Module registration insert failed — check MySQL container."
+
 # ---------------------------------------------------------------------------
 # Step 4 — Bring up Redis
 # ---------------------------------------------------------------------------
