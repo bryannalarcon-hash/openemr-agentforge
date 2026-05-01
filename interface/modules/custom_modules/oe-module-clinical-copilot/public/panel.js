@@ -352,33 +352,78 @@ async function loadPickerPatients(q) {
   const list = document.getElementById('patient-picker-list');
   if (!list) { return; }
 
-  // Build the URL from a stable BASE (the tab.php path), not from
-  // window.location.href which can pick up stale query state from
-  // history.replaceState calls or browser back/forward navigation.
-  const base = window.location.pathname; // e.g. /interface/.../public/tab.php
-  const params = new URLSearchParams({ action: 'list-patients' });
+  const base = window.location.pathname;
+  const params = new URLSearchParams({ action: 'list-patients', _t: String(Date.now()) });
   if (q) params.set('q', q);
   const fetchUrl = `${base}?${params.toString()}`;
 
-  // Refresh scheduled-soon list in parallel so the picker rendering
-  // reflects the latest scheduled patients (an appt could have rolled
-  // out of the 1-hour window since the panel loaded).
+  // Refresh scheduled-soon ASYNC (don't await — list loads independently
+  // and a slow scheduled-soon shouldn't block patient rendering).
   void refreshScheduledSoon();
 
-  // Dedup concurrent loads — only the most recent wins.
   const myToken = ++pickerLoadToken;
   list.innerHTML = '<li class="copilot-picker__empty">Loading…</li>';
-  try {
-    const resp = await fetch(fetchUrl, { credentials: 'same-origin' });
-    if (myToken !== pickerLoadToken) return; // a newer load superseded us
-    if (!resp.ok) { throw new Error(`HTTP ${resp.status}`); }
-    const data = await resp.json();
-    if (myToken !== pickerLoadToken) return;
-    const patients = Array.isArray(data.patients) ? data.patients : [];
-    if (patients.length === 0) {
-      list.innerHTML = '<li class="copilot-picker__empty">No patients found.</li>';
+
+  // Try once, then retry once after 250ms on transient failure (network
+  // blip, session lock contention from the chart-poller running in the
+  // same PHP process pool).
+  let lastError = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const resp = await fetch(fetchUrl, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      if (myToken !== pickerLoadToken) return;
+      if (!resp.ok) {
+        lastError = `HTTP ${resp.status}`;
+        if (attempt === 1 && (resp.status >= 500 || resp.status === 0)) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        throw new Error(lastError);
+      }
+      const text = await resp.text();
+      let data;
+      try { data = JSON.parse(text); }
+      catch (e) {
+        // Common cause: session expired and OpenEMR sent the login HTML.
+        lastError = 'session likely expired (got HTML); reload the panel';
+        throw new Error(lastError);
+      }
+      if (myToken !== pickerLoadToken) return;
+      const patients = Array.isArray(data.patients) ? data.patients : [];
+      if (patients.length === 0) {
+        list.innerHTML = '<li class="copilot-picker__empty">No patients found.</li>';
+        return;
+      }
+      lastError = null;
+      // Fall through to render below — break out of the retry loop.
+      data.__rendered = true;
+      window.__copilotLastListData = data;
+      break;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt === 1) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      console.warn('[copilot] patient list load failed:', lastError);
+      list.innerHTML = `<li class="copilot-picker__empty">Patient list unavailable (${escapeHtml(lastError).slice(0, 80)}). Click again to retry.</li>`;
       return;
     }
+  }
+
+  // Re-fetch the rendered data from the closure (we broke out of the loop
+  // when render-ready). Fall through to the original render block.
+  const data = window.__copilotLastListData;
+  if (!data) return;
+  const patients = Array.isArray(data.patients) ? data.patients : [];
+  if (patients.length === 0) {
+    list.innerHTML = '<li class="copilot-picker__empty">No patients found.</li>';
+    return;
+  }
     // Annotate each row with status flags + sort:
     //   1. The CURRENT patient (whether scheduled, chart, or manual)
     //   2. Other scheduled-soon patients
@@ -443,10 +488,6 @@ async function loadPickerPatients(q) {
       li.addEventListener('click', () => switchToPatient(p.fhirPatientId, p.name));
       list.appendChild(li);
     }
-  } catch (err) {
-    list.innerHTML = '<li class="copilot-picker__empty">Patient list unavailable.</li>';
-    console.warn('[copilot] patient list error:', err);
-  }
 }
 
 /**

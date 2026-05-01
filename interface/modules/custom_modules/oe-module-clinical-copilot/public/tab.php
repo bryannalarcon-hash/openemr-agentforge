@@ -101,6 +101,8 @@ function resolvePatient(int $pid): array
 // Filtered by name when ?q=<term> is supplied.
 if (($_GET['action'] ?? '') === 'list-patients') {
     header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('Pragma: no-cache');
     $q = trim((string) ($_GET['q'] ?? ''));
     $sql = 'SELECT pid, uuid, fname, lname, DOB, sex FROM patient_data ';
     $bind = [];
@@ -140,6 +142,8 @@ if (($_GET['action'] ?? '') === 'list-patients') {
 // means no patient is currently selected in OpenEMR.
 if (($_GET['action'] ?? '') === 'current-patient') {
     header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('Pragma: no-cache');
     echo json_encode(resolvePatient($pid));
     exit;
 }
@@ -150,6 +154,8 @@ if (($_GET['action'] ?? '') === 'current-patient') {
 //   - otherwise                   → no patient (source='none')
 if (($_GET['action'] ?? '') === 'initial-patient') {
     header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('Pragma: no-cache');
     $source = 'none';
     $startsAt = '';
     $resolved = resolvePatient(0);
@@ -174,6 +180,8 @@ if (($_GET['action'] ?? '') === 'initial-patient') {
 // picker to mark scheduled patients with a teal badge.
 if (($_GET['action'] ?? '') === 'scheduled-soon') {
     header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('Pragma: no-cache');
     $rs = sqlStatementNoLog(
         "SELECT pc_pid, pc_eventDate, pc_startTime
          FROM openemr_postcalendar_events
