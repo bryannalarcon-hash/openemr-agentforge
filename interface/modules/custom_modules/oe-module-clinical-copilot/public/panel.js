@@ -115,9 +115,14 @@ function replayHistory() {
 
 /**
  * Return the stored bearer token for the current patient, or null.
+ * Prefers a server-injected token (window.__COPILOT_TOKEN__) over
+ * sessionStorage so the local-dev path can skip the SMART OAuth dance.
  * @returns {string|null}
  */
 function getToken() {
+  if (typeof window.__COPILOT_TOKEN__ === 'string' && window.__COPILOT_TOKEN__) {
+    return window.__COPILOT_TOKEN__;
+  }
   return sessionStorage.getItem(TOKEN_KEY);
 }
 
