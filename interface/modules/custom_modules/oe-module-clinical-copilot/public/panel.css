@@ -450,25 +450,78 @@ body {
   padding: 0;
   margin: 0;
 }
-.copilot-picker__list li {
-  padding: 0.35rem 0.5rem;
-  border-radius: 0.2rem;
-  cursor: pointer;
-  font-size: 0.83rem;
-  display: flex;
-  justify-content: space-between;
+/* Each row is a button-shaped target — full width, padded, bordered on
+ * hover so the click region is unambiguous. */
+.copilot-picker__list li[role="option"] {
+  display: grid;
+  grid-template-columns: 1.1rem 1fr auto 0.8rem;
+  align-items: center;
   gap: 0.5rem;
+  padding: 0.5rem 0.6rem;
+  margin-bottom: 0.2rem;
+  border: 1px solid transparent;
+  border-radius: 0.3rem;
+  cursor: pointer;
+  font-size: 0.85rem;
+  background: #fff;
+  transition: background 0.1s, border-color 0.1s, transform 0.05s;
 }
-.copilot-picker__list li:hover { background: #e9ecef; }
+.copilot-picker__list li[role="option"]:hover {
+  background: #e7f1ff;
+  border-color: #b6d4fe;
+  transform: translateX(1px);
+}
+.copilot-picker__list li[role="option"]:active { background: #cfe2ff; }
 .copilot-picker__list li[aria-selected="true"] {
-  background: #007bff;
+  background: #0d6efd;
   color: #fff;
+  border-color: #0a58ca;
 }
+.copilot-picker__list li[aria-selected="true"] .picker-meta { color: #cfe2ff; }
+.copilot-picker__list li[aria-selected="true"] .copilot-picker__arrow { color: #fff; }
+.copilot-picker__list .copilot-picker__name { font-weight: 500; }
 .copilot-picker__list .picker-meta {
   font-size: 0.72rem;
   color: #6c757d;
+  white-space: nowrap;
 }
-.copilot-picker__list li[aria-selected="true"] .picker-meta { color: #cfe2ff; }
+.copilot-picker__list .copilot-picker__arrow {
+  color: #adb5bd;
+  font-size: 1.1rem;
+  font-weight: bold;
+  transition: transform 0.1s;
+}
+.copilot-picker__list li[role="option"]:hover .copilot-picker__arrow {
+  color: #0d6efd;
+  transform: translateX(2px);
+}
+.copilot-picker__dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: #198754;
+  display: inline-block;
+  font-size: 0;
+}
+.copilot-picker__dot--empty { background: transparent; }
+.copilot-picker__list li[aria-selected="true"] .copilot-picker__dot { background: #fff; }
+.copilot-picker__row--has-conv {
+  border-color: #c3e6cb !important;
+  background: #f0fdf4 !important;
+}
+.copilot-picker__row--has-conv:hover {
+  background: #d1fae5 !important;
+  border-color: #86efac !important;
+}
+.copilot-picker__divider {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #6c757d;
+  padding: 0.5rem 0.4rem 0.25rem;
+  border-bottom: 1px solid #dee2e6;
+  margin-top: 0.4rem;
+}
 .copilot-picker__empty {
   padding: 0.6rem;
   text-align: center;

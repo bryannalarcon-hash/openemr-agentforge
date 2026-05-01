@@ -359,17 +359,41 @@ async function loadPickerPatients(q) {
       list.innerHTML = '<li class="copilot-picker__empty">No patients found.</li>';
       return;
     }
+    // Sort: active-conversation patients to top, then alpha by name.
+    const active = getActiveConversationPatients();
+    const annotated = patients.map((p) => ({
+      ...p,
+      hasConv: active.has(p.fhirPatientId),
+    }));
+    annotated.sort((a, b) => {
+      if (a.hasConv !== b.hasConv) return a.hasConv ? -1 : 1;
+      return (a.name || '').localeCompare(b.name || '');
+    });
+
     list.innerHTML = '';
-    for (const p of patients) {
+    let lastWasActive = false;
+    for (const p of annotated) {
+      // Insert a divider once when transitioning from active → others.
+      if (lastWasActive && !p.hasConv) {
+        const sep = document.createElement('li');
+        sep.className = 'copilot-picker__divider';
+        sep.textContent = 'Other patients';
+        list.appendChild(sep);
+      }
+      lastWasActive = p.hasConv;
+
       const li = document.createElement('li');
       li.setAttribute('role', 'option');
       li.dataset.fhirId = p.fhirPatientId;
       li.dataset.name   = p.name;
       if (p.fhirPatientId === PATIENT_ID) { li.setAttribute('aria-selected', 'true'); }
+      if (p.hasConv) { li.classList.add('copilot-picker__row--has-conv'); }
+
       const meta = [p.dob, p.sex].filter((s) => s && String(s).length > 0).join(' · ');
-      li.innerHTML = '<span></span><span class="picker-meta"></span>';
-      li.children[0].textContent = p.name || '(unnamed)';
-      li.children[1].textContent = meta;
+      const dot  = p.hasConv ? '<span class="copilot-picker__dot" title="Active conversation">●</span>' : '<span class="copilot-picker__dot copilot-picker__dot--empty"></span>';
+      li.innerHTML = `${dot}<span class="copilot-picker__name"></span><span class="picker-meta"></span><span class="copilot-picker__arrow">›</span>`;
+      li.querySelector('.copilot-picker__name').textContent = p.name || '(unnamed)';
+      li.querySelector('.picker-meta').textContent = meta;
       li.addEventListener('click', () => switchToPatient(p.fhirPatientId, p.name));
       list.appendChild(li);
     }
@@ -389,6 +413,9 @@ function switchToPatient(fhirId, name) {
   if (fhirId === PATIENT_ID) { return; }
   PATIENT_ID = fhirId;
   PATIENT_NAME = name;
+  // Mark this as a user override so the chart poller leaves it alone
+  // until OpenEMR's session shows a NEW chart open.
+  userPickerOverride = true;
   updatePatientHeader();
   appendSystemNote(`Asking about ${name || fhirId} now`);
   // Close the picker
@@ -398,8 +425,23 @@ function switchToPatient(fhirId, name) {
     panel.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
   }
-  // Refresh the highlight + reload list to mark the new selection
   pickerLoaded = false;
+}
+
+/**
+ * Return the set of patient IDs that have a saved conversation in this
+ * session — used to highlight + re-sort the picker list.
+ * @returns {Set<string>}
+ */
+function getActiveConversationPatients() {
+  const out = new Set();
+  for (let i = 0; i < sessionStorage.length; i++) {
+    const k = sessionStorage.key(i);
+    if (k && k.startsWith('copilot_conv_') && k !== 'copilot_conv_NONE') {
+      out.add(k.slice('copilot_conv_'.length));
+    }
+  }
+  return out;
 }
 
 /**
@@ -430,30 +472,35 @@ function showGreeting() {
 function updatePatientHeader() {
   const statusText = document.getElementById('status-text');
   if (!statusText) { return; }
+  const prefix = userPickerOverride ? 'Manual' : 'Active';
   if (PATIENT_ID && PATIENT_NAME) {
-    statusText.textContent = `Active: ${PATIENT_NAME}`;
+    statusText.textContent = `${prefix}: ${PATIENT_NAME}`;
   } else if (PATIENT_ID) {
-    statusText.textContent = `Active patient (id: ${PATIENT_ID.slice(0, 8)}…)`;
+    statusText.textContent = `${prefix} (id: ${PATIENT_ID.slice(0, 8)}…)`;
   } else {
-    statusText.textContent = 'No patient open — ask anyway, or open a chart';
+    statusText.textContent = 'No patient — pick one or open a chart';
   }
 }
 
+// State for the chart-poller. The poller's job is to MIRROR OpenEMR's
+// session pid into the panel — but the user can override via the picker.
+// When they do, lastChartPid records what OpenEMR's session said at the
+// moment of override, and we ignore the poller until OpenEMR's session
+// shows a DIFFERENT pid (i.e. the user actually opened a new chart).
+let userPickerOverride = false;
+let lastChartFhirId = '';
+
 /**
  * Poll the tab.php JSON endpoint every 3 seconds to detect when the user
- * has opened a different patient's chart. When the active patient changes,
- * update PATIENT_ID + header. Conversation history is preserved (the user
- * may want to ask cross-patient questions); a thin separator note is
- * appended so they can see the context shift.
+ * has opened a different patient's chart in OpenEMR. Picker selections
+ * take precedence — the poller only steals control when OpenEMR shows a
+ * patient that's BOTH non-empty AND different from the one we last saw
+ * the chart pointing at.
  */
 function startPatientPoller() {
   const url = new URL(window.location.href);
   url.searchParams.set('action', 'current-patient');
-  // tab.php has no query-string-only short form; strip pid/iss/launch.
-  url.searchParams.delete('pid');
-  url.searchParams.delete('iss');
-  url.searchParams.delete('launch');
-  url.searchParams.delete('apptId');
+  ['pid', 'iss', 'launch', 'apptId'].forEach((k) => url.searchParams.delete(k));
   const pollUrl = url.toString();
 
   setInterval(async () => {
@@ -463,13 +510,31 @@ function startPatientPoller() {
       const data = await resp.json();
       const newId = String(data.fhirPatientId ?? '');
       const newName = String(data.name ?? '');
+
+      // If the user has manually picked a patient via the picker, only
+      // surrender control when OpenEMR's chart shows something NEW (not
+      // empty, not what it was at override time).
+      if (userPickerOverride) {
+        if (newId && newId !== lastChartFhirId && newId !== PATIENT_ID) {
+          // User opened a different chart — drop the override.
+          userPickerOverride = false;
+          PATIENT_ID = newId;
+          PATIENT_NAME = newName;
+          lastChartFhirId = newId;
+          updatePatientHeader();
+          appendSystemNote(`Now following chart: ${newName || newId}`);
+        }
+        return;
+      }
+
+      lastChartFhirId = newId;
       if (newId !== PATIENT_ID) {
         const switching = PATIENT_ID && newId;
         PATIENT_ID = newId;
         PATIENT_NAME = newName;
         updatePatientHeader();
         if (switching) {
-          appendSystemNote(`Context switched to ${newName || newId}`);
+          appendSystemNote(`Following chart: ${newName || newId}`);
         }
       } else if (newName !== PATIENT_NAME) {
         PATIENT_NAME = newName;
@@ -645,11 +710,16 @@ async function sendMessage(userMessage) {
       if (!data) { return; }
 
       if (data.type === 'token') {
+        // First text chunk → swap from "Thinking…" to "Writing…" so the
+        // user knows the answer is composing.
+        if (!accumulated) { showTypingIndicator(true, 'Writing the answer…'); }
         accumulated += data.text ?? '';
         assistantBubble.innerHTML = renderMarkdownLike(accumulated);
         scrollToBottom();
       } else if (data.type === 'tool_call') {
-        appendToolCallIndicator(data.name ?? 'tool');
+        const name = data.name ?? 'tool';
+        appendToolCallIndicator(name);
+        setTypingForTool(name);
       } else if (data.type === 'tool_result') {
         // No UI change — results are internal
       } else if (data.type === 'final') {
@@ -875,12 +945,44 @@ function appendToolCallIndicator(toolName) {
 }
 
 /**
- * Show or hide the "Thinking…" typing indicator.
- * @param {boolean} visible
+ * Tool name → human-readable typing-indicator phrase. Used when a
+ * tool_call event arrives so the bottom-bar text reflects what the
+ * agent is actually doing rather than a generic "Thinking…".
  */
-function showTypingIndicator(visible) {
+const TOOL_PHRASES = {
+  get_patient_summary:    'Loading patient summary…',
+  get_active_problems:    'Reviewing the problem list…',
+  get_active_medications: 'Checking active medications…',
+  get_allergies:          'Looking up allergies…',
+  get_recent_labs:        'Pulling recent labs…',
+  get_recent_encounters:  'Reviewing recent encounters…',
+  get_lab_trend:          'Tracing the lab trend…',
+  get_encounter_note:     'Reading the encounter note…',
+  submit_final_answer:    'Verifying citations…',
+};
+
+/**
+ * Show or hide the typing indicator. When `text` is provided, swap the
+ * visible phrase too (defaults to "Thinking…").
+ * @param {boolean} visible
+ * @param {string=} text
+ */
+function showTypingIndicator(visible, text) {
   const el = document.getElementById('typing-indicator');
-  if (el) { el.hidden = !visible; }
+  if (!el) { return; }
+  el.hidden = !visible;
+  const span = el.querySelector('span:last-child');
+  if (span) { span.textContent = text ?? 'Thinking…'; }
+}
+
+/**
+ * Update the typing-indicator phrase based on a tool_call event.
+ * Called from sendMessage's stream consumer.
+ * @param {string} toolName
+ */
+function setTypingForTool(toolName) {
+  const phrase = TOOL_PHRASES[toolName] ?? `Calling ${toolName}…`;
+  showTypingIndicator(true, phrase);
 }
 
 /**
