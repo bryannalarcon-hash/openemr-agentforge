@@ -48,6 +48,7 @@ docker/development-easy-redis/docker-compose.override.yml
 # AgentForge planning docs (local-only)
 PRD.md
 report-agent.md
+REFACTOR-tab-php-sessionless.md
 
 # Local dev tooling (Claude Code proxy + Phase C smoke runner)
 tools/cc-proxy/
