@@ -32,7 +32,15 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 const params = new URLSearchParams(window.location.search);
-const PATIENT_ID = params.get('pid') ?? '';
+// Mutable so the patient-poller can swap it when the user opens a different
+// chart in OpenEMR. Prefer FHIR-shaped UUID injected by tab.php; fall back
+// to legacy URL params.
+let PATIENT_ID =
+  (typeof window.__COPILOT_FHIR_PATIENT_ID__ === 'string' && window.__COPILOT_FHIR_PATIENT_ID__)
+    ? window.__COPILOT_FHIR_PATIENT_ID__
+    : (params.get('pid') ?? '');
+let PATIENT_NAME =
+  (typeof window.__COPILOT_PATIENT_NAME__ === 'string') ? window.__COPILOT_PATIENT_NAME__ : '';
 const ISS_URL    = params.get('iss') ?? '';
 const LAUNCH     = params.get('launch') ?? '';
 const APPT_ID    = params.get('apptId') ?? '';
@@ -221,39 +229,123 @@ async function handleOAuthCallback() {
 
 /**
  * Main entry point.
+ *
+ * Runs unconditionally: input enabled, greeting shown, patient context
+ * filled in (or left blank) based on whatever's currently selected in
+ * OpenEMR. A 3s poller updates PATIENT_ID + header label when the user
+ * opens a different chart.
  */
 async function main() {
-  if (!PATIENT_ID) {
-    showErrorToast('No patient context. Please open a patient chart first.');
-    setStatus('error', 'No patient');
-    return;
-  }
-
   maybeExpireHistory();
+  setStatus('online', 'Ready');
+  enableInput();
+  showGreeting();
+  updatePatientHeader();
+  replayHistory();
 
   if (isOAuthCallback()) {
     await handleOAuthCallback();
-    return;
   }
 
-  const token = getToken();
-  if (!token) {
-    await initiateSmartLaunch();
-    return;
+  // Try briefing only if we have a patient + appointment.
+  if (PATIENT_ID && APPT_ID) {
+    await fetchBriefing();
   }
 
-  await onAuthenticated();
+  startPatientPoller();
 }
 
 /**
- * Called once we have a valid bearer token.
- * Loads history, fetches briefing, and enables the chat input.
+ * Show a one-time greeting on first paint. Persists nothing — just renders
+ * an assistant bubble explaining what the assistant is and how to use it.
  */
-async function onAuthenticated() {
-  setStatus('online', 'Ready');
-  enableInput();
-  replayHistory();
-  await fetchBriefing();
+function showGreeting() {
+  const container = document.getElementById('messages-container');
+  if (!container) { return; }
+  // Skip if history has already been replayed (avoid a duplicate greeting).
+  const raw = sessionStorage.getItem(HISTORY_KEY);
+  if (raw && JSON.parse(raw).length > 0) { return; }
+  const bubble = createAssistantBubble();
+  bubble.innerHTML = renderMarkdownLike(
+    'Hello — I\'m your **Clinical Co-Pilot**.\n\n' +
+    'You can ask me anything about a patient on your panel: their problems, ' +
+    'medications, recent labs, encounter notes, or whatever else is in their chart. ' +
+    'I\'ll cite the FHIR resource ID for every claim I make.\n\n' +
+    'Open a patient\'s chart in OpenEMR (or paste a patient name in your message) ' +
+    'and I\'ll pick up the context automatically.',
+  );
+}
+
+/**
+ * Update the header label to reflect the currently-selected patient (or
+ * "no patient" if none is open).
+ */
+function updatePatientHeader() {
+  const statusText = document.getElementById('status-text');
+  if (!statusText) { return; }
+  if (PATIENT_ID && PATIENT_NAME) {
+    statusText.textContent = `Active: ${PATIENT_NAME}`;
+  } else if (PATIENT_ID) {
+    statusText.textContent = `Active patient (id: ${PATIENT_ID.slice(0, 8)}…)`;
+  } else {
+    statusText.textContent = 'No patient open — ask anyway, or open a chart';
+  }
+}
+
+/**
+ * Poll the tab.php JSON endpoint every 3 seconds to detect when the user
+ * has opened a different patient's chart. When the active patient changes,
+ * update PATIENT_ID + header. Conversation history is preserved (the user
+ * may want to ask cross-patient questions); a thin separator note is
+ * appended so they can see the context shift.
+ */
+function startPatientPoller() {
+  const url = new URL(window.location.href);
+  url.searchParams.set('action', 'current-patient');
+  // tab.php has no query-string-only short form; strip pid/iss/launch.
+  url.searchParams.delete('pid');
+  url.searchParams.delete('iss');
+  url.searchParams.delete('launch');
+  url.searchParams.delete('apptId');
+  const pollUrl = url.toString();
+
+  setInterval(async () => {
+    try {
+      const resp = await fetch(pollUrl, { credentials: 'same-origin' });
+      if (!resp.ok) { return; }
+      const data = await resp.json();
+      const newId = String(data.fhirPatientId ?? '');
+      const newName = String(data.name ?? '');
+      if (newId !== PATIENT_ID) {
+        const switching = PATIENT_ID && newId;
+        PATIENT_ID = newId;
+        PATIENT_NAME = newName;
+        updatePatientHeader();
+        if (switching) {
+          appendSystemNote(`Context switched to ${newName || newId}`);
+        }
+      } else if (newName !== PATIENT_NAME) {
+        PATIENT_NAME = newName;
+        updatePatientHeader();
+      }
+    } catch (err) {
+      // Polling failure is non-fatal — try again next tick.
+    }
+  }, 3000);
+}
+
+/**
+ * Append a thin centered "system note" to the messages container.
+ * @param {string} text
+ */
+function appendSystemNote(text) {
+  const container = document.getElementById('messages-container');
+  if (!container) { return; }
+  const note = document.createElement('div');
+  note.className = 'copilot-system-note';
+  note.textContent = `— ${text} —`;
+  container.appendChild(note);
+  scrollToBottom();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -341,11 +433,26 @@ async function sendMessage(userMessage) {
     return;
   }
 
-  disableInput();
-  showTypingIndicator(true);
-
   appendUserMessage(userMessage);
   pushHistory({ role: 'user', content: userMessage });
+
+  // Without a patient context, the orchestrator's chat() can't proceed
+  // (it needs a patientId to scope FHIR fetches). Render a helpful
+  // assistant response client-side instead of round-tripping the API.
+  if (!PATIENT_ID) {
+    const bubble = createAssistantBubble();
+    bubble.innerHTML = renderMarkdownLike(
+      'I don\'t see a patient chart open right now. Open a patient in OpenEMR ' +
+      '(via the Patient Finder, the calendar, or the patient summary tab) and ' +
+      'I\'ll automatically pick up the context within a few seconds. Then re-ask ' +
+      'your question.',
+    );
+    pushHistory({ role: 'assistant', content: bubble.textContent ?? '' });
+    return;
+  }
+
+  disableInput();
+  showTypingIndicator(true);
 
   let conversationId = sessionStorage.getItem(CONV_KEY) ?? undefined;
 

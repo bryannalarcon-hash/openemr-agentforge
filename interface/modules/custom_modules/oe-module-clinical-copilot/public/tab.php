@@ -35,7 +35,41 @@ if (!AclMain::aclCheckCore('patients', 'demo')) {
 
 $webRoot  = OEGlobalsBag::getInstance()->getWebRoot();
 $fhirBase = $webRoot . '/apis/default/fhir';
-$pid      = (int) ($GLOBALS['pid'] ?? 0);
+$pid      = (int) ($_SESSION['pid'] ?? $GLOBALS['pid'] ?? 0);
+
+// JSON polling endpoint: panel.js hits /tab.php?action=current-patient every
+// few seconds to learn whether the user has opened a different chart since
+// the panel last loaded. Returns {pid, fhirPatientId, name}. Empty pid
+// means no patient is currently selected in OpenEMR.
+if (($_GET['action'] ?? '') === 'current-patient') {
+    header('Content-Type: application/json; charset=utf-8');
+    $name = '';
+    $fhirPatientId = '';
+    if ($pid > 0) {
+        $row = sqlQueryNoLog(
+            'SELECT uuid, fname, lname FROM patient_data WHERE pid = ? LIMIT 1',
+            [$pid]
+        );
+        if (is_array($row)) {
+            $name = trim((string) ($row['fname'] ?? '') . ' ' . (string) ($row['lname'] ?? ''));
+            // FHIR patient id is the lowercased-hex uuid form OpenEMR exposes.
+            $u = $row['uuid'] ?? '';
+            if (is_string($u) && strlen($u) === 16) {
+                $hex = bin2hex($u);
+                $fhirPatientId = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
+                    . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
+            } elseif (is_string($u)) {
+                $fhirPatientId = $u;
+            }
+        }
+    }
+    echo json_encode([
+        'pid' => $pid,
+        'fhirPatientId' => $fhirPatientId,
+        'name' => $name,
+    ]);
+    exit;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Local-dev token mint via password grant.
@@ -99,6 +133,27 @@ if ($clientId && $clientSecret) {
     }
 }
 
+// Resolve the FHIR-shaped UUID + display name for the active patient (if any).
+$fhirPatientId = '';
+$patientName   = '';
+if ($pid > 0) {
+    $row = sqlQueryNoLog(
+        'SELECT uuid, fname, lname FROM patient_data WHERE pid = ? LIMIT 1',
+        [$pid]
+    );
+    if (is_array($row)) {
+        $patientName = trim((string) ($row['fname'] ?? '') . ' ' . (string) ($row['lname'] ?? ''));
+        $u = $row['uuid'] ?? '';
+        if (is_string($u) && strlen($u) === 16) {
+            $hex = bin2hex($u);
+            $fhirPatientId = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
+                . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
+        } elseif (is_string($u)) {
+            $fhirPatientId = $u;
+        }
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Render panel.html inline with injected globals.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -116,6 +171,8 @@ $injection = "<script>\n"
         ? 'window.__COPILOT_TOKEN__ = ' . json_encode($accessToken) . ";\n"
         : '')
     . 'window.__COPILOT_PATIENT_ID__ = ' . json_encode((string) $pid) . ";\n"
+    . 'window.__COPILOT_FHIR_PATIENT_ID__ = ' . json_encode($fhirPatientId) . ";\n"
+    . 'window.__COPILOT_PATIENT_NAME__ = ' . json_encode($patientName) . ";\n"
     . 'window.__COPILOT_FHIR_BASE__ = ' . json_encode($fhirBase) . ";\n"
     . "</script>\n";
 
