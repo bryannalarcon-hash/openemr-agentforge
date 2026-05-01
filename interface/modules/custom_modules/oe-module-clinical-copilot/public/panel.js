@@ -381,7 +381,16 @@ async function fetchPatients(fetchUrl, myToken) {
     let data;
     try { data = JSON.parse(text); }
     catch {
-      throw new Error('session check failed; reopen the tab if this persists');
+      // OpenEMR returned its session-expired HTML (typically a 496-byte
+      // body with a login redirect). The most common cause locally is
+      // multiple OpenEMR browser windows open against different ports
+      // (8300/8301/9300/9301) — they share the localhost session
+      // cookie and trample each other's session state.
+      throw new Error(
+        'OpenEMR session conflict — close any other browser tabs '
+        + 'pointing at OpenEMR (different ports too: 8301, 9300, 9301), '
+        + 'then click again.',
+      );
     }
     if (myToken !== pickerLoadToken) throw new Error('STALE');
     // Pick up bundled scheduled-soon list so the picker can mark teal
