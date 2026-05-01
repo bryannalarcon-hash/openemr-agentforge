@@ -29,7 +29,7 @@ Pinning to a major (`3`) rather than a digest deliberately tracks security patch
 - `langfuse-worker` — Background ingestion worker; no public port.
 - `langfuse-postgres` — Metadata store for projects, users, evaluations, datasets.
 - `clickhouse` — Trace and observation store.
-- Headless bootstrap via `LANGFUSE_INIT_*` env vars (org `local-dev`, project `agentforge-copilot`, keypair `pk-lf-local-dev-12345` / `sk-lf-local-dev-12345`, admin `admin@local` / `pass`).
+- Headless bootstrap via `LANGFUSE_INIT_*` env vars (org `local-dev`, project `agentforge-copilot`, keypair `pk-lf-local-dev-12345` / `sk-lf-local-dev-12345`, admin `admin@local.host` / `password`).
 
 ## What's excluded (deferred to Wave 5)
 
@@ -56,7 +56,7 @@ Verify the admin user exists after re-bootstrap:
 ```bash
 curl -s -X POST http://localhost:3001/api/auth/callback/credentials \
   -H 'Content-Type: application/json' \
-  -d '{"email":"admin@local","password":"pass","redirect":false,"callbackUrl":"http://localhost:3001","json":true}' \
+  -d '{"email":"admin@local.host","password":"password","redirect":false,"callbackUrl":"http://localhost:3001","json":true}' \
   | python3 -m json.tool
 # Expect: {"url": "http://localhost:3001", ...}  (no "error" key)
 ```

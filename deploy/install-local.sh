@@ -325,7 +325,8 @@ else
         HASHED_SECRET=$(echo -n "${OAUTH_CLIENT_SECRET}" | openssl dgst -sha256 -binary | openssl base64 -A)
         run_db_sql "INSERT IGNORE INTO oauth_clients
             (client_id, client_secret, client_name, client_role, is_confidential,
-             redirect_uri, grant_types, scopes, is_enabled, created_at)
+             redirect_uri, grant_types, scope, is_enabled, register_date,
+             skip_ehr_launch_authorization_flow)
             VALUES (
                 '${OAUTH_CLIENT_ID}',
                 '${OAUTH_CLIENT_SECRET}',
@@ -333,10 +334,11 @@ else
                 'users',
                 1,
                 'http://localhost:3000/callback',
-                'client_credentials password',
-                'openid api:oemr api:fhir api:port user/patient.read user/encounter.read user/observation.read user/condition.read user/medication.read user/procedure.read user/allergy.read user/immunization.read user/appointment.read',
+                'client_credentials password authorization_code refresh_token',
+                'openid fhirUser offline_access user/Patient.read user/Condition.read user/MedicationRequest.read user/Observation.read user/AllergyIntolerance.read user/Encounter.read user/Practitioner.read user/Appointment.read user/DocumentReference.read',
                 1,
-                NOW()
+                NOW(),
+                1
             );" 2>/dev/null || warn "Direct DB insert also failed — check openemr container."
     else
         info "Dynamic registration succeeded."
@@ -429,22 +431,24 @@ npm --prefix "${AGENT_DIR}" run build \
     || die "npm run build failed in ${AGENT_DIR}."
 
 # Kill any previously running agent
-if pgrep -f "node dist/main.js" >/dev/null 2>&1; then
+if pgrep -f "node --experimental-strip-types --no-warnings src/main.ts" >/dev/null 2>&1; then
     info "Stopping previously running agent process..."
-    pkill -f "node dist/main.js" || true
+    pkill -f "node --experimental-strip-types --no-warnings src/main.ts" || true
     sleep 2
 fi
 
-# Load env and start in background
+# Load env and start in background. The /etc/agentforge/copilot.env file is
+# mode 600 owned by root (sudo-written above); we use `sudo cat` so the
+# unprivileged caller can still read it without weakening file perms.
 info "Starting agent service in background..."
 (
     set -a
     # shellcheck source=/dev/null
-    source "${AGENTFORGE_ENV_FILE}"
+    source <(sudo cat "${AGENTFORGE_ENV_FILE}")
     set +a
     export OPENEMR_BASE_URL=http://localhost:8300
     cd "${AGENT_DIR}"
-    nohup node dist/main.js >>/tmp/agent.log 2>&1 &
+    nohup node --experimental-strip-types --no-warnings src/main.ts >>/tmp/agent.log 2>&1 &
     echo $! > /tmp/agent.pid
 )
 info "Agent started (PID written to /tmp/agent.pid). Logs → /tmp/agent.log"
@@ -465,7 +469,7 @@ ELAPSED_SEC=$(( ELAPSED % 60 ))
 
 LANGFUSE_LINES=""
 if [[ "${WITHOUT_LANGFUSE}" == "false" ]]; then
-    LANGFUSE_LINES="Langfuse:   http://localhost:3001/   (admin@local / pass)
+    LANGFUSE_LINES="Langfuse:   http://localhost:3001/   (admin@local.host / password)
             (Click \"Langfuse Observability\" in Misc menu)"
 else
     LANGFUSE_LINES="Langfuse:   skipped (--without-langfuse)"

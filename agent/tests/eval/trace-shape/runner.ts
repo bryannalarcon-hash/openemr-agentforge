@@ -219,7 +219,7 @@ async function executeCase(c: TraceShapeCase): Promise<CaseExecution> {
         // span for submit_final_answer.
         for (const block of response.content) {
           if (block.type !== 'tool_use') continue;
-          const toolName = (block as { name: string }).name;
+          const toolName = (block as unknown as { name: string }).name;
           await withSpan(
             tracer,
             `tool:${toolName}`,
@@ -594,7 +594,7 @@ async function executeLive(
       );
       for (const block of response.content) {
         if (block.type !== 'tool_use') continue;
-        const toolName = (block as { name: string }).name;
+        const toolName = (block as unknown as { name: string }).name;
         await withSpan(tracer, `tool:${toolName}`, { toolName }, async () => undefined);
         if (toolName === 'submit_final_answer') {
           await withSpan(tracer, 'verifier', { verificationPass: true }, async () => undefined);

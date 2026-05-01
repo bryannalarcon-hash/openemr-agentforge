@@ -53,3 +53,7 @@ REFACTOR-tab-php-sessionless.md
 # Local dev tooling (Claude Code proxy + Phase C smoke runner)
 tools/cc-proxy/
 tools/smoke-e2e/
+
+# Local installer-generated secrets + Langfuse runtime env
+deploy/.local-secrets.env
+deploy/langfuse/.env

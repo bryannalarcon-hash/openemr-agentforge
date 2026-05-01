@@ -34,8 +34,8 @@ Open the dashboard at **http://localhost:3001** and sign in with:
 
 | Field | Value |
 |-------|-------|
-| Email | `admin@local` |
-| Password | `pass` |
+| Email | `admin@local.host` |
+| Password | `password` |
 
 ## Downstream agent configuration
 
