@@ -91,9 +91,13 @@ class Bootstrap
     {
         $menu = $event->getMenu();
 
-        // Build the tab URL — resolves to the module's public/tab.php page which
-        // is a self-contained full-frame version of the chat UI.
-        $tabUrl = $this->moduleWebPath . '/public/tab.php';
+        // Build the tab URL — resolves to the module's public/tab.php page
+        // which is a self-contained full-frame version of the chat UI.
+        // Always carries ?site=default so OpenEMR's globals.php can fall
+        // back to it when the session's site_id has been rotated/cleared
+        // (otherwise the iframe 400s with "Site ID is missing from
+        // session data!" and the Co-Pilot tab vanishes).
+        $tabUrl = $this->moduleWebPath . '/public/tab.php?site=default';
 
         // The menu item uses navigateTab() which is defined in tabs_view_model.js
         // and is available on the top frame.  The target name "ccp" uniquely

@@ -53,10 +53,18 @@ INSERT INTO list_options
     (list_id, option_id, title, notes, seq, activity)
 VALUES
     ('default_open_tabs', 'ccp', 'Clinical Co-Pilot',
-     'interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php',
+     'interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?site=default',
      90, 1)
-ON DUPLICATE KEY UPDATE activity = 1;
+ON DUPLICATE KEY UPDATE
+    notes='interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?site=default',
+    activity = 1;
 ```
+
+The `?site=default` is required: OpenEMR's `globals.php` returns
+HTTP 400 *"Site ID is missing from session data!"* when a request
+arrives without either a session-bound `site_id` or a `?site=` query
+param. Without it the auto-open tab can disappear or refresh into a
+400 page after a session rotation.
 
 To disable auto-open without removing the row:
 
@@ -72,7 +80,7 @@ WHERE list_id = 'default_open_tabs' AND option_id = 'ccp';
 3. Add a new row:
    - **Option ID:** `ccp`
    - **Title:** `Clinical Co-Pilot`
-   - **URL (Notes):** `interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php`
+   - **URL (Notes):** `interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?site=default`
    - **Seq:** `90`
    - **Active:** checked
 

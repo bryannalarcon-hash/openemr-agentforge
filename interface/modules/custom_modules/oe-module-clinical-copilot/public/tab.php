@@ -21,6 +21,19 @@
 
 declare(strict_types=1);
 
+// Defensive: prime $_SESSION['site_id'] BEFORE globals.php runs its
+// site-id check. globals.php will accept either ?site=default OR a
+// session-bound site_id; if neither is present (e.g. session got
+// rotated mid-flow) it dies with HTTP 400 "Site ID is missing from
+// session data!" — which surfaces as the Co-Pilot tab disappearing.
+// Setting the session value here is harmless when it already exists.
+if (session_status() === PHP_SESSION_NONE) {
+    @session_start();
+}
+if (empty($_SESSION['site_id'])) {
+    $_SESSION['site_id'] = $_GET['site'] ?? 'default';
+}
+
 require_once __DIR__ . '/../../../../globals.php';
 
 use OpenEMR\Common\Acl\AclMain;
