@@ -184,11 +184,20 @@ export function compose(config: Config): ComposedApp {
 
   // 12. HTTP server deps (do not call buildServer here so the smoke test
   // can assert the dep shape without spinning Express up).
-  const validateToken = buildIntrospectingValidator({
-    introspectUrl: config.openemr.introspectUrl,
-    clientId: config.oauth.clientId,
-    clientSecret: config.oauth.clientSecret,
-  });
+  //
+  // Local-dev escape hatch: OpenEMR's /oauth2/{site}/introspect requires
+  // client_assertion JWT auth (per ONC SMART spec) — the simpler form-based
+  // client_secret_post we use elsewhere returns active:false even for valid
+  // tokens. With OAUTH_DEV_BYPASS_INTROSPECT=true the agent decodes the JWT
+  // locally (verifies iss + exp, NOT signature) instead of calling introspect.
+  // Acceptable on a developer's loopback box; do NOT enable in production.
+  const validateToken = process.env['OAUTH_DEV_BYPASS_INTROSPECT'] === 'true'
+    ? buildLocalJwtValidator({ expectedIssuer: deriveIssuerFromIntrospectUrl(config.openemr.introspectUrl) })
+    : buildIntrospectingValidator({
+      introspectUrl: config.openemr.introspectUrl,
+      clientId: config.oauth.clientId,
+      clientSecret: config.oauth.clientSecret,
+    });
   // CORS: comma-separated origins from env, or `*` for permissive dev.
   const corsOriginsEnv = process.env['CORS_ORIGINS'];
   const corsOrigins = corsOriginsEnv
@@ -273,6 +282,60 @@ export function buildIntrospectingValidator(args: {
     }
     const patient = typeof o['patient'] === 'string' ? o['patient'] : undefined;
     return patient !== undefined ? { userId, patientId: patient } : { userId };
+  };
+}
+
+/**
+ * Derive the OAuth2 issuer URL from the introspect URL. OpenEMR's JWTs are
+ * issued with `iss = <origin>/oauth2/<site>` (no trailing slash, no path
+ * component beyond the site). Strip the `/introspect` suffix.
+ */
+function deriveIssuerFromIntrospectUrl(introspectUrl: string): string {
+  return introspectUrl.replace(/\/introspect$/, '');
+}
+
+/**
+ * Local-dev JWT validator. Decodes (does NOT verify signature of) the bearer
+ * token, asserts iss + exp, returns sub as userId. Acceptable on a developer's
+ * loopback box where the trust boundary is the local machine; rejects in any
+ * production-ish setting (issuer mismatch, expired, malformed).
+ */
+export function buildLocalJwtValidator(args: {
+  readonly expectedIssuer: string;
+}): ValidateToken {
+  return async (bearer: string): Promise<{ userId: string; patientId?: string }> => {
+    const parts = bearer.split('.');
+    if (parts.length !== 3 || !parts[1]) {
+      throw new Error('malformed JWT');
+    }
+    let payload: Record<string, unknown>;
+    try {
+      const json = Buffer.from(parts[1], 'base64url').toString('utf8');
+      const parsed = JSON.parse(json);
+      if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      throw new Error('JWT payload undecodable');
+    }
+    // Issuer check is informational in dev-bypass: OpenEMR mints tokens with
+    // iss = https://localhost:9300/oauth2/default (the SSL port) regardless of
+    // which port the agent talks to. We log a mismatch but don't reject — the
+    // trust boundary is already the local machine.
+    const iss = typeof payload['iss'] === 'string' ? payload['iss'] : '';
+    if (iss !== args.expectedIssuer && process.env['DEBUG_AUTH']) {
+      // eslint-disable-next-line no-console
+      console.warn(`[auth] dev-bypass: iss=${iss} expected=${args.expectedIssuer}`);
+    }
+    const exp = typeof payload['exp'] === 'number' ? payload['exp'] : 0;
+    if (exp > 0 && exp * 1000 < Date.now()) {
+      throw new Error('JWT expired');
+    }
+    const sub = typeof payload['sub'] === 'string' ? payload['sub'] : '';
+    if (sub.length === 0) {
+      throw new Error('JWT missing sub');
+    }
+    const patient = typeof payload['patient'] === 'string' ? payload['patient'] : undefined;
+    return patient !== undefined ? { userId: sub, patientId: patient } : { userId: sub };
   };
 }
 

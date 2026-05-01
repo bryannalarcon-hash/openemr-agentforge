@@ -188,6 +188,24 @@ class Bootstrap
             $langfuseUrl = $_ENV['LANGFUSE_BASE_URL'] ?? '';
         }
 
+        // Fallback: read /etc/agentforge/copilot.env (same convention as
+        // tab.php). Mounted into the container by deploy/install-local.sh.
+        if ($langfuseUrl === '') {
+            $envFile = '/etc/agentforge/copilot.env';
+            if (is_readable($envFile)) {
+                foreach (file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+                    $line = trim($line);
+                    if ($line === '' || str_starts_with($line, '#')) {
+                        continue;
+                    }
+                    if (preg_match('/^LANGFUSE_BASE_URL=(.*)$/', $line, $m)) {
+                        $langfuseUrl = trim($m[1], '"\'');
+                        break;
+                    }
+                }
+            }
+        }
+
         if ($langfuseUrl === '') {
             return $event;
         }
