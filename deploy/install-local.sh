@@ -418,6 +418,7 @@ COPILOT_API_URL=http://localhost:3000
 ANTHROPIC_API_KEY=${EFFECTIVE_API_KEY}${anthropic_base_line}
 OAUTH_DEV_BYPASS_INTROSPECT=true
 NODE_TLS_REJECT_UNAUTHORIZED=0
+CORS_ORIGINS=http://localhost:8300,http://localhost:9300,https://localhost:9300,http://localhost:8301,http://localhost:9301,https://localhost:9301
 REDIS_URL=redis://127.0.0.1:6379
 NODE_ENV=production
 PORT=3000
