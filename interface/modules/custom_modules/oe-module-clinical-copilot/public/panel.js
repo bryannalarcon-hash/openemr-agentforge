@@ -312,6 +312,8 @@ let scheduledSoonIds = new Set();
 let pickerSearchTimeout = null;
 /** Token used to cancel the previous in-flight load when a new one starts. */
 let pickerLoadToken = 0;
+/** Guard so we only auto-reload once on session expiry per page load. */
+let sessionRecoveryAttempted = false;
 
 /**
  * Wire the patient-picker toggle, search box, and list.
@@ -390,8 +392,17 @@ async function loadPickerPatients(q) {
       let data;
       try { data = JSON.parse(text); }
       catch (e) {
-        // Common cause: session expired and OpenEMR sent the login HTML.
-        lastError = 'session likely expired (got HTML); reload the panel';
+        // OpenEMR returned HTML instead of JSON — almost always a
+        // session-expired login redirect. Auto-recover by reloading the
+        // iframe (tab.php will mint a fresh user token via the password
+        // grant on every load). User sees a brief flash, no broken UI.
+        if (!sessionRecoveryAttempted) {
+          sessionRecoveryAttempted = true;
+          console.warn('[copilot] session expired — reloading panel to recover');
+          window.location.reload();
+          return;
+        }
+        lastError = 'session expired; please reload the page';
         throw new Error(lastError);
       }
       if (myToken !== pickerLoadToken) return;
@@ -603,9 +614,24 @@ function startPatientPoller() {
 
   setInterval(async () => {
     try {
-      const resp = await fetch(pollUrl, { credentials: 'same-origin' });
+      const resp = await fetch(pollUrl, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
       if (!resp.ok) { return; }
-      const data = await resp.json();
+      const text = await resp.text();
+      let data;
+      try { data = JSON.parse(text); }
+      catch {
+        // HTML instead of JSON → session expired. Auto-recover.
+        if (!sessionRecoveryAttempted) {
+          sessionRecoveryAttempted = true;
+          console.warn('[copilot] chart-poller session expired — reloading');
+          window.location.reload();
+        }
+        return;
+      }
       const newId = String(data.fhirPatientId ?? '');
       const newName = String(data.name ?? '');
 
