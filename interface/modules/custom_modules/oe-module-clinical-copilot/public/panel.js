@@ -307,11 +307,17 @@ let scheduledSoonIds = new Set();
 // 5b. Patient picker — list + search patients the user can access
 // ─────────────────────────────────────────────────────────────────────────────
 
-let pickerLoaded = false;
 let pickerSearchTimeout = null;
+/** Token used to cancel the previous in-flight load when a new one starts. */
+let pickerLoadToken = 0;
 
 /**
  * Wire the patient-picker toggle, search box, and list.
+ *
+ * The list is reloaded on EVERY open — no caching — so a previously
+ * failed fetch (network blip, session timeout) doesn't leave the picker
+ * stuck. Concurrent loads are deduped via pickerLoadToken so the latest
+ * call wins.
  */
 function initPatientPicker() {
   const toggle = document.getElementById('patient-picker-toggle');
@@ -323,11 +329,11 @@ function initPatientPicker() {
     const open = panel.hidden;
     panel.hidden = !open;
     toggle.setAttribute('aria-expanded', String(open));
-    if (open && !pickerLoaded) {
-      loadPickerPatients('');
-      pickerLoaded = true;
+    if (open) {
+      // Always reload — gives the user a fresh + accurate view every time.
+      loadPickerPatients(search.value.trim());
+      search.focus();
     }
-    if (open) { search.focus(); }
   });
 
   search.addEventListener('input', () => {
@@ -346,17 +352,28 @@ async function loadPickerPatients(q) {
   const list = document.getElementById('patient-picker-list');
   if (!list) { return; }
 
-  const url = new URL(window.location.href);
-  // Strip params that would confuse tab.php's action router.
-  ['pid', 'iss', 'launch', 'apptId', 'code', 'state'].forEach((k) => url.searchParams.delete(k));
-  url.searchParams.set('action', 'list-patients');
-  if (q) { url.searchParams.set('q', q); } else { url.searchParams.delete('q'); }
+  // Build the URL from a stable BASE (the tab.php path), not from
+  // window.location.href which can pick up stale query state from
+  // history.replaceState calls or browser back/forward navigation.
+  const base = window.location.pathname; // e.g. /interface/.../public/tab.php
+  const params = new URLSearchParams({ action: 'list-patients' });
+  if (q) params.set('q', q);
+  const fetchUrl = `${base}?${params.toString()}`;
 
+  // Refresh scheduled-soon list in parallel so the picker rendering
+  // reflects the latest scheduled patients (an appt could have rolled
+  // out of the 1-hour window since the panel loaded).
+  void refreshScheduledSoon();
+
+  // Dedup concurrent loads — only the most recent wins.
+  const myToken = ++pickerLoadToken;
   list.innerHTML = '<li class="copilot-picker__empty">Loading…</li>';
   try {
-    const resp = await fetch(url.toString(), { credentials: 'same-origin' });
+    const resp = await fetch(fetchUrl, { credentials: 'same-origin' });
+    if (myToken !== pickerLoadToken) return; // a newer load superseded us
     if (!resp.ok) { throw new Error(`HTTP ${resp.status}`); }
     const data = await resp.json();
+    if (myToken !== pickerLoadToken) return;
     const patients = Array.isArray(data.patients) ? data.patients : [];
     if (patients.length === 0) {
       list.innerHTML = '<li class="copilot-picker__empty">No patients found.</li>';
@@ -455,7 +472,6 @@ function switchToPatient(fhirId, name) {
     panel.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
   }
-  pickerLoaded = false;
 }
 
 /**

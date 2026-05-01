@@ -553,18 +553,34 @@ body {
  * the .copilot-input-bar__hint { display: flex } class rule. Force it. */
 .copilot-input-bar__hint[hidden] { display: none !important; }
 
-/* Scheduled patient (within next hour) — teal variant of the active row. */
+/* Scheduled patient (within next hour) — readable teal on white.
+ * Uses darker teal-700 for borders/dot/badge so text + accents have
+ * proper contrast (the earlier teal-200/300 was washed out on white). */
 .copilot-picker__row--scheduled {
-  border-color: #5eead4 !important;
-  background: #f0fdfa !important;
+  border-color: #0f766e !important;   /* teal-700 */
+  border-left-width: 3px !important;
+  background: #ecfeff !important;     /* cyan-50, lighter than f0fdfa */
+  color: #134e4a !important;          /* teal-900 — text is dark, readable */
 }
 .copilot-picker__row--scheduled:hover {
-  background: #ccfbf1 !important;
-  border-color: #2dd4bf !important;
+  background: #cffafe !important;     /* cyan-100 */
+  border-color: #115e59 !important;
+}
+.copilot-picker__row--scheduled .copilot-picker__name {
+  color: #134e4a;                     /* dark teal text */
+  font-weight: 600;
 }
 .copilot-picker__row--scheduled .copilot-picker__dot {
-  background: #14b8a6;
+  background: #0f766e;
 }
+/* Scheduled badge — solid dark teal so the WHITE text reads cleanly. */
 .copilot-picker__current--scheduled {
-  background: #14b8a6;  /* teal-500 */
+  background: #0f766e;                /* teal-700 */
+  color: #fff;
+  border: 1px solid #134e4a;
+}
+.copilot-picker__list li[aria-selected="true"] .copilot-picker__current--scheduled {
+  background: #fff;
+  color: #0f766e;
+  border-color: #fff;
 }
