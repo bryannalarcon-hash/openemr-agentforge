@@ -16,12 +16,22 @@ present.**
 
 | Field            | Value                              |
 |------------------|------------------------------------|
-| Captured         | 2026-04-30 (re-captured with lang + log schemas) |
+| Captured         | 2026-05-02 (SMART launch URI baked into `dev-passgrant` client) |
 | Source           | Synthea-generated CCDA bundles     |
 | OpenEMR version  | 7.0.4 (see `version.php`)          |
-| Uncompressed     | ~25 MB                             |
-| Compressed (.gz) | ~5.3 MB                            |
+| Uncompressed     | ~50 MB                             |
+| Compressed (.gz) | ~11 MB                             |
 | Expected restore | 30–90 seconds                      |
+
+Growth from the original ~5.3 MB capture is accumulated `log_comment_encrypt`
+and `uuid_registry` data from dev usage; clinical row counts below are
+unchanged and `restore.sh`'s assertions still pass.
+
+The SMART-launchable OAuth client `zNcc0t8218kYi0Y866OgiYXaG8u1Q33y1hkyM4VEdgc`
+ships with `initiate_login_uri = http://localhost:8300/.../tab.php` so the
+"SMART Enabled Apps → Launch" button works out-of-the-box on a default local
+install. Tunneled deploys override this URL via `OPENEMR_PUBLIC_URL` in
+`install-local.sh`.
 
 ---
 

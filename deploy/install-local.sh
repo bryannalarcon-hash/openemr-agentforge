@@ -44,6 +44,12 @@ OPENEMR_URL="http://localhost:8300"
 AGENT_URL="http://localhost:3000"
 LANGFUSE_HEALTH_URL="http://localhost:3001/api/public/health"
 
+# Public-facing URL for SMART app launch / OAuth redirects. Set this to a
+# tunnel URL (localtunnel/cloudflared/ngrok) when the deploy needs to be
+# reachable from a reviewer's browser; defaults to OPENEMR_URL for pure
+# loopback use. Override via env: OPENEMR_PUBLIC_URL=https://my-tunnel.tld
+OPENEMR_PUBLIC_URL="${OPENEMR_PUBLIC_URL:-${OPENEMR_URL}}"
+
 START_TIME=$(date +%s)
 
 # ---------------------------------------------------------------------------
@@ -242,6 +248,18 @@ docker exec "${MYSQL_CONTAINER}" mariadb -uroot -proot openemr -sNe \
         mod_active=1, mod_ui_active=1, type=0;" 2>/dev/null \
     || warn "Module registration insert failed — check MySQL container."
 
+# Re-point any SMART-launchable client baked into the seed at the deploy's
+# public URL. The seed ships with http://localhost:8300/... which is correct
+# for pure-loopback installs; tunneled deploys override via OPENEMR_PUBLIC_URL.
+SEED_LAUNCH_URI="${OPENEMR_PUBLIC_URL}/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php"
+info "Pointing SMART-launchable clients at ${SEED_LAUNCH_URI}..."
+docker exec "${MYSQL_CONTAINER}" mariadb -uroot -proot openemr -sNe \
+    "UPDATE oauth_clients
+        SET initiate_login_uri = '${SEED_LAUNCH_URI}',
+            redirect_uri       = '${SEED_LAUNCH_URI}'
+      WHERE FIND_IN_SET('launch', REPLACE(scope, ' ', ',')) > 0;" 2>/dev/null \
+    || warn "SMART launch URI update failed — reviewer's Launch button may 500."
+
 # ---------------------------------------------------------------------------
 # Step 4 — Bring up Redis
 # ---------------------------------------------------------------------------
@@ -326,16 +344,28 @@ if [[ -n "${EXISTING_CLIENT}" ]]; then
 else
     info "Registering OAuth client '${OAUTH_CLIENT_ID}' via OpenEMR dynamic registration..."
 
+    # SMART app launch URL — must be publicly reachable from the reviewer's
+    # browser when the deploy is tunneled. tab.php is our launch landing page;
+    # it ignores iss/launch/aud and renders the Co-Pilot panel using the
+    # active OpenEMR session's pid (already authenticated when Launch is
+    # clicked from inside OpenEMR's "SMART Enabled Apps" card).
+    SMART_LAUNCH_URI="${OPENEMR_PUBLIC_URL}/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php"
+
+    # `launch` scope is what makes the client appear in OpenEMR's "SMART
+    # Enabled Apps" card (see SmartLaunchController::getSMARTClients).
+    SMART_SCOPE="launch openid fhirUser offline_access user/Patient.read user/Condition.read user/MedicationRequest.read user/Observation.read user/AllergyIntolerance.read user/Encounter.read user/Practitioner.read user/Appointment.read user/DocumentReference.read"
+
     REGISTRATION_RESPONSE=$(curl -fsSL \
         -H "Content-Type: application/json" \
         -d "{
             \"application_type\": \"private\",
-            \"redirect_uris\": [\"http://localhost:3000/callback\"],
-            \"client_name\": \"AgentForge Co-Pilot\",
+            \"redirect_uris\": [\"${SMART_LAUNCH_URI}\"],
+            \"initiate_login_uri\": \"${SMART_LAUNCH_URI}\",
+            \"client_name\": \"AgentForge Clinical Co-Pilot\",
             \"token_endpoint_auth_method\": \"client_secret_post\",
             \"contacts\": [\"admin@localhost\"],
-            \"scope\": \"openid api:oemr api:fhir api:port user/allergy.read user/appointment.read user/condition.read user/encounter.read user/immunization.read user/medication.read user/observation.read user/patient.read user/procedure.read\",
-            \"grant_types\": [\"client_credentials\", \"password\"],
+            \"scope\": \"${SMART_SCOPE}\",
+            \"grant_types\": [\"client_credentials\", \"password\", \"authorization_code\", \"refresh_token\"],
             \"client_id\": \"${OAUTH_CLIENT_ID}\",
             \"client_secret\": \"${OAUTH_CLIENT_SECRET}\"
         }" \
@@ -343,21 +373,20 @@ else
 
     if [[ -z "${REGISTRATION_RESPONSE}" ]]; then
         warn "Dynamic registration returned empty response — will try direct DB insert."
-        # Insert directly into the DB as a fallback
-        HASHED_SECRET=$(echo -n "${OAUTH_CLIENT_SECRET}" | openssl dgst -sha256 -binary | openssl base64 -A)
         run_db_sql "INSERT IGNORE INTO oauth_clients
             (client_id, client_secret, client_name, client_role, is_confidential,
-             redirect_uri, grant_types, scope, is_enabled, register_date,
-             skip_ehr_launch_authorization_flow)
+             redirect_uri, initiate_login_uri, grant_types, scope, is_enabled,
+             register_date, skip_ehr_launch_authorization_flow)
             VALUES (
                 '${OAUTH_CLIENT_ID}',
                 '${OAUTH_CLIENT_SECRET}',
-                'AgentForge Co-Pilot',
+                'AgentForge Clinical Co-Pilot',
                 'users',
                 1,
-                'http://localhost:3000/callback',
+                '${SMART_LAUNCH_URI}',
+                '${SMART_LAUNCH_URI}',
                 'client_credentials password authorization_code refresh_token',
-                'openid fhirUser offline_access user/Patient.read user/Condition.read user/MedicationRequest.read user/Observation.read user/AllergyIntolerance.read user/Encounter.read user/Practitioner.read user/Appointment.read user/DocumentReference.read',
+                '${SMART_SCOPE}',
                 1,
                 NOW(),
                 1
@@ -366,10 +395,15 @@ else
         info "Dynamic registration succeeded."
     fi
 
-    # Ensure the client is enabled
-    run_db_sql \
-        "UPDATE oauth_clients SET is_enabled=1 WHERE client_id='${OAUTH_CLIENT_ID}';" \
-        2>/dev/null || warn "Could not enable OAuth client in DB — may need manual step."
+    # Ensure the client is enabled and SMART-launch fields are set even if a
+    # prior run created a row with the old (pre-SMART) shape.
+    run_db_sql "UPDATE oauth_clients
+                  SET is_enabled = 1,
+                      initiate_login_uri = '${SMART_LAUNCH_URI}',
+                      redirect_uri       = '${SMART_LAUNCH_URI}',
+                      scope              = '${SMART_SCOPE}'
+                WHERE client_id = '${OAUTH_CLIENT_ID}';" 2>/dev/null \
+        || warn "Could not refresh OAuth client SMART fields in DB."
 fi
 
 # Persist secrets for idempotent re-runs
