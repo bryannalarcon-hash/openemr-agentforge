@@ -58,8 +58,9 @@ import {
   type SummaryCacheKeyParts,
 } from './eviction.ts';
 
-/** Default cadence per ARCHITECTURE §4.8 — every 30 seconds. */
-export const DEFAULT_TICK_INTERVAL_MS = 30 * 1000;
+/** Default cadence — every 60 seconds. Was 30s, reduced 2026-05-02 to halve
+ * Langfuse trace volume (prewarms were 99% of all traces). */
+export const DEFAULT_TICK_INTERVAL_MS = 60 * 1000;
 /** Default Layer-2 TTL applied to briefings warmed by the worker. */
 export const DEFAULT_BRIEFING_TTL_SECONDS = 60 * 60;
 

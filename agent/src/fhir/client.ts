@@ -26,6 +26,7 @@ import { UpstreamError } from '../types/errors.ts';
 import type { FhirClient } from '../types/fhir-client.ts';
 import type { RawBundle } from '../types/fhir.ts';
 import type { PatientId } from '../types/ids.ts';
+import type { Tracer } from '../types/observability.ts';
 
 import { assertReadOnlyMethod, ReadOnlyFhirHttpClient, type FhirHttpClient } from './http.ts';
 
@@ -34,6 +35,12 @@ export interface OpenEmrFhirClientOptions {
   readonly http?: FhirHttpClient;
   readonly baseUrl?: string;
   readonly timeoutMs?: number;
+  /**
+   * Optional tracer — when supplied, each of the 7 resource fetches in
+   * `fetchSummaryBundle` is wrapped in its own span so the Langfuse waterfall
+   * shows which resource was slow. Omit in tests/mocks.
+   */
+  readonly tracer?: Tracer;
 }
 
 /**
@@ -71,6 +78,7 @@ function wrapAsBundle(resource: unknown): RawBundle {
 
 export class OpenEmrFhirClient implements FhirClient {
   private readonly http: FhirHttpClient;
+  private readonly tracer: Tracer | undefined;
 
   constructor(options: OpenEmrFhirClientOptions) {
     if (options.http) {
@@ -83,6 +91,35 @@ export class OpenEmrFhirClient implements FhirClient {
     } else {
       throw new Error('OpenEmrFhirClient: provide either `http` or `baseUrl`');
     }
+    this.tracer = options.tracer;
+  }
+
+  /**
+   * Wrap an async resource fetch in a span if a tracer is configured;
+   * otherwise just run it. Span name is `fhir.<resourceType>` so the Langfuse
+   * waterfall shows per-resource timing for the 7-fetch summary bundle.
+   */
+  private async withResourceSpan<T>(
+    resourceType: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (this.tracer === undefined) return fn();
+    const span = this.tracer.startSpan(`fhir.${resourceType}`, {
+      resourceType,
+    });
+    const start = Date.now();
+    try {
+      const result = await fn();
+      span.setAttribute('durationMs', Date.now() - start);
+      span.setStatus('ok');
+      return result;
+    } catch (err) {
+      span.setAttribute('durationMs', Date.now() - start);
+      span.setStatus('error', err instanceof Error ? err.message : 'fhir_fetch_failed');
+      throw err;
+    } finally {
+      span.end();
+    }
   }
 
   /**
@@ -91,19 +128,20 @@ export class OpenEmrFhirClient implements FhirClient {
    * bundle so the return type is uniform across the 7 calls.
    */
   async fetchSummaryBundle(patientId: PatientId, token: string): Promise<RawBundle> {
-    // Call 1 — Patient resource (read by id, not search).
-    const patientRes = await this.http.request({
-      method: 'GET',
-      path: `Patient/${encodeURIComponent(patientId)}`,
-      token,
+    // Call 1 — Patient resource (read by id, not search). Wrapped in a
+    // per-resource span so Langfuse shows which of the 7 fetches was slow.
+    const patientBundle = await this.withResourceSpan('Patient', async () => {
+      const patientRes = await this.http.request({
+        method: 'GET',
+        path: `Patient/${encodeURIComponent(patientId)}`,
+        token,
+      });
+      if (patientRes.status === 404) {
+        throw new UpstreamError(`Patient ${patientId} not found`);
+      }
+      this.assertOk(patientRes.status, `Patient/${patientId}`);
+      return isBundle(patientRes.body) ? patientRes.body : wrapAsBundle(patientRes.body);
     });
-    if (patientRes.status === 404) {
-      throw new UpstreamError(`Patient ${patientId} not found`);
-    }
-    this.assertOk(patientRes.status, `Patient/${patientId}`);
-    const patientBundle = isBundle(patientRes.body)
-      ? patientRes.body
-      : wrapAsBundle(patientRes.body);
 
     // Calls 2–7 — search by patient. We issue them sequentially so a
     // failure short-circuits and surfaces immediately. (Sequential rather
@@ -112,7 +150,9 @@ export class OpenEmrFhirClient implements FhirClient {
     const searches: RawBundle[] = [];
     for (let i = 1; i < SUMMARY_BUNDLE_RESOURCE_TYPES.length; i++) {
       const resourceType = SUMMARY_BUNDLE_RESOURCE_TYPES[i] as string;
-      const bundle = await this.search(resourceType, { patient: patientId }, token);
+      const bundle = await this.withResourceSpan(resourceType, () =>
+        this.search(resourceType, { patient: patientId }, token),
+      );
       searches.push(bundle);
     }
 

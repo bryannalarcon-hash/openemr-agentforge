@@ -20,6 +20,7 @@
 import type { Citation, FinalAnswer } from '../types/citations.ts';
 import type { FhirClient } from '../types/fhir-client.ts';
 import type { KnowledgeAssets } from '../types/knowledge.ts';
+import type { Tracer } from '../types/observability.ts';
 import type {
   ClaimVerification,
   JudgeLlm,
@@ -47,6 +48,12 @@ export interface BuildVerifierDeps {
   readonly skipRecommendationJudge?: boolean;
   /** Pluggable wall-clock for deterministic tests. Defaults to Date.now. */
   readonly now?: () => number;
+  /**
+   * Optional tracer — when set, each per-citation verifier dispatch is wrapped
+   * in a `verify.<class>` span so Langfuse shows A/B/C breakdowns instead of
+   * one opaque verifier total.
+   */
+  readonly tracer?: Tracer;
 }
 
 /**
@@ -70,11 +77,40 @@ export class DefaultVerifier implements Verifier {
   private readonly maxJudgeTokens: number | undefined;
   private readonly skipRecommendationJudge: boolean;
   private readonly now: () => number;
+  private readonly tracer: Tracer | undefined;
 
   constructor(deps: BuildVerifierDeps = {}) {
     this.maxJudgeTokens = deps.maxJudgeTokens;
     this.skipRecommendationJudge = deps.skipRecommendationJudge ?? false;
     this.now = deps.now ?? Date.now;
+    this.tracer = deps.tracer;
+  }
+
+  /**
+   * Wrap a per-class verifier dispatch in a span so Langfuse shows A/B/C
+   * breakdowns. Span name is `verify.class-a` / `class-b` / `class-c`.
+   */
+  private async withVerifierSpan<T>(
+    verifierClass: 'A' | 'B' | 'C',
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (this.tracer === undefined) return fn();
+    const span = this.tracer.startSpan(`verify.class-${verifierClass.toLowerCase()}`, {
+      verifierClass,
+    });
+    const start = this.now();
+    try {
+      const result = await fn();
+      span.setAttribute('durationMs', this.now() - start);
+      span.setStatus('ok');
+      return result;
+    } catch (err) {
+      span.setAttribute('durationMs', this.now() - start);
+      span.setStatus('error', err instanceof Error ? err.message : 'verify_failed');
+      throw err;
+    } finally {
+      span.end();
+    }
   }
 
   async verify(answer: FinalAnswer, ctx: VerificationContext): Promise<VerificationResult> {
@@ -119,33 +155,33 @@ export class DefaultVerifier implements Verifier {
       switch (detectedClass) {
         case 'class-a-direct':
           // eslint-disable-next-line no-await-in-loop -- audit-trail order matters
-          verdict = await verifyClassA({
+          verdict = await this.withVerifierSpan('A', () => verifyClassA({
             citation,
             fhir: ctx.fhir,
             userToken: ctx.authToken,
-          });
+          }));
           break;
         case 'class-b-derived': {
           const group = groups.get(citation.claim) ?? [citation];
           // eslint-disable-next-line no-await-in-loop
-          verdict = await verifyClassB({
+          verdict = await this.withVerifierSpan('B', () => verifyClassB({
             citation,
             group,
             fhir: ctx.fhir,
             userToken: ctx.authToken,
             judgeLlm: ctx.judgeLlm,
             ...(this.maxJudgeTokens !== undefined ? { maxJudgeTokens: this.maxJudgeTokens } : {}),
-          });
+          }));
           break;
         }
         case 'class-c-rule':
           // eslint-disable-next-line no-await-in-loop
-          verdict = await verifyClassC({
+          verdict = await this.withVerifierSpan('C', () => verifyClassC({
             citation,
             knowledge: ctx.knowledge,
             fhir: ctx.fhir,
             userToken: ctx.authToken,
-          });
+          }));
           break;
       }
 

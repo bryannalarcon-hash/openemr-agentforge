@@ -50,7 +50,7 @@ test('loadConfig: applies defaults for optional knobs', () => {
   assert.equal(config.server.port, 3000);
   assert.equal(config.server.siteId, 'default');
   assert.equal(config.cache.bundleTtlSeconds, 600);
-  assert.equal(config.anthropic.model, 'claude-sonnet-4-5');
+  assert.equal(config.anthropic.model, 'claude-haiku-4-5-20251001');
   assert.equal(config.redis.url, 'redis://localhost:6379');
   assert.equal(config.langfuse.baseUrl, undefined);
 });

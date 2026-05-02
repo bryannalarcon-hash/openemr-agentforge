@@ -27,6 +27,7 @@ import {
   siteId as makeSiteId,
 } from '../../types/ids.ts';
 import { requirePrincipal } from '../middleware/auth.ts';
+import { currentRequestSpan } from '../middleware/tracing.ts';
 
 export interface ChatRoutesDeps {
   orchestrator: Orchestrator;
@@ -51,6 +52,15 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
   const newConversationId = deps.newConversationId ?? (() => `conv-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
   router.post('/chat', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    // Wall-clock at request entry — used to record TTFT (time-to-first-token)
+    // on the span when the first orchestrator event is written to the SSE
+    // stream. This is the most useful chat-UX latency metric: it covers
+    // ACL check + orchestrator boot + first LLM byte.
+    const requestStartedAt = Date.now();
+    let firstEventWritten = false;
+    let eventCount = 0;
+    const requestSpan = currentRequestSpan(req);
+
     const body = (req.body ?? {}) as ChatRequestBody;
     if (!isNonEmptyString(body.patientId)) {
       next(new NotFoundError('patientId is required'));
@@ -112,6 +122,11 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
       // on stock Node it's not present, so we feature-detect.
       const maybeFlush = (res as unknown as { flush?: () => void }).flush;
       if (typeof maybeFlush === 'function') maybeFlush.call(res);
+      eventCount++;
+      if (!firstEventWritten) {
+        firstEventWritten = true;
+        requestSpan?.setAttribute('ttftMs', Date.now() - requestStartedAt);
+      }
       return ok;
     };
 
@@ -187,6 +202,7 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
       if (!res.writableEnded) {
         res.end();
       }
+      requestSpan?.setAttribute('eventCount', eventCount);
     }
   });
 

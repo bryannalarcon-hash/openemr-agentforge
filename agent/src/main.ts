@@ -115,16 +115,22 @@ export function compose(config: Config): ComposedApp {
     clientSecret: config.oauth.clientSecret,
   });
 
-  // 4. FhirClient (read-only).
-  const fhir = new OpenEmrFhirClient({ baseUrl: config.openemr.baseUrl });
+  // 4. FhirClient (read-only). Tracer wired in so each of the 7 resource
+  // fetches in fetchSummaryBundle gets its own span in Langfuse.
+  const fhir = new OpenEmrFhirClient({
+    baseUrl: config.openemr.baseUrl,
+    tracer,
+  });
 
-  // 5. Redis + cache layer.
+  // 5. Redis + cache layer. Tracer wired so PatientContextLoader emits
+  // cache.bundle spans with cacheHit/durationMs in Langfuse.
   const cache = buildCacheLayer({
     fhir,
     acl: { resolver: httpAclResolver(config.openemr.baseUrl) },
     bundleTtlSeconds: config.cache.bundleTtlSeconds,
     projector: (raw, site) => assemblePatientBundle(raw, { site }),
     useInMemoryRedis: config.redis.useMock,
+    tracer,
   });
 
   // 6. KnowledgeAssets (S2 — pure data).
@@ -133,8 +139,9 @@ export function compose(config: Config): ComposedApp {
   // 7. Judge LLM (production Haiku).
   const judgeLlm = new HaikuJudgeLlm({ apiKey: config.anthropic.apiKey });
 
-  // 8. Verifier (S6).
-  const verifier = buildVerifier();
+  // 8. Verifier (S6). Tracer wired so each per-citation A/B/C dispatch
+  // gets its own span — Langfuse can show which class is the slow one.
+  const verifier = buildVerifier({ tracer });
 
   // 9. Tool registry (S5).
   const tools = buildToolRegistry({
@@ -191,13 +198,23 @@ export function compose(config: Config): ComposedApp {
   // tokens. With OAUTH_DEV_BYPASS_INTROSPECT=true the agent decodes the JWT
   // locally (verifies iss + exp, NOT signature) instead of calling introspect.
   // Acceptable on a developer's loopback box; do NOT enable in production.
-  const validateToken = process.env['OAUTH_DEV_BYPASS_INTROSPECT'] === 'true'
+  const useLocalJwt = process.env['OAUTH_DEV_BYPASS_INTROSPECT'] === 'true';
+  const innerValidator = useLocalJwt
     ? buildLocalJwtValidator({ expectedIssuer: deriveIssuerFromIntrospectUrl(config.openemr.introspectUrl) })
     : buildIntrospectingValidator({
       introspectUrl: config.openemr.introspectUrl,
       clientId: config.oauth.clientId,
       clientSecret: config.oauth.clientSecret,
     });
+  // Wrap in a span so auth latency shows up in Langfuse. The introspect
+  // path can be slow (extra HTTP round-trip to OpenEMR); the local-jwt
+  // path is fast (in-process decode). Both go through this span so we can
+  // compare them with one filter (authMethod).
+  const validateToken = wrapValidatorWithTracing(
+    innerValidator,
+    tracer,
+    useLocalJwt ? 'local-jwt' : 'introspect',
+  );
   // CORS: comma-separated origins from env, or `*` for permissive dev.
   const corsOriginsEnv = process.env['CORS_ORIGINS'];
   const corsOrigins = corsOriginsEnv
@@ -292,6 +309,35 @@ export function buildIntrospectingValidator(args: {
  */
 function deriveIssuerFromIntrospectUrl(introspectUrl: string): string {
   return introspectUrl.replace(/\/introspect$/, '');
+}
+
+/**
+ * Wrap a `ValidateToken` so each call emits an `auth.validate` span with
+ * the configured `authMethod` and `durationMs`. Errors are surfaced on the
+ * span as status='error' (the message is generic — bearer tokens are never
+ * embedded in span attrs).
+ */
+export function wrapValidatorWithTracing(
+  inner: ValidateToken,
+  tracer: import('./types/observability.ts').Tracer,
+  authMethod: 'introspect' | 'local-jwt',
+): ValidateToken {
+  return async (bearer: string) => {
+    const span = tracer.startSpan('auth.validate', { authMethod });
+    const start = Date.now();
+    try {
+      const principal = await inner(bearer);
+      span.setAttribute('durationMs', Date.now() - start);
+      span.setStatus('ok');
+      return principal;
+    } catch (err) {
+      span.setAttribute('durationMs', Date.now() - start);
+      span.setStatus('error', err instanceof Error ? err.message : 'auth_failed');
+      throw err;
+    } finally {
+      span.end();
+    }
+  };
 }
 
 /**

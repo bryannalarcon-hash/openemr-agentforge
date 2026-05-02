@@ -98,6 +98,8 @@ export interface BuildCacheLayerDeps {
   projector?: BundleProjector;
   /** When set, builds an in-memory Redis client (test/dev only). */
   useInMemoryRedis?: boolean;
+  /** Optional tracer — propagated into PatientContextLoader for cache.bundle spans. */
+  tracer?: import('../types/observability.ts').Tracer;
 }
 
 /**
@@ -122,6 +124,7 @@ export function buildCacheLayer(deps: BuildCacheLayerDeps): CacheLayerComponents
     audit,
     bundleTtlSeconds: deps.bundleTtlSeconds ?? DEFAULT_BUNDLE_TTL_SECONDS,
     ...(deps.projector ? { projector: deps.projector } : {}),
+    ...(deps.tracer ? { tracer: deps.tracer } : {}),
   };
   const patientContextLoader = new DefaultPatientContextLoader(loaderDeps);
 

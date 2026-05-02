@@ -35,6 +35,7 @@ import type {
   SiteId,
   UserId,
 } from '../types/ids.ts';
+import type { Tracer } from '../types/observability.ts';
 import type { AuditLog } from './audit-log.ts';
 import { DEFAULT_BUNDLE_TTL_SECONDS, RedisBundleCache } from './bundle-cache.ts';
 
@@ -50,6 +51,8 @@ export interface PatientContextLoaderDeps {
   projector?: BundleProjector;
   /** TTL applied to bundles written on cache miss. Defaults to 600s. */
   bundleTtlSeconds?: number;
+  /** Optional tracer — emits a `cache.bundle` span with `cacheHit` attribute. */
+  tracer?: Tracer;
 }
 
 export class DefaultPatientContextLoader implements PatientContextLoader {
@@ -59,6 +62,7 @@ export class DefaultPatientContextLoader implements PatientContextLoader {
   private readonly audit: AuditLog;
   private readonly projector: BundleProjector;
   private readonly bundleTtlSeconds: number;
+  private readonly tracer: Tracer | undefined;
 
   constructor(deps: PatientContextLoaderDeps) {
     this.acl = deps.acl;
@@ -67,6 +71,7 @@ export class DefaultPatientContextLoader implements PatientContextLoader {
     this.audit = deps.audit;
     this.projector = deps.projector ?? defaultProjectBundle;
     this.bundleTtlSeconds = deps.bundleTtlSeconds ?? DEFAULT_BUNDLE_TTL_SECONDS;
+    this.tracer = deps.tracer;
   }
 
   async load(args: {
@@ -86,12 +91,26 @@ export class DefaultPatientContextLoader implements PatientContextLoader {
       );
     }
 
-    // STEP 2 — cache check.
+    // STEP 2 — cache check. Wrapped in a span so cacheHit appears as a
+    // first-class metric in Langfuse (filter: cacheHit:false to surface
+    // cold-load tail latency).
+    const cacheSpan = this.tracer?.startSpan('cache.bundle', {
+      cacheLayer: 'bundle',
+    });
+    const cacheStart = Date.now();
     const cached = await this.bundleCache.get(site, patientId);
     if (cached) {
       this.audit.recordCacheHit(userId, patientId, 'bundle');
+      cacheSpan?.setAttribute('cacheHit', true);
+      cacheSpan?.setAttribute('durationMs', Date.now() - cacheStart);
+      cacheSpan?.setStatus('ok');
+      cacheSpan?.end();
       return cached;
     }
+    cacheSpan?.setAttribute('cacheHit', false);
+    cacheSpan?.setAttribute('durationMs', Date.now() - cacheStart);
+    cacheSpan?.setStatus('ok');
+    cacheSpan?.end();
 
     // STEP 3 — single-flight miss path. Concurrent loaders collapse to
     // one fetchSummaryBundle call (acceptance #9).

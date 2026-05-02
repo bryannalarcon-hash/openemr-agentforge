@@ -338,7 +338,7 @@ test('start() schedules a tick at the configured interval; stop() clears it', as
   const w = wire({ scheduler });
   try {
     await w.worker.start();
-    assert.equal(scheduledMs, 30 * 1000);
+    assert.equal(scheduledMs, 60 * 1000);
     await w.worker.stop();
     assert.equal(cleared, true);
   } finally {

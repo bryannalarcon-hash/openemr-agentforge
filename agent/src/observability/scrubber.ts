@@ -6,7 +6,8 @@
  * Allowlist (safe to include in spans):
  *   patientId, userId, siteId, appointmentId, route, model, tokensUsed,
  *   costUsd, durationMs, cacheLayer, toolName, status, cacheHit,
- *   claimClass, verificationPass
+ *   claimClass, verificationPass, ttftMs, resourceType, authMethod,
+ *   eventCount, verifierClass
  *
  * PHI deny pattern (case-insensitive):
  *   /name|dob|mrn|address|phone|email|ssn|note|content|message|prompt|completion|raw|fhir|bundle/i
@@ -21,6 +22,7 @@ export const SAFE_KEYS = new Set<string>([
   'siteId',
   'appointmentId',
   'route',
+  'method',
   'model',
   'tokensUsed',
   'costUsd',
@@ -31,6 +33,12 @@ export const SAFE_KEYS = new Set<string>([
   'cacheHit',
   'claimClass',
   'verificationPass',
+  // observability gaps closed 2026-05-02:
+  'ttftMs',          // time-to-first-token for SSE chat
+  'resourceType',    // FHIR R4 type (Patient, Condition, ...) — not PHI
+  'authMethod',      // 'introspect' | 'local-jwt'
+  'eventCount',      // # of orchestrator events emitted in a chat turn
+  'verifierClass',   // 'A' | 'B' | 'C' — sub-class of verifier
 ]);
 
 /**

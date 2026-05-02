@@ -302,6 +302,11 @@ if [[ "${WITHOUT_LANGFUSE}" == "false" ]]; then
         || die "docker compose up failed for Langfuse. Check logs with: docker compose -f deploy/langfuse/docker-compose.yml logs"
 
     wait_for_http "${LANGFUSE_HEALTH_URL}" "Langfuse" 120
+
+    # Apply 30-day TTL to ClickHouse event tables so traces don't grow
+    # unbounded. Idempotent — safe to re-run.
+    bash "${LANGFUSE_COMPOSE_DIR}/apply-ttl.sh" \
+        || warn "Could not apply ClickHouse TTL — tables will grow unbounded."
 else
     info "=== Step 5: Skipping Langfuse (--without-langfuse) ==="
 fi
