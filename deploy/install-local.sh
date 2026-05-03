@@ -46,6 +46,7 @@ AGENTFORGE_ENV_FILE="${AGENTFORGE_ENV_DIR}/copilot.env"
 OPENEMR_COMPOSE_DIR="${REPO_ROOT}/docker/development-easy"
 LANGFUSE_COMPOSE_DIR="${REPO_ROOT}/deploy/langfuse"
 AGENT_DIR="${REPO_ROOT}/agent"
+MYSQL_CONTAINER="development-easy-mysql-1"
 
 OPENEMR_URL="http://localhost:8300"
 AGENT_URL="http://localhost:3000"
@@ -336,7 +337,6 @@ fi
 # ---------------------------------------------------------------------------
 info "=== Step 6: Provisioning OAuth client credentials ==="
 
-MYSQL_CONTAINER="development-easy-mysql-1"
 OAUTH_CLIENT_FILE="${REPO_ROOT}/deploy/.local-secrets.env"
 
 run_db_sql() {
