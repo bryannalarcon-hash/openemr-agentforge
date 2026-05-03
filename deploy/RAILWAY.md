@@ -163,6 +163,64 @@ so subagents don't rediscover them the hard way:
       unstyled-content warning from OpenEMR's CSS load order. Cosmetic.
     None of these affect the chat/briefing path.
 
+16. **Langfuse v3 self-host on Railway — image-based services don't honor
+    Railway's start command override for entrypoint-script images.**
+    Discovered 2026-05-03 while standing up langfuse v3. Setting a
+    `startCommand` on a service whose source is "Docker Image" (e.g.
+    `minio/minio:latest`, `redis:7-alpine`) does NOT pass the args to the
+    image's ENTRYPOINT — Railway runs the start command as a single fused
+    arg, which an `exec "$@"` style entrypoint then runs as one argument.
+    Net effect: minio prints `--help` and exits, redis ignores
+    `--requirepass`. The fix that worked: switch the service source from
+    IMAGE to Dockerfile-build (via Railway agent's `updateServiceTool`),
+    put a tiny Dockerfile at `deploy/langfuse-railway/<service>/Dockerfile`
+    that `FROM`s the upstream image and bakes the right `CMD` (with
+    `ENTRYPOINT []` to clear the upstream entrypoint), then `cd` into that
+    subdir and run `railway up . --service <name> --path-as-root --detach`.
+    Without `--path-as-root`, `railway up` from a subdir of a linked Railway
+    project uploads the project root, which then matches the openemr
+    Dockerfile and deploys OpenEMR Apache into the wrong service. Confirmed
+    working for `langfuse-minio` and `langfuse-redis`. Same pattern can be
+    reused for any future image-based Railway service that needs CMD
+    overrides.
+
+17. **MinIO bucket bootstrap baked into the Dockerfile.** Langfuse v3 will
+    accept ingestion events but fail to persist them if its S3 buckets
+    (`langfuse`, `langfuse-media`) don't exist. The local docker-compose
+    runs a one-shot `langfuse-minio-init` container that uses `mc` to create
+    them; on Railway there's no equivalent depends_on / init container
+    pattern. Workaround: the `deploy/langfuse-railway/minio/Dockerfile` `CMD`
+    runs `minio server` in the background, polls until ready via `mc`, calls
+    `mc mb --ignore-existing` for both buckets, then `wait $MINIO_PID`.
+    Idempotent — buckets persist on the volume so re-runs are no-ops.
+    Without this fix, langfuse-web logs flood with
+    `Failed to upload JSON to S3 ... AggregateError: internalConnectMultiple`
+    and zero traces ever materialize in the UI even though events are
+    received.
+
+18. **Railway agent (`railway agent -p ...`) is more capable than the CLI.**
+    The CLI 4.44 cannot set start commands, attach volumes, or change a
+    service's source type from IMAGE to Dockerfile-build. The Railway Agent
+    chat (which uses the same auth) CAN do all of these via internal
+    `updateServiceTool` / `createVolumeTool` etc. When the CLI says "you
+    must use the dashboard", try `railway agent -p "<request>" -s <service>`
+    first. Confirmed working for: setting start commands, mounting volumes,
+    changing IMAGE → Dockerfile source, fetching deploy logs by ID,
+    triggering fresh deploys.
+
+19. **Headless Langfuse bootstrap via `LANGFUSE_INIT_*`.** Langfuse v3 supports
+    creating the org / project / API key on first boot if you set
+    `LANGFUSE_INIT_USER_EMAIL`, `LANGFUSE_INIT_USER_PASSWORD`,
+    `LANGFUSE_INIT_USER_NAME`, `LANGFUSE_INIT_ORG_ID`,
+    `LANGFUSE_INIT_ORG_NAME`, `LANGFUSE_INIT_PROJECT_ID`,
+    `LANGFUSE_INIT_PROJECT_NAME`, `LANGFUSE_INIT_PROJECT_PUBLIC_KEY`,
+    `LANGFUSE_INIT_PROJECT_SECRET_KEY` on the langfuse-web service before
+    first boot. The PK/SK can be any opaque string (we used
+    `pk-lf-<hex>` / `sk-lf-<hex>`). After boot, those keys are immediately
+    valid against `/api/public/...` and can be wired into the agent
+    without any UI signup. This deprecates the previous
+    "create keys via UI then wire them up" step in this doc.
+
 15. **CRYPTO BLOCKER after redeploy: drive keys ≠ DB keys.**
     Discovered 2026-05-03 immediately after
     `railway redeploy --service openemr` (triggered to pick up
@@ -222,7 +280,16 @@ Tracks what's done so a resuming subagent doesn't redo work:
 - ✅ Apply overnight schedule extender against Railway MySQL — done in prior turn (24h cover 2026-05-03 → 2026-05-22)
 - ✅ `agent` service deployed at `https://agent-production-23fe.up.railway.app` (`/health` returns `{"status":"ok"}`)
 - ✅ `COPILOT_API_URL=https://agent-production-23fe.up.railway.app` set on openemr; openemr redeployed
-- ⏳ `langfuse` service created with image `langfuse/langfuse:latest` + Postgres + secrets, public domain `https://langfuse-production-90be.up.railway.app` — first-boot keys still need to be created via UI; agent left in NoOpTracer mode (no `LANGFUSE_BASE_URL` set)
+- ✅ **Langfuse v3 self-hosted, fully wired** (2026-05-03). Six-service stack:
+  - `langfuse` (web, image `langfuse/langfuse:latest`) — public at https://langfuse-production-90be.up.railway.app
+  - `langfuse-worker` (image `langfuse/langfuse-worker:3`) — internal-only
+  - `langfuse-clickhouse` (image `clickhouse/clickhouse-server:24.3-alpine`, 5GB volume on `/var/lib/clickhouse`)
+  - `langfuse-redis` (Dockerfile-built from `redis:7-alpine`, `--requirepass` baked, 1GB volume on `/data`)
+  - `langfuse-minio` (Dockerfile-built from `minio/minio:latest`, bucket-init baked into CMD, 5GB volume on `/data`)
+  - Reuses existing `Postgres` plugin for langfuse metadata DB (langfuse v3 added its own tables alongside whatever was there).
+  - Headless bootstrap via `LANGFUSE_INIT_*` vars on `langfuse` web — first boot creates org `agentforge`, project `agentforge-copilot`, user `admin@agentforge.local`, and PK/SK pair. No UI signup needed.
+  - Agent wired with `LANGFUSE_BASE_URL=http://langfuse.railway.internal:3000` + the headless PK/SK. Agent startup logs show `tracing=true`.
+  - Smoke 2/2 against live URL re-verified post-langfuse → 6 traces (`prewarm.tick`, `http POST /chat`, briefing GETs) visible in `/api/public/traces` within ~30s.
 - ✅ Crypto blocker resolved by shipping seed-matching drive keys (commit `7b1a37ca6`). The keys now live at `deploy/seed/drive-keys/{sevena,sevenb}` and the openemr Dockerfile copies them to `/usr/local/share/openemr-seed-drive-keys/`. `init-sites.sh` overlays them into the live volume on boot when `SEED_DRIVE_KEYS=1` (set on the openemr service). The previous `WIPE_DRIVE_KEYS=1` is now `0` (the wipe path is documented but the overlay is the working approach — wiping forces regeneration which still fails the round-trip against the existing seed config.php).
 - ✅ Co-pilot module shipped in image (commit `2110d075d`) + `.railwayignore` whitelist allows it through (commits `4632a04e0`, `68b00bfe8`).
 - ✅ tab.php compatibility fixes for older OpenEMR API surface (commits `52914be28` for `OEGlobalsBag::getWebRoot`, `11430046f` for `SessionWrapperFactory::getActiveSession`).
