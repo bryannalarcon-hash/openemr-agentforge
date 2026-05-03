@@ -32,6 +32,15 @@ COPY --chmod=755 deploy/init-sites.sh /usr/local/bin/init-sites.sh
 # Demo-data seeder + repro test (run via `railway shell --service openemr` post-deploy)
 COPY contrib/util/demo /var/www/localhost/htdocs/openemr/contrib/util/demo
 
+# Clinical Co-Pilot custom module (panel.html, panel.js, tab.php, Bootstrap.php,
+# token.php, etc). Without this overlay the openemr image is the stock upstream
+# image — `/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php`
+# 404s and the smoke test fails. The seed dump's `modules` table has the row
+# enabling the module; init-sites.sh's volume seed picks up sites/ but NOT
+# this interface/ overlay, so we need an explicit COPY here.
+COPY interface/modules/custom_modules/oe-module-clinical-copilot \
+     /var/www/localhost/htdocs/openemr/interface/modules/custom_modules/oe-module-clinical-copilot
+
 # Seed-matching drive crypto keys. The seed SQL dump carries a `keys` table
 # whose values were generated against THESE specific drive key files; without
 # overlaying them, CryptoGen's drive-vs-DB compatibility check fails and
