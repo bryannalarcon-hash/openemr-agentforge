@@ -5,6 +5,10 @@ co-pilot** as a first-class tab inside the EHR, plus a self-hosted
 [Langfuse](https://langfuse.com/) observability stack so every LLM call is
 traceable and PHI-scrubbed.
 
+**Live demo:** [openemr-production-2bd3.up.railway.app](https://openemr-production-2bd3.up.railway.app)
+(login `admin` / `pass`; Co-Pilot tab is in the **Misc** menu).
+Deployment walkthrough: [`deploy/RAILWAY.md`](deploy/RAILWAY.md).
+
 This README covers **only** the AgentForge additions. For installing OpenEMR
 itself (Composer setup, the web installer, production deployment, contributor
 guidelines, code style, etc.) see [README_OG.md](README_OG.md).
@@ -118,10 +122,14 @@ safe. Steps in order:
    langfuse/docker-compose.yml`. Six services with headless bootstrap via
    `LANGFUSE_INIT_*` env vars; admin user is `admin@local.host` / `password`.
 6. **OAuth client** — provision an OpenEMR `oauth_clients` row for the agent's
-   password-grant token mint. Idempotent via `ON DUPLICATE KEY UPDATE`.
+   SMART Backend Services system-token mints (JWT-asserted client_credentials),
+   plus a separate user-flow client. Idempotent via `ON DUPLICATE KEY UPDATE`.
+   The agent generates its own RSA keypair; the public JWKS is exposed at
+   `agent:3000/.well-known/jwks.json` and registered against the system client.
 7. **`/etc/agentforge/copilot.env`** — write the agent's runtime env (OAuth
-   creds + API key + Langfuse keys + bypass flags). Mode 600, root-owned. Also
-   `docker cp`'d into the OpenEMR container so PHP can read it.
+   creds + Anthropic API key + HMAC bridge secret + Langfuse keys). Mode 600,
+   root-owned. Also `docker cp`'d into the OpenEMR container so `tab.php` can
+   read it for the per-user JWT mint that bridges OpenEMR session → agent.
 8. **Agent build + start** — `npm install` + typecheck + launch via
    `nohup node --experimental-strip-types src/main.ts &`. PID written to
    `/tmp/agent.pid`, logs to `/tmp/agent.log`.
@@ -198,28 +206,35 @@ bash deploy/uninstall-local.sh && bash deploy/install-local.sh --api-key=sk-ant-
 │   └── Misc → Clinical Co-Pilot                      │
 │        └── iframe → tab.php → panel.html + panel.js │
 └──────────────┬──────────────────────────────────────┘
-               │  POST /chat (SSE), Authorization: Bearer <jwt>
+               │  POST /chat (SSE), Authorization: Bearer <HMAC-JWT>
                ▼
 ┌─────────────────────────────────────────────────────┐
 │  Agent service  (node, port 3000)                   │
-│   • Auth: bearer-token validation                   │
-│   • Orchestrator: tool-using loop with Anthropic    │
-│   • Cache: Redis bundle + conversation stores       │
-│   • Tracer: Langfuse SDK                            │
+│   • Auth: HMAC JWT verify (PHP↔agent shared secret) │
+│   • Orchestrator: tool-using loop, Option B SFA     │
+│     enforcement (force submit_final_answer +        │
+│     1 revision round + hard refusal on skip)        │
+│   • Verifier: 3-class dispatcher (A literal /       │
+│     B semantic LLM judge / C dose rules);           │
+│     Class B batched into 1 judge call per chat      │
+│   • Cache: Redis L1 bundle + L2 summary, prewarmed  │
+│   • Tracer: Langfuse SDK with per-trace sampling    │
 └──────┬───────────────────────────┬──────────────────┘
-       │ FHIR R4                   │ Trace + generations
+       │ FHIR R4 + system token    │ Trace + generations
        ▼                           ▼
 ┌──────────────────┐       ┌────────────────────────┐
-│  OpenEMR         │       │  Langfuse stack        │
+│  OpenEMR         │       │  Langfuse v3 stack     │
 │  :8300 / :9300   │       │  :3001                 │
 │  + MariaDB       │       │  + postgres + clickhouse│
 └──────────────────┘       │  + redis + minio       │
+                           │  + worker              │
                            └────────────────────────┘
 ```
 
 For the full design — subsystem boundaries, eval cases, security model, the
-observability/PHI story — see the planning docs (gitignored locally,
-`PRD.md` / `report-agent.md`).
+verification story, the observability/PHI scrubber — see [`ARCHITECTURE.md`](ARCHITECTURE.md),
+[`AUDIT.md`](AUDIT.md), [`USERS.md`](USERS.md), [`COSTS.md`](COSTS.md), and
+[`PRD.md`](PRD.md).
 
 ---
 
