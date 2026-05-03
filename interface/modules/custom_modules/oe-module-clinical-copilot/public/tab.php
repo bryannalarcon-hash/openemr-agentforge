@@ -49,7 +49,12 @@ if (!AclMain::aclCheckCore('patients', 'demo')) {
     exit;
 }
 
-$webRoot  = OEGlobalsBag::getInstance()->getWebRoot();
+// Use $GLOBALS['webroot'] directly. OEGlobalsBag::getWebRoot() only exists
+// in our fork's master OpenEMR source — the deployed openemr/openemr:latest
+// base image is slightly older and lacks the method, which 500'd tab.php
+// on Railway. globals.php (loaded above) always populates $GLOBALS['webroot']
+// regardless of OpenEMR version.
+$webRoot  = (string) ($GLOBALS['webroot'] ?? '');
 $fhirBase = $webRoot . '/apis/default/fhir';
 $pid      = (int) ($_SESSION['pid'] ?? $GLOBALS['pid'] ?? 0);
 
