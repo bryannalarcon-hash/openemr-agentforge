@@ -62,24 +62,71 @@ $pid      = (int) ($_SESSION['pid'] ?? $GLOBALS['pid'] ?? 0);
  * We don't filter by provider — admin/dev sees all appointments;
  * tighten to `pc_aid = ?` once user→provider mapping is wired.
  */
-function nextScheduledWithinOneHour(): ?array
+/**
+ * Find the most relevant scheduled appointment for the panel.
+ *
+ * Priority:
+ *   1. An in-progress appointment (started within the last 30min and still
+ *      running per pc_endTime). This becomes 'source=scheduled' and pins
+ *      the panel through endsAt.
+ *   2. The next upcoming appointment within the prewarm window (3h ahead).
+ *      'source=upcoming' — panel pins them and shows a countdown to start.
+ *   3. null — no relevant appointment.
+ */
+function nextScheduledWithinOneHour(?int $afterPid = null): ?array
 {
-    // Lookback 30 min so an in-progress appointment that started a few
-    // minutes ago still pins the panel (a clinician opening the panel
-    // 10 min into their visit should still see the briefing).
-    $row = sqlQueryNoLog(
+    $now = time();
+    // Pull a window of candidate appointments (in-progress + next 3h).
+    $rows = sqlStatementNoLog(
         "SELECT pc_pid, pc_eventDate, pc_startTime, pc_endTime, pc_duration, uuid
          FROM openemr_postcalendar_events
          WHERE pc_pid IS NOT NULL AND pc_pid != ''
            AND TIMESTAMP(pc_eventDate, pc_startTime) BETWEEN
                  DATE_SUB(NOW(), INTERVAL 30 MINUTE)
-             AND DATE_ADD(NOW(), INTERVAL 1 HOUR)
-         ORDER BY pc_eventDate ASC, pc_startTime ASC
-         LIMIT 1"
+             AND DATE_ADD(NOW(), INTERVAL 3 HOUR)
+         ORDER BY pc_eventDate ASC, pc_startTime ASC"
     );
-    if (!is_array($row) || empty($row['pc_pid'])) {
+    $candidates = [];
+    while ($r = sqlFetchArray($rows)) {
+        $candidates[] = $r;
+    }
+    if (empty($candidates)) {
         return null;
     }
+
+    // Pick the first IN-PROGRESS appointment (start <= now < end).
+    foreach ($candidates as $r) {
+        if ($afterPid !== null && (int) $r['pc_pid'] === $afterPid) continue;
+        $startsTs = strtotime((string) $r['pc_eventDate'] . ' ' . (string) $r['pc_startTime']);
+        $endsTs = $startsTs + 30 * 60;
+        if (!empty($r['pc_endTime']) && $r['pc_endTime'] !== $r['pc_startTime']) {
+            $endsTs = strtotime((string) $r['pc_eventDate'] . ' ' . (string) $r['pc_endTime']);
+        } elseif (!empty($r['pc_duration'])) {
+            $endsTs = $startsTs + (int) $r['pc_duration'];
+        }
+        if ($startsTs <= $now && $now < $endsTs) {
+            return _formatScheduleResult($r, $startsTs, $endsTs, 'scheduled');
+        }
+    }
+    // Otherwise pick the next UPCOMING appointment (start > now).
+    foreach ($candidates as $r) {
+        if ($afterPid !== null && (int) $r['pc_pid'] === $afterPid) continue;
+        $startsTs = strtotime((string) $r['pc_eventDate'] . ' ' . (string) $r['pc_startTime']);
+        if ($startsTs > $now) {
+            $endsTs = $startsTs + 30 * 60;
+            if (!empty($r['pc_endTime']) && $r['pc_endTime'] !== $r['pc_startTime']) {
+                $endsTs = strtotime((string) $r['pc_eventDate'] . ' ' . (string) $r['pc_endTime']);
+            } elseif (!empty($r['pc_duration'])) {
+                $endsTs = $startsTs + (int) $r['pc_duration'];
+            }
+            return _formatScheduleResult($r, $startsTs, $endsTs, 'upcoming');
+        }
+    }
+    return null;
+}
+
+function _formatScheduleResult(array $row, int $startsTs, int $endsTs, string $kind): array
+{
     $apptUuid = '';
     $u = $row['uuid'] ?? '';
     if (is_string($u) && strlen($u) === 16) {
@@ -89,19 +136,12 @@ function nextScheduledWithinOneHour(): ?array
     } elseif (is_string($u)) {
         $apptUuid = $u;
     }
-    // endsAt: prefer pc_endTime when populated, else startsAt + pc_duration.
-    $startsTs = strtotime((string) $row['pc_eventDate'] . ' ' . (string) $row['pc_startTime']);
-    $endsTs = $startsTs + 30 * 60; // sane default of 30min
-    if (!empty($row['pc_endTime']) && $row['pc_endTime'] !== $row['pc_startTime']) {
-        $endsTs = strtotime((string) $row['pc_eventDate'] . ' ' . (string) $row['pc_endTime']);
-    } elseif (!empty($row['pc_duration'])) {
-        $endsTs = $startsTs + (int) $row['pc_duration'];
-    }
     return [
         'pid' => (int) $row['pc_pid'],
         'startsAt' => date('Y-m-d H:i:s', $startsTs),
         'endsAt'   => date('Y-m-d H:i:s', $endsTs),
         'apptUuid' => $apptUuid,
+        'kind'     => $kind, // 'scheduled' (in-progress) or 'upcoming'
     ];
 }
 
@@ -254,7 +294,10 @@ if (($_GET['action'] ?? '') === 'initial-patient') {
         $upcoming = nextScheduledWithinOneHour();
         if ($upcoming !== null) {
             $resolved = resolvePatient($upcoming['pid']);
-            $source = 'scheduled';
+            // 'scheduled' = appointment is in progress now (panel pins through endsAt).
+            // 'upcoming' = future appointment within prewarm window (panel pins
+            // and shows countdown until startsAt).
+            $source = $upcoming['kind'] ?? 'scheduled';
             $startsAt = $upcoming['startsAt'];
             $apptUuid = $upcoming['apptUuid'] ?? '';
             if (!empty($upcoming['endsAt'])) {
@@ -265,6 +308,28 @@ if (($_GET['action'] ?? '') === 'initial-patient') {
     $resolved['source'] = $source;
     if ($startsAt !== '') { $resolved['startsAt'] = $startsAt; }
     if ($apptUuid !== '') { $resolved['apptUuid'] = $apptUuid; }
+    echo json_encode($resolved);
+    exit;
+}
+
+// JSON: returns the next scheduled appointment AFTER a given pid. Used by
+// panel.js to auto-advance to the next patient when the current
+// appointment ends. ?afterPid=N excludes pid=N from the result.
+if (($_GET['action'] ?? '') === 'next-scheduled') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('Pragma: no-cache');
+    $afterPid = isset($_GET['afterPid']) ? (int) $_GET['afterPid'] : null;
+    $upcoming = nextScheduledWithinOneHour($afterPid);
+    if ($upcoming === null) {
+        echo json_encode(['empty' => true]);
+        exit;
+    }
+    $resolved = resolvePatient($upcoming['pid']);
+    $resolved['source'] = $upcoming['kind'] ?? 'upcoming';
+    $resolved['startsAt'] = $upcoming['startsAt'];
+    $resolved['endsAt'] = $upcoming['endsAt'];
+    $resolved['apptUuid'] = $upcoming['apptUuid'];
     echo json_encode($resolved);
     exit;
 }

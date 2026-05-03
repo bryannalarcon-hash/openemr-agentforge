@@ -277,18 +277,27 @@ async function loadInitialPatient() {
       if (newApptId) {
         APPT_ID = newApptId;
       }
-      if (patientSource === 'scheduled') {
+      if (patientSource === 'scheduled' || patientSource === 'upcoming') {
         const at = String(data.startsAt ?? '').slice(11, 16);
-        pendingSystemNote = at
+        pendingSystemNote = patientSource === 'upcoming'
           ? `Loaded ${newName} — your next appointment at ${at}`
-          : `Loaded ${newName} — your next scheduled appointment`;
+          : `Loaded ${newName} — visit in progress (started ${at})`;
         // Pin this patient as 'current' through the appointment window.
         // The poller honors this and ignores chart-changes until endsAt.
         const endsAtIso = String(data.endsAt ?? '');
+        const startsAtIso = String(data.startsAt ?? '');
         if (endsAtIso) {
-          const endsAtMs = new Date(endsAtIso.replace(' ', 'T') + 'Z').getTime();
+          const endsAtMs = parseLocalTimestamp(endsAtIso);
+          const startsAtMs = parseLocalTimestamp(startsAtIso);
           if (Number.isFinite(endsAtMs) && endsAtMs > Date.now()) {
-            scheduledPin = { fhirId: newId, endsAt: endsAtMs };
+            scheduledPin = {
+              fhirId: newId,
+              pid: Number(data.pid) || null,
+              startsAt: startsAtMs,
+              endsAt: endsAtMs,
+              kind: patientSource,
+            };
+            startCountdownTicker();
           }
         }
       }
@@ -605,23 +614,120 @@ function showGreeting() {
 
 /**
  * Update the header label to reflect the currently-selected patient (or
- * "no patient" if none is open).
+ * "no patient" if none is open). When a scheduled-pin is active, append
+ * a countdown ("· starts in 23m" before appt, "· ends in 8m" after).
  */
 function updatePatientHeader() {
   const statusText = document.getElementById('status-text');
   if (!statusText) { return; }
   let prefix;
   if (userPickerOverride) prefix = 'Manual';
-  else if (patientSource === 'scheduled') prefix = 'Scheduled';
+  else if (patientSource === 'upcoming') prefix = 'Next';
+  else if (patientSource === 'scheduled') prefix = 'In visit';
   else if (patientSource === 'chart') prefix = 'Active';
   else prefix = 'Active';
+
+  let countdown = '';
+  if (scheduledPin !== null && scheduledPin.fhirId === PATIENT_ID) {
+    const now = Date.now();
+    if (scheduledPin.startsAt && now < scheduledPin.startsAt) {
+      countdown = ' · starts in ' + formatDuration(scheduledPin.startsAt - now);
+    } else if (scheduledPin.endsAt && now < scheduledPin.endsAt) {
+      countdown = ' · ends in ' + formatDuration(scheduledPin.endsAt - now);
+    }
+  }
+
   if (PATIENT_ID && PATIENT_NAME) {
-    statusText.textContent = `${prefix}: ${PATIENT_NAME}`;
+    statusText.textContent = `${prefix}: ${PATIENT_NAME}${countdown}`;
   } else if (PATIENT_ID) {
-    statusText.textContent = `${prefix} (id: ${PATIENT_ID.slice(0, 8)}…)`;
+    statusText.textContent = `${prefix} (id: ${PATIENT_ID.slice(0, 8)}…)${countdown}`;
   } else {
     statusText.textContent = 'No patient — pick one or open a chart';
   }
+}
+
+/** Format a millisecond delta as "23m" or "1h 4m". */
+function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const totalMin = Math.max(1, Math.round(ms / 60000));
+  if (totalMin < 60) return `${totalMin}m`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+/**
+ * Parse a 'YYYY-MM-DD HH:MM:SS' timestamp from the server (UTC) into ms.
+ * The server emits these via PHP date() which uses the server's TZ; we
+ * treat them as UTC because the openemr container runs UTC.
+ */
+function parseLocalTimestamp(s) {
+  if (!s) return NaN;
+  // Accept both ISO and 'YYYY-MM-DD HH:MM:SS' shapes.
+  const iso = s.includes('T') ? s : s.replace(' ', 'T');
+  // Server is UTC — append Z if no timezone specified.
+  const withTz = /[zZ]|[+\-]\d{2}:?\d{2}$/.test(iso) ? iso : iso + 'Z';
+  return new Date(withTz).getTime();
+}
+
+/** One-second ticker for the countdown display. Started lazily by the pin. */
+let countdownTickerHandle = null;
+function startCountdownTicker() {
+  if (countdownTickerHandle !== null) return;
+  countdownTickerHandle = setInterval(() => {
+    if (scheduledPin === null) {
+      clearInterval(countdownTickerHandle);
+      countdownTickerHandle = null;
+      return;
+    }
+    updatePatientHeader();
+  }, 30 * 1000); // 30s — minutes-resolution display, no need to tick faster
+}
+
+/**
+ * Pin expired — query for the next scheduled patient and switch to them.
+ * Returns true when an advance happened, false when no next patient.
+ */
+async function advanceToNextScheduled(afterPid) {
+  const url = new URL(window.location.href);
+  ['pid', 'iss', 'launch', 'apptId', 'code', 'state'].forEach((k) => url.searchParams.delete(k));
+  url.searchParams.set('site', 'default');
+  url.searchParams.set('action', 'next-scheduled');
+  if (afterPid !== null && afterPid !== undefined) {
+    url.searchParams.set('afterPid', String(afterPid));
+  }
+  let data;
+  try {
+    const resp = await fetch(url.toString(), { credentials: 'same-origin' });
+    if (!resp.ok) return false;
+    data = await resp.json();
+  } catch { return false; }
+  if (!data || data.empty) return false;
+  const newId = String(data.fhirPatientId ?? '');
+  if (!newId) return false;
+  PATIENT_ID = newId;
+  PATIENT_NAME = String(data.name ?? '');
+  patientSource = String(data.source ?? 'upcoming');
+  if (data.apptUuid) APPT_ID = String(data.apptUuid);
+  const startsAtMs = parseLocalTimestamp(String(data.startsAt ?? ''));
+  const endsAtMs = parseLocalTimestamp(String(data.endsAt ?? ''));
+  if (Number.isFinite(endsAtMs) && endsAtMs > Date.now()) {
+    scheduledPin = {
+      fhirId: newId,
+      pid: Number(data.pid) || null,
+      startsAt: startsAtMs,
+      endsAt: endsAtMs,
+      kind: patientSource,
+    };
+    startCountdownTicker();
+  }
+  updatePatientHeader();
+  appendSystemNote(`Advancing to next: ${PATIENT_NAME}`);
+  // Briefing for the new patient.
+  if (PATIENT_ID && APPT_ID) {
+    fetchBriefing().catch(() => undefined);
+  }
+  return true;
 }
 
 // State for the chart-poller. The poller's job is to MIRROR OpenEMR's
@@ -677,15 +783,19 @@ function startPatientPoller() {
 
       // If a scheduled patient is pinned through their appointment
       // window, ignore chart-change pressure until the pin expires.
-      // After endsAt, release the pin and let the chart-follow logic
-      // resume on the NEXT tick.
+      // When endsAt passes, try to advance to the next scheduled
+      // patient before falling back to chart-follow.
       if (scheduledPin !== null) {
         if (Date.now() < scheduledPin.endsAt && scheduledPin.fhirId === PATIENT_ID) {
           // Still inside the appointment window — keep pinned.
           return;
         }
-        // Expired or no longer the current patient — release.
+        // Pin expired — try to advance to the next scheduled patient.
+        const advanced = await advanceToNextScheduled(scheduledPin.pid ?? null);
         scheduledPin = null;
+        if (advanced) {
+          return;
+        }
       }
 
       // If the user has manually picked a patient via the picker, only
