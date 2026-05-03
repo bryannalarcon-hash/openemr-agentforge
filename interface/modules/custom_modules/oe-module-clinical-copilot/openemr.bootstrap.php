@@ -28,6 +28,34 @@ $classLoader->registerNamespaceIfNotExists(
     __DIR__ . DIRECTORY_SEPARATOR . 'src'
 );
 
-$eventDispatcher = OEGlobalsBag::getInstance()->getKernel()->getEventDispatcher();
-$bootstrap = new Bootstrap($eventDispatcher);
-$bootstrap->subscribeToEvents();
+// Resolve the EventDispatcher in a version-tolerant way. Our fork's master
+// OpenEMR exposes `OEGlobalsBag::getKernel()` (returns the Symfony kernel),
+// but the deployed openemr/openemr:latest base image is slightly older and
+// doesn't have that method — same gap as `getWebRoot()` / `getActiveSession()`.
+//
+// Try in order:
+//   1. OEGlobalsBag::getInstance()->getKernel()->getEventDispatcher() (fork)
+//   2. $GLOBALS['kernel']->getEventDispatcher()                       (older OpenEMR)
+$eventDispatcher = null;
+$bag = OEGlobalsBag::getInstance();
+if (method_exists($bag, 'getKernel')) {
+    $kernel = $bag->getKernel();
+    if ($kernel !== null && method_exists($kernel, 'getEventDispatcher')) {
+        $eventDispatcher = $kernel->getEventDispatcher();
+    }
+}
+if ($eventDispatcher === null && isset($GLOBALS['kernel']) && method_exists($GLOBALS['kernel'], 'getEventDispatcher')) {
+    $eventDispatcher = $GLOBALS['kernel']->getEventDispatcher();
+}
+
+// If the EventDispatcher is unavailable, skip the subscriber wiring rather
+// than 500'ing on globals.php load. The Co-Pilot tab.php URL still works
+// (it's just a direct PHP script under interface/modules/) — only the
+// auto-injected Misc menu entry is lost. Caller can still open the panel
+// via direct URL or via OpenEMR's native module-launcher.
+if ($eventDispatcher !== null) {
+    $bootstrap = new Bootstrap($eventDispatcher);
+    $bootstrap->subscribeToEvents();
+} else {
+    error_log('[copilot] no EventDispatcher available — menu entries skipped (panel still works via direct URL)');
+}
