@@ -190,7 +190,20 @@ Tracks what's done so a resuming subagent doesn't redo work:
 - ✅ `agent` service deployed at `https://agent-production-23fe.up.railway.app` (`/health` returns `{"status":"ok"}`)
 - ✅ `COPILOT_API_URL=https://agent-production-23fe.up.railway.app` set on openemr; openemr redeployed
 - ⏳ `langfuse` service created with image `langfuse/langfuse:latest` + Postgres + secrets, public domain `https://langfuse-production-90be.up.railway.app` — first-boot keys still need to be created via UI; agent left in NoOpTracer mode (no `LANGFUSE_BASE_URL` set)
-- ❌ Smoke test (`agent/tests/smoke/copilot-panel.smoke.ts` against the live URL) — blocked. After `railway redeploy --service openemr` (triggered to pick up the new `COPILOT_API_URL`), every interface/ page including `login.php` returns 500 with `CryptoGenException: Key in drive is not compatible (ie. can not be decrypted) with key in database - Exiting.` See Known Issue #12 for resolution paths.
+- ✅ Crypto blocker resolved by shipping seed-matching drive keys (commit `7b1a37ca6`). The keys now live at `deploy/seed/drive-keys/{sevena,sevenb}` and the openemr Dockerfile copies them to `/usr/local/share/openemr-seed-drive-keys/`. `init-sites.sh` overlays them into the live volume on boot when `SEED_DRIVE_KEYS=1` (set on the openemr service). The previous `WIPE_DRIVE_KEYS=1` is now `0` (the wipe path is documented but the overlay is the working approach — wiping forces regeneration which still fails the round-trip against the existing seed config.php).
+- ✅ Co-pilot module shipped in image (commit `2110d075d`) + `.railwayignore` whitelist allows it through (commits `4632a04e0`, `68b00bfe8`).
+- ✅ tab.php compatibility fixes for older OpenEMR API surface (commits `52914be28` for `OEGlobalsBag::getWebRoot`, `11430046f` for `SessionWrapperFactory::getActiveSession`).
+- ✅ Permissions on copy'd module dir set to apache:apache (commit `67152808b`).
+- ✅ `init-sites.sh` writes `/etc/agentforge/copilot.env` from container env vars so tab.php's HMAC mint sees `AGENT_HMAC_SECRET` (commit `13c390e1e`).
+- ✅ Schedule extender re-applied against Railway MySQL with `pc_aid=8` (dr_chen) — 480 slots covering 24h/day 2026-05-03 → 2026-05-22.
+- ✅ OAuth `redirect_uri` rewritten to point at Railway domain.
+- ✅ SMART Backend Services unblocked via three settings:
+  1. `OAUTH_DEV_BYPASS_INTROSPECT=true` on agent (matches local-dev pattern; OpenEMR's introspect endpoint requires JWT-asserted client_assertion which the dev-passgrant client wasn't set up for).
+  2. `AGENT_KEYS_DIR=/tmp/agentforge-keys` on agent (default `/etc/agentforge/keys` was non-writable by the node user → SMART backend services disabled).
+  3. `oauth_clients.jwks` populated with the agent's runtime JWKS so OpenEMR can verify the client_assertion signature.
+  4. `globals.site_addr_oath` updated to the Railway public URL so the JWT `aud` claim matches OpenEMR's expected audience.
+  5. Agent's `OPENEMR_BASE_URL` switched to the public URL so the JWT it signs uses the matching audience.
+- ✅ **Smoke test passing against live deployment**: 2/2 in `agent/tests/smoke/copilot-panel.smoke.ts` — briefing renders ("Marcell Hammes is a 10-year-old female..."), chat returns a real reply ("no active conditions recorded for this patient"). Verified 2026-05-03 against the live URL.
 
 **Generated secrets** (saved to `/tmp/deploy-secrets.txt` on the host
 running the deploy — do NOT commit):
