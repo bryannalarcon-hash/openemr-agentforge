@@ -408,10 +408,30 @@ $hmacSecret  = $_ENV['AGENT_HMAC_SECRET'] ?? getenv('AGENT_HMAC_SECRET') ?: '';
  * the username when UUID isn't available, then the empty string when
  * the session has no authenticated user (caller must handle that case).
  */
+/**
+ * Read a value from the OpenEMR session — works against both the
+ * fork's master src/ (which has SessionWrapperFactory::getActiveSession())
+ * AND the older openemr/openemr:latest base image (which doesn't).
+ *
+ * The local install always exposes the wrapped session; on Railway the
+ * deployed image is slightly older and doesn't have getActiveSession,
+ * so fall back to plain $_SESSION['key']. Both paths set the same keys.
+ */
+function copilotSessionGet(string $key): mixed
+{
+    $factoryClass = '\\OpenEMR\\Common\\Session\\SessionWrapperFactory';
+    if (class_exists($factoryClass) && method_exists($factoryClass, 'getInstance')) {
+        $factory = $factoryClass::getInstance();
+        if (method_exists($factory, 'getActiveSession')) {
+            return $factory->getActiveSession()->get($key);
+        }
+    }
+    return $_SESSION[$key] ?? null;
+}
+
 function resolveUserUuid(): string
 {
-    $session = \OpenEMR\Common\Session\SessionWrapperFactory::getInstance()->getActiveSession();
-    $authUserID = (int) ($session->get('authUserID') ?? 0);
+    $authUserID = (int) (copilotSessionGet('authUserID') ?? 0);
     if ($authUserID === 0) {
         return '';
     }
@@ -424,17 +444,16 @@ function resolveUserUuid(): string
         return substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
             . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
     }
-    return (string) ($session->get('authUser') ?? '');
+    return (string) (copilotSessionGet('authUser') ?? '');
 }
 
 /**
- * Read the active OpenEMR username from the wrapped session.
+ * Read the active OpenEMR username from the session.
  * Returns empty string when no user is authenticated.
  */
 function resolveAuthUsername(): string
 {
-    $session = \OpenEMR\Common\Session\SessionWrapperFactory::getInstance()->getActiveSession();
-    return strtolower((string) ($session->get('authUser') ?? ''));
+    return strtolower((string) (copilotSessionGet('authUser') ?? ''));
 }
 
 /**
