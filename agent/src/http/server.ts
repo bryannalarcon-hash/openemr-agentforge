@@ -95,7 +95,14 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
         res.setHeader('Vary', 'Origin');
       }
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Site-Id');
+      // X-Clinician-Role is sent by panel.js on /briefing for the
+      // role-tailored prompt. Without it in the allowlist, the browser
+      // preflight check fails BEFORE the actual request — manifests as
+      // "CORS request did not succeed, Status code: (null)".
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Site-Id, X-Clinician-Role',
+      );
       res.setHeader('Access-Control-Max-Age', '86400');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
