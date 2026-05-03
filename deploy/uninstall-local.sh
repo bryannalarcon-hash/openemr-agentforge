@@ -145,7 +145,14 @@ fi
 # ---------------------------------------------------------------------------
 info "=== Step 5: Removing ${AGENTFORGE_ENV_FILE} ==="
 
-if [[ -f "${AGENTFORGE_ENV_FILE}" ]]; then
+if [[ "${KEEP_DATA}" == "true" ]]; then
+    # --keep-data preserves Docker volumes AND the env file. The env file
+    # holds the user's ANTHROPIC_API_KEY (not stored anywhere else by
+    # install-local.sh) — nuking it forces a re-paste on every reinstall,
+    # which makes the script feel hostile to iterate on. Containers /
+    # volumes / secrets file are all gated by this flag.
+    info "--keep-data: preserving ${AGENTFORGE_ENV_FILE}."
+elif [[ -f "${AGENTFORGE_ENV_FILE}" ]] || sudo test -f "${AGENTFORGE_ENV_FILE}" 2>/dev/null; then
     if rm -f "${AGENTFORGE_ENV_FILE}" 2>/dev/null; then
         info "Removed ${AGENTFORGE_ENV_FILE}."
     else

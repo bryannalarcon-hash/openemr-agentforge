@@ -149,6 +149,19 @@ done
 # Step 0 — Validate flags
 # ---------------------------------------------------------------------------
 if [[ "${USE_CC_PROXY}" == "false" && -z "${ANTHROPIC_API_KEY}" ]]; then
+    # Re-install ergonomics: when a previous install left a key in the env
+    # file, reuse it silently rather than forcing the user to retype it.
+    # Only matters on re-runs; first-time installs still require --api-key.
+    if [[ -f "${AGENTFORGE_ENV_FILE}" ]] || sudo test -f "${AGENTFORGE_ENV_FILE}" 2>/dev/null; then
+        EXISTING_KEY=$(sudo cat "${AGENTFORGE_ENV_FILE}" 2>/dev/null | grep -E '^ANTHROPIC_API_KEY=' | head -1 | cut -d= -f2-)
+        if [[ -n "${EXISTING_KEY}" && "${EXISTING_KEY}" != "cc-proxy-local" ]]; then
+            ANTHROPIC_API_KEY="${EXISTING_KEY}"
+            info "Re-using ANTHROPIC_API_KEY from existing ${AGENTFORGE_ENV_FILE} (pass --api-key=... to override)."
+        fi
+    fi
+fi
+
+if [[ "${USE_CC_PROXY}" == "false" && -z "${ANTHROPIC_API_KEY}" ]]; then
     error "An Anthropic API key is required."
     error "  Provide it with --api-key=sk-ant-... or use --use-cc-proxy."
     usage
