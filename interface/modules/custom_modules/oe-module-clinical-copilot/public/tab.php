@@ -55,8 +55,9 @@ $pid      = (int) ($_SESSION['pid'] ?? $GLOBALS['pid'] ?? 0);
 
 /**
  * Return the next scheduled patient WITHIN THE NEXT HOUR (or null if
- * nothing is on the schedule that soon). Returns ['pid' => N,
- * 'startsAt' => 'YYYY-MM-DD HH:MM:SS'] when found.
+ * nothing is on the schedule that soon). Returns
+ * ['pid' => N, 'startsAt' => 'YYYY-MM-DD HH:MM:SS', 'apptUuid' => 'uuid-str']
+ * when found.
  *
  * We don't filter by provider — admin/dev sees all appointments;
  * tighten to `pc_aid = ?` once user→provider mapping is wired.
@@ -64,7 +65,7 @@ $pid      = (int) ($_SESSION['pid'] ?? $GLOBALS['pid'] ?? 0);
 function nextScheduledWithinOneHour(): ?array
 {
     $row = sqlQueryNoLog(
-        "SELECT pc_pid, pc_eventDate, pc_startTime
+        "SELECT pc_pid, pc_eventDate, pc_startTime, uuid
          FROM openemr_postcalendar_events
          WHERE pc_pid IS NOT NULL AND pc_pid != ''
            AND TIMESTAMP(pc_eventDate, pc_startTime) BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 1 HOUR)
@@ -74,9 +75,19 @@ function nextScheduledWithinOneHour(): ?array
     if (!is_array($row) || empty($row['pc_pid'])) {
         return null;
     }
+    $apptUuid = '';
+    $u = $row['uuid'] ?? '';
+    if (is_string($u) && strlen($u) === 16) {
+        $hex = bin2hex($u);
+        $apptUuid = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
+            . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
+    } elseif (is_string($u)) {
+        $apptUuid = $u;
+    }
     return [
         'pid' => (int) $row['pc_pid'],
         'startsAt' => trim((string) $row['pc_eventDate'] . ' ' . (string) $row['pc_startTime']),
+        'apptUuid' => $apptUuid,
     ];
 }
 
@@ -205,19 +216,38 @@ if (($_GET['action'] ?? '') === 'initial-patient') {
     $source = 'none';
     $startsAt = '';
     $resolved = resolvePatient(0);
+    $apptUuid = '';
     if ($pid > 0) {
         $resolved = resolvePatient($pid);
         $source = 'chart';
+        // Look up the active patient's nearest appt within the prewarm
+        // window so the panel can fetch a briefing.
+        $a = sqlQueryNoLog(
+            "SELECT uuid FROM openemr_postcalendar_events
+             WHERE pc_pid = ? AND uuid IS NOT NULL
+               AND TIMESTAMP(pc_eventDate, pc_startTime) BETWEEN
+                     DATE_SUB(NOW(), INTERVAL 30 MINUTE)
+                 AND DATE_ADD(NOW(), INTERVAL 3 HOUR)
+             ORDER BY pc_eventDate, pc_startTime LIMIT 1",
+            [$pid]
+        );
+        if (is_array($a) && !empty($a['uuid']) && strlen((string) $a['uuid']) === 16) {
+            $hex = bin2hex((string) $a['uuid']);
+            $apptUuid = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
+                . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
+        }
     } else {
         $upcoming = nextScheduledWithinOneHour();
         if ($upcoming !== null) {
             $resolved = resolvePatient($upcoming['pid']);
             $source = 'scheduled';
             $startsAt = $upcoming['startsAt'];
+            $apptUuid = $upcoming['apptUuid'] ?? '';
         }
     }
     $resolved['source'] = $source;
     if ($startsAt !== '') { $resolved['startsAt'] = $startsAt; }
+    if ($apptUuid !== '') { $resolved['apptUuid'] = $apptUuid; }
     echo json_encode($resolved);
     exit;
 }

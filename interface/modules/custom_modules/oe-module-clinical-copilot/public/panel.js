@@ -269,6 +269,14 @@ async function loadInitialPatient() {
     if (newId) {
       PATIENT_ID = newId;
       PATIENT_NAME = newName;
+      // If the server resolved an Appointment UUID alongside the patient,
+      // adopt it so the briefing fetch fires even when no chart was open
+      // at panel-load (we walk into the panel and the upcoming-appt
+      // briefing greets us).
+      const newApptId = String(data.apptUuid ?? '');
+      if (newApptId) {
+        APPT_ID = newApptId;
+      }
       if (patientSource === 'scheduled') {
         const at = String(data.startsAt ?? '').slice(11, 16);
         pendingSystemNote = at
