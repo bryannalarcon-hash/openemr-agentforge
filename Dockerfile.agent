@@ -40,8 +40,10 @@ COPY agent/ ./
 
 # Compile TypeScript. Output lands in /build/dist/ per tsconfig outDir.
 # The tsconfig currently sets noEmit:true for type-checking workflows; we
-# override it here so the build stage actually writes JS.
-RUN npx tsc -p tsconfig.json --noEmit false
+# override it here so the build stage actually writes JS. We also disable
+# `allowImportingTsExtensions` because tsc rejects that flag combined with
+# emit (only valid alongside noEmit).
+RUN npx tsc -p tsconfig.json --noEmit false --rewriteRelativeImportExtensions
 
 
 # ─── Stage 3: runtime ────────────────────────────────────────────────────────
@@ -71,4 +73,5 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
     CMD wget -qO- http://localhost:3000/health || exit 1
 
 # Start the production composition root.
-CMD ["node", "dist/agent/src/main.js"]
+# (Build context is the agent/ tree copied to /build, so tsc emits to dist/src/.)
+CMD ["node", "dist/src/main.js"]

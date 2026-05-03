@@ -44,5 +44,24 @@ else
     echo "init-sites: marker '$MARKER' present; skipping seed"
 fi
 
+# Optional: wipe the on-drive crypto key files when WIPE_DRIVE_KEYS=1 is set.
+# Use case: a seed-restored DB carries a `keys` table from a different OpenEMR
+# install, and the drive key files in the volume were generated against the
+# image's auto-init keys. The mismatch crashes every globals.php load with
+# "Key in drive is not compatible". Wiping the drive files lets CryptoGen
+# regenerate them encrypted with the current DB keys. Set this var ONCE
+# (then unset before the next restart) — leaving it on means you lose
+# anything previously encrypted with the drive keys on every boot.
+if [ "${WIPE_DRIVE_KEYS:-0}" = "1" ]; then
+    METHODS_DIR="$SITES_DIR/default/documents/logs_and_misc/methods"
+    if [ -d "$METHODS_DIR" ]; then
+        echo "init-sites: WIPE_DRIVE_KEYS=1 — clearing $METHODS_DIR"
+        rm -f "$METHODS_DIR"/* 2>/dev/null || true
+        ls -la "$METHODS_DIR" 2>/dev/null || true
+    else
+        echo "init-sites: WIPE_DRIVE_KEYS=1 set but $METHODS_DIR doesn't exist (nothing to wipe)"
+    fi
+fi
+
 cd /var/www/localhost/htdocs/openemr
 exec "$@"

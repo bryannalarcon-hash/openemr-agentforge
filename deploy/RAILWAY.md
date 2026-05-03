@@ -3,8 +3,203 @@
 Step-by-step deployment to Railway.app. Assumes you have a Railway account
 and the `railway` CLI installed (`npm i -g @railway/cli`).
 
-> **Status:** verified end-to-end against `deploy/railway.json` as of
-> 2026-05-03. Spot the gap between this doc and reality? PRs welcome.
+> **Status:** in active deployment iteration, 2026-05-03. The doc accurately
+> describes the *intended* deployment shape — but several Railway CLI quirks
+> and image-env gotchas were discovered during the first deploy and are
+> documented under [Known issues](#known-issues-and-gotchas) at the bottom.
+> Read that section first if you're a subagent picking up this work.
+
+---
+
+## Known issues and gotchas (read this first if you're resuming the deploy)
+
+These were discovered during the 2026-05-03 deploy and are documented here
+so subagents don't rediscover them the hard way:
+
+1. **OpenEMR image env names differ from MySQL plugin names.** The
+   `openemr/openemr:latest` image expects `MYSQL_ROOT_PASS` and `MYSQL_PASS`
+   (no `WORD` suffix). The MySQL plugin emits `MYSQL_ROOT_PASSWORD` and
+   `MYSQL_PASSWORD`. Set BOTH names on the openemr service so it boots:
+   ```
+   railway variables --set 'MYSQL_ROOT_PASS=${{MySQL.MYSQL_ROOT_PASSWORD}}' --service openemr
+   railway variables --set 'MYSQL_PASS=${{MySQL.MYSQL_PASSWORD}}' --service openemr
+   ```
+   (Don't remove `MYSQL_ROOT_PASSWORD` / `MYSQL_PASSWORD` — leave both.)
+
+2. **Plugin services come back capitalized.** The MySQL plugin lands as
+   `MySQL`, Redis as `Redis`, Postgres as `Postgres` — NOT `mysql` /
+   `redis` / `langfuse-postgres` as the original walkthrough below assumes.
+   Use the actual service names in `${{...}}` references:
+   - `${{MySQL.MYSQL_HOST}}` not `${{mysql.MYSQL_HOST}}`
+   - `${{Redis.REDIS_URL}}` not `${{redis.REDIS_URL}}`
+   - `${{Postgres.DATABASE_URL}}` for langfuse not `${{langfuse-postgres.DATABASE_URL}}`
+
+3. **`.railwayignore` shipped 366MB on first push** (entire repo + node_modules + langfuse compose volume mounts). Tighten before deploying:
+   ignore `node_modules/`, `agent/dist/`, `agent/test-results/`,
+   `deploy/langfuse/data/`, `docker/development-easy-easy/data/`,
+   `coverage/`, `tests/Tests/E2E/`. Target: <50MB upload.
+
+4. **Railway CLI quirks (non-interactive mode):**
+   - `railway add --plugin <type>` works but ALSO opens an interactive
+     prompt. In CI / non-interactive use, the prompt times out and the
+     plugin gets created twice. Always `railway list` after to check for
+     duplicates and delete the spare via dashboard or `railway service delete`.
+   - `railway variables --set 'KEY=value'` sometimes prints a "graphql
+     timeout" error but the variable IS saved. Re-running the command is
+     idempotent — verify with `railway variables --service <name>`
+     before retrying.
+   - `railway delete --project --yes` reports "Project not found" but
+     actually succeeded. Re-check with `railway list` after a 30s cache
+     expiry.
+   - `railway service settings` is the path to set Dockerfile-Path /
+     start-command — but as of CLI 4.44.0 the subcommand is broken.
+     Set Dockerfile path via the dashboard's Service → Settings → Build
+     panel.
+
+5. **Seed restore from local host requires Railway's TCP proxy + the
+   docker mysql client.** No `mysql` binary is installed on most dev
+   hosts, and `railway run --service openemr -- mysql ...` runs
+   *locally* with Railway env vars but no mysql client. The working
+   pattern (sandbox-permitting):
+   ```
+   gunzip -c deploy/seed/openemr-seed.sql.gz | \
+     docker run --rm -i mysql:9 mysql \
+       -h <PROXY_HOST> -P <PROXY_PORT> -u root -p<ROOT_PASSWORD> openemr
+   ```
+   Get the proxy host/port/password from `railway variables --service MySQL`
+   (look for `MYSQL_PUBLIC_URL` — has `host:port` and `?password=...`).
+
+6. **Langfuse first-boot keys can't be created via CLI.** After
+   `langfuse` is up, you must visit its public URL, sign up, create a
+   project, and generate API keys via the UI. There is no Langfuse CLI
+   for this. Acceptable shortcut: leave `LANGFUSE_BASE_URL` empty on the
+   agent service so it falls back to `NoOpTracer` — the agent works
+   fine without observability for the smoke. Wire up keys later through
+   the UI.
+
+7. **The seed dump's OAuth clients have `redirect_uri` pointing at
+   `localhost:9300`.** After seed restore, update them to point at the
+   live Railway openemr public URL:
+   ```sql
+   UPDATE oauth_clients SET redirect_uri =
+     CONCAT('https://<openemr-public-domain>/oauth2/default/redirect')
+   WHERE client_name LIKE 'AgentForge%';
+   ```
+
+8. **Don't forget `COPILOT_API_URL` on openemr.** `tab.php` reads it
+   to inject `window.__COPILOT_API_URL__` for the panel's chat fetch.
+   Set it on the openemr service as
+   `https://${{agent.RAILWAY_PUBLIC_DOMAIN}}` once the agent is up.
+
+9. **Agent build (Dockerfile.agent) needs three fixes that aren't in
+   the original Dockerfile** — applied 2026-05-03:
+   - The tsconfig has `noEmit:true` + `allowImportingTsExtensions:true`
+     for type-checking workflows. Production needs JS emit and
+     `--rewriteRelativeImportExtensions` (TS 5.7+, available because
+     the lockfile resolves typescript@5.9.3) so 416 `from './x.ts'`
+     imports are rewritten to `./x.js`. The Dockerfile invokes
+     `tsc -p tsconfig.json --noEmit false --rewriteRelativeImportExtensions`.
+   - `dist/` layout: `COPY agent/ ./` lands under `/build`, so tsc
+     emits `dist/src/main.js`, NOT `dist/agent/src/main.js`. The CMD
+     was wrong — fixed to `node dist/src/main.js`.
+   - `@anthropic-ai/sdk`, `express`, `undici`, `ioredis-mock` were in
+     `devDependencies`. They are imported from `src/` (e.g.
+     `src/main.ts` imports `@anthropic-ai/sdk`,
+     `src/cache/redis-client.ts` unconditionally imports
+     `ioredis-mock`), so the runtime stage's `npm ci --omit=dev`
+     blew up with `ERR_MODULE_NOT_FOUND`. Moved them to
+     `dependencies` and regenerated `package-lock.json`. Cleaner
+     long-term fix: lazy-import `ioredis-mock` only when
+     `REDIS_USE_MOCK=1`.
+
+10. **`.railwayignore` `tools` entry over-matched `agent/src/tools/`.**
+    The original file's flat-name patterns (e.g. `tools`, `tests`)
+    are gitignore-style and match at every depth. For the openemr
+    deploy that was fine (the openemr image already has its tree),
+    but for the agent build the same pattern excluded
+    `agent/src/tools/index.ts` → `error TS2307: Cannot find module './tools/index.ts'`.
+    Fixed by anchoring with `/tools` instead of `tools`. If you
+    rebuild openemr later, restore the unanchored form for that
+    deploy or split into per-service ignore files.
+
+11. **OpenEMR redeploy boots slowly.** The image regenerates
+    SSL/PEM material on every container start (visible as a long
+    stream of `+....` dots in the logs) before Apache is up. After
+    a `railway redeploy --service openemr`, expect 2–5 minutes of
+    502 from the public domain before the login page responds.
+    Smoke tests run too soon will time out waiting for the login
+    form.
+
+12. **CRYPTO BLOCKER after redeploy: drive keys ≠ DB keys.**
+    Discovered 2026-05-03 immediately after
+    `railway redeploy --service openemr` (triggered to pick up
+    `COPILOT_API_URL`). Every page that includes `globals.php`
+    (i.e. all of `interface/`, including `login.php`) returns HTTP
+    500 with:
+    ```
+    OpenEMR\Common\Crypto\CryptoGenException: OpenEMR Error:
+    Key in drive is not compatible (ie. can not be decrypted)
+    with key in database - Exiting.
+       at src/Common/Crypto/CryptoGen.php:536
+    ```
+    The `keys` table currently holds: `sevena`, `sevenb`,
+    `oauth2key`, `oauth2passphrase`. These came from the seed
+    dump's source openemr instance. The drive copies under
+    `sites/default/documents/logs_and_misc/methods/` come from
+    whatever the openemr image baked in (or wrote on first boot).
+    The two are unrelated, so `coreDecrypt` fails the HMAC.
+
+    The progress log claims openemr was working at the start of
+    this deploy iteration, so something in this redeploy cycle
+    must have regenerated the drive keys (or this latent bug only
+    surfaces after the first restart, with the previous "working"
+    state reflecting only the install path before any restart).
+
+    Resolution requires one of:
+      a. Wipe `keys` table and let OpenEMR regenerate from drive
+         keys → invalidates encrypted columns (most importantly
+         `oauth_clients.client_secret`); requires reseeding OAuth
+         clients afterward.
+      b. Copy actual drive keys out of the running container
+         (via `railway shell --service openemr` →
+         `cat /var/www/localhost/htdocs/openemr/sites/default/documents/logs_and_misc/methods/sixa`
+         etc.) and overwrite the matching `keys` table entries
+         directly.
+      c. Bake the seed's drive keys into the Dockerfile as a
+         `COPY` overlay so the image ships with matching key
+         material. Cleanest long-term fix.
+
+    Smoke test against the live URL is BLOCKED on this. All other
+    deploy steps for the agent are complete and the agent is
+    healthy.
+
+---
+
+## Deploy progress log (2026-05-03)
+
+Tracks what's done so a resuming subagent doesn't redo work:
+
+- ✅ Project `agentforge-clinical-copilot` created (id `3f2a4da2-f7b8-47ee-b5ff-8f8c2c5b53bd`)
+- ✅ Old `openemr-copilot` project deleted
+- ✅ Plugin services created: `MySQL`, `Redis`, `Postgres`
+- ✅ `openemr` service deployed at `https://openemr-production-2bd3.up.railway.app`
+- ⚠️ Duplicate `Redis-PbGe` service exists — delete via dashboard (CLI deletes the wrong one)
+- ✅ Seed dump restored into Railway MySQL (33 patients, dr_chen user, OAuth clients pre-seeded)
+- ✅ OAuth client `redirect_uri` rewrite to live Railway domain — done in prior turn
+- ✅ Apply overnight schedule extender against Railway MySQL — done in prior turn (24h cover 2026-05-03 → 2026-05-22)
+- ✅ `agent` service deployed at `https://agent-production-23fe.up.railway.app` (`/health` returns `{"status":"ok"}`)
+- ✅ `COPILOT_API_URL=https://agent-production-23fe.up.railway.app` set on openemr; openemr redeployed
+- ⏳ `langfuse` service created with image `langfuse/langfuse:latest` + Postgres + secrets, public domain `https://langfuse-production-90be.up.railway.app` — first-boot keys still need to be created via UI; agent left in NoOpTracer mode (no `LANGFUSE_BASE_URL` set)
+- ❌ Smoke test (`agent/tests/smoke/copilot-panel.smoke.ts` against the live URL) — blocked. After `railway redeploy --service openemr` (triggered to pick up the new `COPILOT_API_URL`), every interface/ page including `login.php` returns 500 with `CryptoGenException: Key in drive is not compatible (ie. can not be decrypted) with key in database - Exiting.` See Known Issue #12 for resolution paths.
+
+**Generated secrets** (saved to `/tmp/deploy-secrets.txt` on the host
+running the deploy — do NOT commit):
+- `OE_PASS` — admin password for OpenEMR (the seed restore overwrote
+  the openemr image's auto-generated admin/`OE_PASS` user with the
+  seed's `admin/pass`; the smoke uses `admin/pass`)
+- `HMAC` — shared secret for OpenEMR↔agent token bridge
+
+---
 
 ---
 
