@@ -103,6 +103,17 @@ export function buildAuthMiddleware(deps: { validateToken: ValidateToken }) {
     }
 
     req.locals = { ...(req.locals ?? {}), auth: resolved, token };
+
+    // Attach principal IDs to the http span (set by tracing middleware
+    // earlier in the chain). Span attributes pass through the PHI
+    // scrubber's allowlist; userId / patientId are explicitly allowed.
+    if (req.span !== undefined) {
+      req.span.setAttribute('userId', resolved.userId);
+      if (resolved.patientId !== undefined) {
+        req.span.setAttribute('patientId', resolved.patientId);
+      }
+    }
+
     next();
   };
 }

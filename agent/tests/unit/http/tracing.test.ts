@@ -34,7 +34,16 @@ class RecordingTracer implements Tracer {
     };
   }
   async trace<T>(_name: string, fn: (span: Span) => Promise<T>): Promise<T> {
-    return fn(this.startSpan(_name, {}));
+    // Mirror LangfuseTracer.trace contract: ends the span after fn settles
+    // (or throws). The middleware relies on this to mark spans as ended.
+    const record = this.spans[this.spans.length - 1];
+    const span = this.startSpan(_name, {});
+    try {
+      return await fn(span);
+    } finally {
+      span.end();
+      void record;
+    }
   }
 }
 
@@ -42,10 +51,12 @@ test('tracing: span opened per request with {userId, patientId, route}; ended on
   const tracer = new RecordingTracer();
   const app = express();
   app.use(express.json());
+  // Mount tracing BEFORE auth so the trace is the root, and auth attaches
+  // principal IDs to the span via req.span.setAttribute.
+  app.use(buildTracingMiddleware({ tracer }));
   app.use(buildAuthMiddleware({
     validateToken: async () => ({ userId: 'dr-chen', patientId: 'patient-elena-rivera' }),
   }));
-  app.use(buildTracingMiddleware({ tracer }));
   app.get('/whatever', (_req, res) => {
     res.json({ ok: true });
   });
@@ -66,10 +77,10 @@ test('tracing: 5xx response sets span status to error', async () => {
   const tracer = new RecordingTracer();
   const app = express();
   app.use(express.json());
+  app.use(buildTracingMiddleware({ tracer }));
   app.use(buildAuthMiddleware({
     validateToken: async () => ({ userId: 'dr-chen' }),
   }));
-  app.use(buildTracingMiddleware({ tracer }));
   app.get('/boom', (_req, res) => {
     res.status(500).json({ error: 'boom' });
   });

@@ -98,10 +98,12 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
   // bearer token (Railway health-check has no OAuth context).
   app.use(buildHealthRoutes({ redis: deps.redis, tokenSource: deps.tokenSource }));
 
-  // Protected routes share a common middleware stack.
+  // Protected routes share a common middleware stack. Tracing runs FIRST
+  // so the AsyncLocalStorage trace context is established before auth runs;
+  // auth.validate spans (and any other sub-spans) attach to the http trace.
   const protectedRouter = express.Router();
-  protectedRouter.use(buildAuthMiddleware({ validateToken: deps.validateToken }));
   protectedRouter.use(buildTracingMiddleware({ tracer }));
+  protectedRouter.use(buildAuthMiddleware({ validateToken: deps.validateToken }));
   protectedRouter.use(buildChatRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
   protectedRouter.use(buildBriefingRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
   app.use(protectedRouter);

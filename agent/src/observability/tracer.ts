@@ -7,11 +7,22 @@
  * @package   AgentForge
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import type { LangfuseSpanClient, LangfuseTraceClient } from 'langfuse';
 import { Langfuse } from 'langfuse';
 
 import type { LlmTracer, Span, Tracer } from '@agent/types';
 import { scrubAttrs, scrubPayload } from './scrubber.ts';
+
+/**
+ * Per-async-chain trace context. Concurrent HTTP requests each enter their
+ * own trace via `tracer.trace(name, fn)` (or the http middleware) and any
+ * sub-spans / generations created during that fn attach to it. Without this,
+ * a class-level `_activeTrace` field would be clobbered by concurrent
+ * requests, scattering spans across unrelated traces.
+ */
+const traceStorage = new AsyncLocalStorage<LangfuseTraceClient>();
 
 // ---------------------------------------------------------------------------
 // Environment config shape
@@ -64,8 +75,6 @@ class LangfuseSpan implements Span {
  */
 class LangfuseTracer implements LlmTracer {
   private readonly _client: Langfuse;
-  /** The active trace used as parent for all spans created by this tracer. */
-  private _activeTrace: LangfuseTraceClient | null = null;
 
   constructor(client: Langfuse) {
     this._client = client;
@@ -83,29 +92,32 @@ class LangfuseTracer implements LlmTracer {
 
   async trace<T>(name: string, fn: (span: Span) => Promise<T>): Promise<T> {
     const trace = this._client.trace({ name });
-    this._activeTrace = trace;
     const startTime = Date.now();
     const lfSpan = trace.span({ name });
     const span = new LangfuseSpan(lfSpan);
-    try {
-      const result = await fn(span);
-      lfSpan.end({ statusMessage: 'ok' });
-      trace.update({
-        output: { status: 'ok', durationMs: Date.now() - startTime },
-      });
-      return result;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      lfSpan.end({ statusMessage: message, level: 'ERROR' });
-      trace.update({
-        output: { status: 'error', durationMs: Date.now() - startTime },
-      });
-      throw err;
-    } finally {
-      this._activeTrace = null;
-      // Flush is async; we call it but do not await to keep trace() non-blocking.
-      void this._client.flushAsync().catch(() => undefined);
-    }
+    // Run fn inside an AsyncLocalStorage scope holding this trace. All
+    // startSpan / recordGeneration calls during fn (including transitively
+    // through awaits) attach to `trace`, never to a new top-level trace.
+    return traceStorage.run(trace, async () => {
+      try {
+        const result = await fn(span);
+        lfSpan.end({ statusMessage: 'ok' });
+        trace.update({
+          output: { status: 'ok', durationMs: Date.now() - startTime },
+        });
+        return result;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        lfSpan.end({ statusMessage: message, level: 'ERROR' });
+        trace.update({
+          output: { status: 'error', durationMs: Date.now() - startTime },
+        });
+        throw err;
+      } finally {
+        // Flush is async; we call it but do not await to keep trace() non-blocking.
+        void this._client.flushAsync().catch(() => undefined);
+      }
+    });
   }
 
   recordGeneration(args: {
@@ -117,7 +129,7 @@ class LangfuseTracer implements LlmTracer {
     cacheReadTokens?: number;
     cacheWriteTokens?: number;
   }): void {
-    const trace = this._activeTrace ?? this._client.trace({ name: 'generation' });
+    const trace = traceStorage.getStore() ?? this._client.trace({ name: 'generation' });
     const usage: Record<string, number> = {
       input: args.inputTokens,
       output: args.outputTokens,
@@ -130,18 +142,30 @@ class LangfuseTracer implements LlmTracer {
       usage['cacheCreationInputTokens'] = args.cacheWriteTokens;
     }
 
+    // recordGeneration is called AFTER the LLM call returns, so we have
+    // both ends of the timing window in hand. Pass endTime so Langfuse
+    // computes and displays latency on the generation row; otherwise
+    // endTime stays null and the UI shows no duration.
+    //
+    // Caller (wrapAnthropicMessages) is responsible for passing a
+    // PHI-safe SUMMARY in `args.input`/`args.output`, not the raw LLM
+    // payload. The scrubber here is a backstop — it walks objects and
+    // drops PHI-named keys but does not redact arbitrary string values,
+    // so untrusted callers could still leak PHI through a `system: '...'`
+    // string. Keep llm-middleware.ts's summary discipline intact.
     trace.generation({
       name: 'llm-call',
       model: args.model,
       input: scrubPayload(args.input),
       output: scrubPayload(args.output),
       usage,
+      endTime: new Date(),
     });
   }
 
   /** Returns the ID of the currently active trace, or undefined. */
   currentTraceId(): string | undefined {
-    return this._activeTrace?.traceId;
+    return traceStorage.getStore()?.traceId;
   }
 
   /**
@@ -163,7 +187,8 @@ class LangfuseTracer implements LlmTracer {
   }
 
   private _getOrCreateTrace(name: string): LangfuseTraceClient {
-    if (this._activeTrace !== null) return this._activeTrace;
+    const fromContext = traceStorage.getStore();
+    if (fromContext !== undefined) return fromContext;
     return this._client.trace({ name });
   }
 }

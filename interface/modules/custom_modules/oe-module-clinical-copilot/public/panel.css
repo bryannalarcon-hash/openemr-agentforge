@@ -209,6 +209,16 @@ body {
   border-radius: 3px;
 }
 
+/* Per-turn latency rendered under the assistant bubble. Muted so it
+ * doesn't compete with the answer text. */
+.copilot-msg__timing {
+  font-size: 10px;
+  color: #adb5bd;
+  margin-top: 4px;
+  padding-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ── Citations ────────────────────────────────────────────────────────────── */
 .copilot-citations {
   list-style: none;

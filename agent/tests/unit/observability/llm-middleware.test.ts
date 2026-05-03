@@ -62,24 +62,26 @@ describe('wrapAnthropicMessages — input + output recorded', () => {
     assert.equal(tracer.generations[0]!.model, 'claude-haiku-4-5-20251001');
   });
 
-  it('records the input messages', async () => {
+  it('records the input shape (PHI-safe summary, not raw messages)', async () => {
     const tracer = new MockTracer();
     const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
     const userMessage = { role: 'user' as const, content: 'Hello' };
 
     await wrapped({
       model: 'claude-haiku-4-5-20251001',
-      messages: [userMessage],
+      system: 'system prompt with PHI in it',
+      messages: [userMessage, userMessage],
     });
 
     const gen = tracer.generations[0]!;
-    const input = gen.input as { messages: typeof userMessage[] };
-    assert.ok(Array.isArray(input.messages));
-    assert.equal(input.messages.length, 1);
-    assert.equal(input.messages[0]!.role, 'user');
+    const input = gen.input as { systemChars: number; messageCount: number };
+    assert.equal(input.messageCount, 2);
+    assert.equal(input.systemChars, 'system prompt with PHI in it'.length);
+    // Critically, raw messages must NOT be present.
+    assert.equal((input as Record<string, unknown>)['messages'], undefined);
   });
 
-  it('records the output content array', async () => {
+  it('records the output shape (block types + tool names, not text)', async () => {
     const tracer = new MockTracer();
     const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
 
@@ -89,10 +91,20 @@ describe('wrapAnthropicMessages — input + output recorded', () => {
     });
 
     const gen = tracer.generations[0]!;
-    const output = gen.output as Array<{ type: string; text: string }>;
-    assert.ok(Array.isArray(output));
-    assert.equal(output[0]!.type, 'text');
-    assert.equal(output[0]!.text, 'The answer is 42.');
+    const output = gen.output as {
+      blockCount: number;
+      blockTypes: string[];
+      toolCalls: string[];
+      textChars: number;
+      stopReason: string | null;
+    };
+    assert.equal(output.blockCount, 1);
+    assert.deepEqual(output.blockTypes, ['text']);
+    assert.deepEqual(output.toolCalls, []);
+    assert.equal(output.textChars, 'The answer is 42.'.length);
+    assert.equal(output.stopReason, 'end_turn');
+    // Raw text content must NOT be present.
+    assert.equal((output as Record<string, unknown>)['text'], undefined);
   });
 
   it('returns the original response unmodified', async () => {

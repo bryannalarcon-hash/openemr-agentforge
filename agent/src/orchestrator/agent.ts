@@ -251,6 +251,7 @@ export class DefaultOrchestrator implements Orchestrator {
           systemPrompt,
           options: loopOptions,
           tokenRefresh,
+          tracer: self.deps.tracer,
         });
 
         try {

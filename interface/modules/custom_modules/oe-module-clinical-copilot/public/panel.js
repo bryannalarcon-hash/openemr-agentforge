@@ -775,6 +775,11 @@ async function sendMessage(userMessage) {
     return;
   }
 
+  // Wall-clock at user-submit. Used to render per-turn latency below the
+  // assistant message: total time-to-final and time-to-first-token.
+  const submitTs = performance.now();
+  let firstTokenTs = null;
+
   appendUserMessage(userMessage);
   pushHistory({ role: 'user', content: userMessage });
 
@@ -841,8 +846,11 @@ async function sendMessage(userMessage) {
 
       if (data.type === 'token') {
         // First text chunk → swap from "Thinking…" to "Writing…" so the
-        // user knows the answer is composing.
-        if (!accumulated) { showTypingIndicator(true, 'Writing the answer…'); }
+        // user knows the answer is composing. Stamp TTFT here.
+        if (!accumulated) {
+          showTypingIndicator(true, 'Writing the answer…');
+          firstTokenTs = performance.now();
+        }
         accumulated += data.text ?? '';
         assistantBubble.innerHTML = renderMarkdownLike(accumulated);
         scrollToBottom();
@@ -874,6 +882,7 @@ async function sendMessage(userMessage) {
     });
 
     pushHistory({ role: 'assistant', content: accumulated });
+    appendTurnTiming(assistantBubble.parentElement, submitTs, firstTokenTs);
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       return;
@@ -885,6 +894,32 @@ async function sendMessage(userMessage) {
     enableInput();
     scrollToBottom();
   }
+}
+
+/**
+ * Render a small muted timing line under an assistant message bubble.
+ * Shows total turn time, plus TTFT in parentheses when token streaming
+ * happened (multi-tool turns may emit no tokens before final, in which
+ * case TTFT is omitted).
+ *
+ * @param {HTMLElement|null} wrap        — the .copilot-msg wrapper
+ * @param {number}           submitTs    — performance.now() at user submit
+ * @param {number|null}      firstTokenTs — performance.now() at first token, or null
+ */
+function appendTurnTiming(wrap, submitTs, firstTokenTs) {
+  if (!wrap) { return; }
+  const totalMs = performance.now() - submitTs;
+  const totalSec = (totalMs / 1000).toFixed(1);
+  const el = document.createElement('div');
+  el.className = 'copilot-msg__timing';
+  el.setAttribute('aria-label', 'Response timing');
+  if (firstTokenTs !== null) {
+    const ttftSec = ((firstTokenTs - submitTs) / 1000).toFixed(1);
+    el.textContent = `${totalSec}s · first token ${ttftSec}s`;
+  } else {
+    el.textContent = `${totalSec}s`;
+  }
+  wrap.appendChild(el);
 }
 
 /**

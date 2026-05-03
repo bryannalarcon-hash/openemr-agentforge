@@ -76,6 +76,12 @@ export interface LoopRunnerInputs {
    * `refreshUserToken` retry.
    */
   readonly tokenRefresh?: TokenRefreshHooks;
+  /**
+   * Optional tracer — when supplied, each tool dispatch is wrapped in a
+   * `tool.<name>` span so the Langfuse waterfall shows tool latency next
+   * to the LLM generations they fall between.
+   */
+  readonly tracer?: import('../types/observability.ts').Tracer;
 }
 
 interface ToolCallTurn {
@@ -290,6 +296,7 @@ export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<Orchest
         revisionAttempted,
         opts,
         tokenRefresh: inputs.tokenRefresh,
+        ...(inputs.tracer ? { tracer: inputs.tracer } : {}),
       });
       yield* submitted.events;
       if (submitted.terminate) {
@@ -309,6 +316,7 @@ export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<Orchest
       revisionAttempted,
       opts,
       tokenRefresh: inputs.tokenRefresh,
+      ...(inputs.tracer ? { tracer: inputs.tracer } : {}),
     });
     yield* submitted.events;
 
@@ -389,6 +397,7 @@ interface ProcessToolUsesContext {
   readonly revisionAttempted: boolean;
   readonly opts: { disableSoftRepetitionInjection: boolean };
   readonly tokenRefresh?: TokenRefreshHooks;
+  readonly tracer?: import('../types/observability.ts').Tracer;
 }
 
 interface ProcessToolUsesResult {
@@ -570,6 +579,12 @@ async function executeTool(
     };
   }
 
+  // Wrap the dispatch in a tool span so the Langfuse waterfall shows each
+  // tool call next to the LLM generations it sits between. Span name uses
+  // the tool name (already in SAFE_KEYS as `toolName`); inputs/outputs are
+  // intentionally omitted because tool I/O frequently contains PHI.
+  const span = ctx.tracer?.startSpan(`tool.${turn.name}`, { toolName: turn.name });
+
   const dispatch = async (): Promise<ToolResult> => {
     try {
       return await handler.execute(turn.input, ctx.toolContext);
@@ -593,10 +608,21 @@ async function executeTool(
     result = { status: 'error', error: `upstream:${message}` };
   }
 
+  const durationMs = Date.now() - startedAt;
+  if (span !== undefined) {
+    span.setAttribute('durationMs', durationMs);
+    if (isErroredResult(result)) {
+      span.setStatus('error', `tool_${turn.name}_failed`);
+    } else {
+      span.setStatus('ok');
+    }
+    span.end();
+  }
+
   return {
     turn,
     result,
     errored: isErroredResult(result),
-    durationMs: Date.now() - startedAt,
+    durationMs,
   };
 }

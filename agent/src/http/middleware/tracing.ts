@@ -30,6 +30,15 @@ declare module 'express-serve-static-core' {
 /**
  * Build the tracing middleware. Mount AFTER auth so we can read the
  * resolved principal off `req.locals.auth`.
+ *
+ * The request is wrapped in `tracer.trace(name, fn)` so it becomes a
+ * Langfuse *trace* (not just a span). All sub-spans created during the
+ * request — generations, tool calls, FHIR fetches, cache lookups, auth
+ * validation, verifier classes — attach to this trace via the
+ * AsyncLocalStorage context that `LangfuseTracer.trace()` establishes.
+ *
+ * Without this wrapping, every span becomes its own top-level trace and
+ * the Langfuse waterfall is unreadable.
  */
 export function buildTracingMiddleware(deps: TracingDeps) {
   return function tracingMiddleware(
@@ -38,56 +47,49 @@ export function buildTracingMiddleware(deps: TracingDeps) {
     next: NextFunction,
   ): void {
     const route = req.originalUrl.split('?')[0] ?? req.path;
-    const principal = req.locals?.auth;
+    // Tracing runs BEFORE auth so the principal isn't resolved yet — auth
+    // middleware adds userId/patientId to req.span itself once it resolves.
     const attrs: Record<string, unknown> = {
       route,
       method: req.method,
     };
-    if (principal !== undefined) {
-      attrs['userId'] = principal.userId;
-      if (principal.patientId !== undefined) {
-        attrs['patientId'] = principal.patientId;
-      }
-    }
 
-    const span = deps.tracer.startSpan(`http ${req.method} ${route}`, attrs);
-    (req as RequestWithSpan).span = span;
-
-    let ended = false;
-    const finish = (status: 'ok' | 'error', message?: string): void => {
-      if (ended) return;
-      ended = true;
-      try {
-        if (status === 'error') {
-          span.setStatus('error', message);
-        } else {
-          span.setStatus('ok');
+    // Run the rest of the request inside `tracer.trace()`. The fn returns
+    // a Promise that only settles when the response closes, so the trace
+    // remains open for the full request lifecycle. Errors thrown by
+    // downstream middleware/handlers reach this fn via the response close
+    // signal — they don't propagate as exceptions because Express handles
+    // them via next(err) and our error middleware.
+    void deps.tracer
+      .trace(`http ${req.method} ${route}`, async (span) => {
+        for (const [key, value] of Object.entries(attrs)) {
+          span.setAttribute(key, value);
         }
-      } finally {
-        span.end();
-      }
-    };
-
-    res.on('finish', () => {
-      // Treat any 5xx as an error span; 4xx is a client problem, not an
-      // internal error, so we leave status as `ok`.
-      if (res.statusCode >= 500) {
-        finish('error', `http_${res.statusCode}`);
-      } else {
-        finish('ok');
-      }
-    });
-    res.on('close', () => {
-      // Client disconnected before response finished. Mark as error so the
-      // span status surfaces in observability.
-      if (!res.writableEnded) {
-        finish('error', 'client_disconnect');
-      } else {
-        finish('ok');
-      }
-    });
-
-    next();
+        (req as RequestWithSpan).span = span;
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const settle = (status: 'ok' | 'error', message?: string): void => {
+            if (settled) return;
+            settled = true;
+            if (status === 'error') {
+              span.setStatus('error', message);
+            } else {
+              span.setStatus('ok');
+            }
+            resolve();
+          };
+          res.on('finish', () => {
+            if (res.statusCode >= 500) settle('error', `http_${res.statusCode}`);
+            else settle('ok');
+          });
+          res.on('close', () => {
+            if (!res.writableEnded) settle('error', 'client_disconnect');
+            else settle('ok');
+          });
+          next();
+        });
+      })
+      .catch(() => undefined);
   };
 }
 

@@ -74,13 +74,38 @@ export function wrapAnthropicMessages(
     const response = await messages.create(params);
 
     const usage = response.usage;
+    // Pass a PHI-safe SUMMARY of input/output to the tracer instead of raw
+    // payloads. The system prompt + assistant messages contain patient
+    // names, MRNs, DOBs, allergies — anything we forward becomes a PHI
+    // disclosure to the observability backend. Shape info (message count,
+    // block types, tool names from a closed enum) is enough to debug the
+    // call structure without leaking the content.
+    const systemLen = typeof params.system === 'string'
+      ? params.system.length
+      : Array.isArray(params.system)
+        ? params.system.reduce((sum, b) => sum + (typeof b.text === 'string' ? b.text.length : 0), 0)
+        : 0;
+    const blockTypes = response.content.map((b) => b.type);
+    const toolCalls = response.content
+      .filter((b) => b.type === 'tool_use')
+      .map((b) => (b as unknown as { name: string }).name);
+    const textLen = response.content
+      .filter((b) => b.type === 'text')
+      .reduce((sum, b) => sum + (typeof b.text === 'string' ? b.text.length : 0), 0);
+
     tracer.recordGeneration({
       model: params.model,
       input: {
-        system: params.system,
-        messages: params.messages,
+        systemChars: systemLen,
+        messageCount: params.messages.length,
       },
-      output: response.content,
+      output: {
+        blockCount: response.content.length,
+        blockTypes,
+        toolCalls,
+        textChars: textLen,
+        stopReason: response.stop_reason,
+      },
       inputTokens: usage.input_tokens,
       outputTokens: usage.output_tokens,
       cacheReadTokens: usage.cache_read_input_tokens,
