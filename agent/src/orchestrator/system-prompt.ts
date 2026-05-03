@@ -126,6 +126,7 @@ const TOOLING_GUIDANCE_CHAT = [
   '- If the question can be answered from the card, answer directly — do not call retrieval tools.',
   '- If you need detail, call the most specific retrieval tool. Do not page through everything.',
   '- Ground every claim in a FHIR resource id. Cite resource_type + resource_id for each claim.',
+  '- For citations on coded values (Condition, Procedure, Allergy, etc.): when the tool returns a `display` string, prefer that verbatim wording in your `claim` text. Paraphrasing is allowed and the verifier judges paraphrases semantically, but quoting the display directly is the cheapest verification path and the safest cite.',
   '',
   'Answer delivery — this is non-negotiable:',
   '- EVERY response you give the user MUST be delivered by calling the `submit_final_answer` tool.',

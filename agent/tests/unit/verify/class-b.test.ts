@@ -21,7 +21,7 @@ const trendCitations: Citation[] = [
 test('buildClassBPrompt: includes the claim verbatim', () => {
   const p = buildClassBPrompt('A1c trended downward over 6 months');
   assert.match(p, /A1c trended downward over 6 months/);
-  assert.match(p, /fairly summarize/i);
+  assert.match(p, /fairly represent/i);
 });
 
 test('verifyClassB: passes when judge returns true', async () => {

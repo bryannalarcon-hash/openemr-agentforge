@@ -34,6 +34,17 @@ const KNOWLEDGE_ASSET_RESOURCE_TYPES = new Set<string>([
 const DOSE_CLAIM_RE =
   /\b(max(?:imum)?\s+(?:daily\s+)?dose|exceeds?|above|over|under|maximum|recommended\s+(?:max|dose)|mg\s*\/\s*day|mg\s+(?:po\s+)?(?:bid|tid|qid|qd|daily))\b/i;
 
+// Field paths that point at human-readable SNOMED/LOINC/etc. *display*
+// labels (NOT codes). Class A would compare these literally — and any LLM
+// paraphrase ("Type 2 diabetes" vs the SNOMED display "Diabetes mellitus
+// type 2 (disorder)") fails. Route them through the semantic judge instead.
+//
+// Matches: paths ending in `.display` or `.text`. Conservative on purpose —
+// numeric (`valueQuantity.value`), date (`onsetDateTime`), enum
+// (`clinicalStatus.coding.0.code`), and identifier-code fields stay on
+// Class A where strict equality is the right check.
+const DISPLAY_FIELD_RE = /(?:^|\.)(display|text)$/i;
+
 export interface DetectClaimClassOptions {
   /**
    * The full citation list from the FinalAnswer being verified. Used to
@@ -73,6 +84,16 @@ export function detectClaimClass(
     return 'class-c-rule';
   }
 
+  // Class B (display-label paraphrase) — when the cited field is a
+  // human-readable display string, prefer the semantic judge to literal
+  // equality. SNOMED/LOINC display strings ("(disorder)", "(finding)",
+  // word-order variants) almost never byte-match an LLM's natural
+  // paraphrase, so Class A would silently drop list answers item-by-item.
+  // Checked before the generic `field` → A so this wins.
+  if (citation.field !== undefined && DISPLAY_FIELD_RE.test(citation.field)) {
+    return 'class-b-derived';
+  }
+
   // Class A — direct field equality.
   if (citation.field !== undefined && citation.field.length > 0) {
     return 'class-a-direct';
@@ -84,7 +105,12 @@ export function detectClaimClass(
     return 'class-b-derived';
   }
 
-  // Default — single resource, no field path → fall back to Class A and let
-  // the field-comparison layer report a parse failure if it cannot proceed.
-  return 'class-a-direct';
+  // Default (no field, no multi-resource sibling) — route to Class B. The
+  // semantic judge can verify "does this claim fairly represent this
+  // resource?" without a field path. Sending it to Class A here would just
+  // bail with "class-a requires citation.field to be set" and silently
+  // drop the citation, which is exactly the failure mode we hit on list
+  // answers when the LLM omits `field` (it usually does, since the SFA
+  // schema makes `field` optional).
+  return 'class-b-derived';
 }

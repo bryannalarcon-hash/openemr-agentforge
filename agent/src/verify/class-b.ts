@@ -32,7 +32,11 @@ export function buildClassBPrompt(claim: string): string {
     'You are verifying a clinical claim against the FHIR resources cited as evidence.',
     `Claim: "${claim}"`,
     '',
-    'Question: Given the resources below, does the claim fairly summarize them?',
+    'Question: Given the resources below, does the claim fairly represent them?',
+    'A faithful paraphrase of a coded display ("Type 2 diabetes" for a Condition with',
+    'display "Diabetes mellitus type 2 (disorder)") IS fair. Inventing detail not in',
+    'the resource, or naming a different condition / value, is NOT.',
+    '',
     'Reply with a JSON verdict only — true if the resources support the claim,',
     'false if they contradict it or do not support it.',
   ].join('\n');
