@@ -1,15 +1,26 @@
 # Users & Use Cases — AgentForge Clinical Co-Pilot
 
-> **Status:** Submission-ready. Target user, workflow, and MVP use cases finalized.
+> **Status:** Submission-ready, **revised post-build (2026-05-03)** to reconcile the
+> planning narrative against what actually shipped. Where the original plan and the
+> as-built deployment diverged, the planning sentence is preserved and a `[built:]`
+> or `[deferred:]` qualifier is added — see §3.5 (use-case scoreboard) and §8 (what
+> changed during build) for the consolidated diff.
 > **Owner:** bryannalarcon@gmail.com
-> **Date:** 2026-04-28 (started 2026-04-27)
-> **Companion doc:** `ARCHITECTURE.md` — every capability there must trace back to a use case in §3 here.
+> **Dates:** drafted 2026-04-27, finalized 2026-04-28, build-aligned 2026-05-03.
+> **Companion docs:** `ARCHITECTURE.md` (capabilities → UCs), `deploy/RAILWAY.md`
+> (live deployment), `COSTS.md` (measured per-turn cost). Every capability must
+> trace back to a use case in §3 here.
+> **Live deployment:** https://openemr-production-2bd3.up.railway.app/ — log in as
+> `dr_chen` / `pass`, then **Misc → Clinical Co-Pilot**.
 
 ---
 
 ## 1. Target User
 
-**Dr. M., a primary care physician (internal medicine) running a 20-patient outpatient day.**
+**Dr. Sarah Chen, a family-medicine PCP running a 20-patient outpatient day.**
+(Originally drafted as "Dr. M." in §1; the deployed seed creates the
+`dr_chen` user — `pc_aid=8` on the Railway MySQL — and the smoke
+suite at `agent/tests/smoke/clinic-flow.smoke.ts` logs in as her.)
 
 Mid-career PCP at a community clinic. Schedule is built in 15-minute slots: a mix of scheduled follow-ups for chronic-disease patients (hypertension, type-2 diabetes, CHF, hyperlipidemia, COPD) and a smaller number of acute / new-complaint visits. About 60–70% of the panel is known to her; the remainder are covered-for or new-to-clinic. She reviews charts in the **~90 seconds between rooms** — the time it takes to leave one exam room, glance at the next chart on her workstation, and walk to the next door. Risk tolerance is moderate-conservative: she will act on agent output that is verifiable against the chart, but will not accept synthesis that cannot be traced to a specific encounter, lab, problem, or medication record. She values speed, but **a wrong answer costs more than a slow one** — the agent must refuse rather than guess.
 
@@ -25,29 +36,63 @@ Mid-career PCP at a community clinic. Schedule is built in 15-minute slots: a mi
 
 ### 2.1 The 30 seconds before the agent is opened
 
-Dr. M. has just walked out of room 4 (a 10-minute hypertension follow-up that ran 14 minutes). She is walking down the hall toward room 5. Her workstation has OpenEMR open with the patient summary screen for her **next** patient, Mrs. R., already loaded — the schedule view auto-opens charts as appointments approach. The agent panel is docked to the right of the chart (embedded panel; same SMART launch as the chart, so the agent already has Mrs. R.'s patient context).
+Dr. Chen has just walked out of room 4 (a 10-minute hypertension follow-up that
+ran 14 minutes). She is walking down the hall toward room 5. Her workstation has
+OpenEMR open. The agent panel sits behind **Misc → Clinical Co-Pilot** (menu
+entry injected at boot by the deploy seed).
 
-She has roughly 60–90 seconds between sitting down and the patient being roomed. What she needs in that window is **not** the chart — she will read the chart in front of the patient. What she needs is *orientation*: what's changed since last time, what was outstanding, what should drive the visit.
+In the as-built deployment the panel boots with an **HMAC identity JWT** minted
+server-side by `tab.php` (`mintAgentToken()` at lines 468-486), shared-secret
+signed with `AGENT_HMAC_SECRET`; the agent swaps it for a SMART Backend Services
+system token at FHIR-fetch time (`agent/src/orchestrator/refresh-token.ts`). The
+SMART EHR launch originally planned in §2.4 was reduced to this — see §8 for why.
+
+When the panel mounts, `loadInitialPatient` (`panel.js` line 238) asks the agent
+for the user's next-scheduled appointment, pins to that patient, kicks off a
+briefing render, and starts a countdown ticker. The schedule extender
+(`deploy/seed/extend-overnight-schedule.sh`) keeps `dr_chen` covered 24 h/day
+through 2026-05-22 (480 slots, `pc_aid=8`) so this lookup always resolves during
+demo / smoke runs.
+
+She has roughly 60–90 seconds between sitting down and the patient being roomed.
+What she needs in that window is **not** the chart — she will read the chart in
+front of the patient. What she needs is *orientation*: what's changed since last
+time, what was outstanding, what should drive the visit.
 
 ### 2.2 What she needs from the first interaction
-- A **scoped, opinionated briefing** in 3–10 seconds, not a summary of the entire chart.
-- The briefing must be **specific to this patient's reason for today's visit** (annual physical vs. diabetes follow-up vs. acute back pain produce very different briefings).
-- It must surface **change-since-last-visit**: new labs, new meds, new problems, last visit's outstanding action items.
-- Every claim must be traceable to a specific FHIR resource so she can pull it up in the chart if she wants to verify.
+- A **scoped, opinionated briefing** — measured: **<2 s on a cache hit, ~6-8 s
+  cold render** (Layer-2 Redis is keyed `summary:{site}:{userId}:{patientId}:{appointmentId}`;
+  see `agent/src/orchestrator/briefing.ts`).
+- The briefing must be **specific to this patient's reason for today's visit**
+  (annual physical vs. diabetes follow-up vs. acute back pain produce very
+  different briefings) — implemented via a role-tailored system prompt
+  (`feat(briefing): role-tailored prompt — provider vs nurse vs admin`).
+- It must surface **change-since-last-visit**: new labs, new meds, new problems,
+  last visit's outstanding action items.
+- Every claim must be traceable to a specific FHIR resource so she can pull it
+  up in the chart if she wants to verify. (Citation links were dropped from the
+  rendered briefing prose per `041f4f91f fix(panel): drop citation links` —
+  citations are kept for the verifier but not shown inline; UI reads cleaner.)
 
 ### 2.3 What she does with the output
 - **Most common:** glances, internalizes, walks into the room. No follow-up.
-- **Sometimes:** asks a clarifying question ("when did the A1C start trending up?", "what was the indication for the gabapentin?"). These are **drilldowns**, not new questions — they presuppose the briefing.
-- **Occasionally:** discovers something the briefing surfaced that warrants a chart action (medication safety question, missing follow-up). She switches to the chart, takes the action, returns to the visit flow.
+- **Sometimes:** asks a clarifying question ("when did the A1C start trending up?",
+  "what was the indication for the gabapentin?"). These are **drilldowns**, not
+  new questions — they presuppose the briefing. Measured chat reply latency in
+  the live deployment: ~3 s for direct-fact queries, 5–15 s for list-shaped
+  queries (the verifier's batched judge dominates the tail; see §6).
+- **Occasionally:** discovers something the briefing surfaced that warrants a
+  chart action (medication safety question, missing follow-up). She switches to
+  the chart, takes the action, returns to the visit flow.
 
 ### 2.4 Hard constraints the agent must respect
 | Constraint | Implication |
 |---|---|
-| 90-second visit budget | First useful output ≤ 3 s. Follow-ups ≤ 5 s. |
-| She trusts the chart, not the agent | Every claim must cite a FHIR `resource.id`; unverifiable claims must be dropped or flagged. |
+| 90-second visit budget | First useful output ≤ 3 s. Follow-ups ≤ 5 s. **As built:** briefing ≤ 2 s on cache hit; chat replies 3–15 s depending on shape. |
+| She trusts the chart, not the agent | Every claim must cite a FHIR `resource.id`; unverifiable claims must be dropped or flagged. **As built:** verifier runs per-citation, Class A/B/C dispatched at `agent/src/verify/verifier.ts`; failed claims are stripped from the final answer. |
 | Read-only by clinical convention | Agent must not write to the chart. (Enforced architecturally — `ARCHITECTURE.md` §2.2.1.) |
-| She is the licensed clinician | Agent must not give a diagnosis or a treatment recommendation as a first-class output; it must surface evidence and defer the judgment. |
-| Patient-context launch | The agent has access to **this patient only**, scoped by the SMART launch token. It cannot see other patients on the schedule unless she explicitly switches charts. |
+| She is the licensed clinician | Agent must not give a diagnosis or a treatment recommendation as a first-class output; it must surface evidence and defer the judgment. **As built:** stage-1 recommendation detector at `agent/src/verify/recommendation-detector.ts`. |
+| Patient-context launch | The agent has access to **this patient only**, scoped by the launch token. It cannot see other patients on the schedule unless she explicitly switches charts. **As built:** the panel exposes a patient picker (`#patient-picker-toggle` in `panel.js`) so Dr. Chen can switch off the auto-pinned scheduled patient; ACL gate at the agent's HTTP layer keys cache by `userId × patientId`. |
 
 ---
 
@@ -260,6 +305,27 @@ If "Flag," the agent **does not say "do not refill"** — it surfaces the flag w
 
 ---
 
+## 3.5 Implemented vs deferred — use-case scoreboard
+
+Snapshot of what's actually live on the Railway deployment as of 2026-05-03.
+Sources: `agent/tests/smoke/`, `agent/tests/eval/`, manual verification on
+https://openemr-production-2bd3.up.railway.app/.
+
+| UC | Built | Live URL works | Smoke verifies | Notes |
+|---|---|---|---|---|
+| **UC-1 — Pre-visit briefing** | Yes | Yes | Yes — `agent/tests/smoke/clinic-flow.smoke.ts` step 1-2 (asserts a real briefing rendered for the prewarmed scheduled patient) | Briefing path goes through `agent/src/orchestrator/briefing.ts` + Redis L2 cache. Role-tailored prompt. Pre-warm window expanded to 3 h (`feat(prewarm,cache)`). Auto-renders for next-scheduled patient, no clinician input needed. |
+| **UC-2 — Med ↔ problem reconciliation** | Partial | Partial — works ad-hoc through the chat input, no dedicated panel surface | No dedicated smoke; covered indirectly by Class B verifier exercises and the paraphrase smoke (`active-problems-paraphrase.smoke.ts`) | Reasoning works because the agent has both `get_active_problems` and `get_active_medications` tools and the system prompt scaffolds the cross-resource pass; output isn't a fixed structured shape, just a chat reply. |
+| **UC-3 — Medication provenance** | Yes | Yes | Indirectly — `clinic-flow.smoke.ts` exercises drug-detail queries on switched patients | `get_medication_history` + `get_encounter_detail` + reference traversal all live in `agent/src/tools/`. Tested manually against Synthea patients. |
+| **UC-4 — Targeted lab-trend Q&A** | Yes | Yes | Indirectly — same `clinic-flow.smoke.ts` covers lab queries; isolated lab-trend evals in `agent/tests/eval/orchestrator/cases/` | `get_lab_trend(loinc_code)` ships; LOINC mapping in the system prompt. Direct-fact lab queries land at ~3 s. |
+| **UC-5 — Refill safety pre-check** | Partial | Partial — works ad-hoc through chat, no dedicated three-bucket render | No dedicated smoke; eval cases exist for monitoring-lab gap detection but no planted-contraindication harness | Tools all present (`get_active_medications`, `get_recent_labs`, `get_allergies`, `get_recent_encounters`). Drug-class → monitoring-lab table not yet codified — agent infers from prompt. |
+
+Net: **UC-1 / UC-3 / UC-4 are the demo path** (and what the smoke covers
+end-to-end). UC-2 / UC-5 are reachable through the same chat surface but lack
+dedicated structured renders and dedicated smoke gates; the Class B verifier
+covers their citation behaviour.
+
+---
+
 ## 4. Use Cases Considered and Cut
 
 Recording these so future scope-creep can be argued against, not relitigated.
@@ -276,35 +342,113 @@ Recording these so future scope-creep can be argued against, not relitigated.
 
 ## 5. Cross-cutting Requirements (architecture must satisfy)
 
-These are the requirements `ARCHITECTURE.md` is responsible for meeting. They are **derived from the use cases above**, not invented separately.
+These are the requirements `ARCHITECTURE.md` is responsible for meeting. They are
+**derived from the use cases above**, not invented separately. The status column
+records the as-built state and points at the file(s) where the requirement lives.
 
-| Requirement | Source | Architecture reference |
-|---|---|---|
-| First useful output ≤ 3 s; pre-rendered briefing ≤ 200 ms | UC-1 | §4.9 (pre-summarize stage), §4.2 (Redis cache) |
-| Every clinical claim cites a FHIR `resource.id`; verification re-fetches the cited resource | All UCs | §4.4, §5 (Verification Layer) |
-| Per-patient cache keying with read-time ACL gate (no cross-user leakage) | All UCs | §4.2 (`bundle:{site}:{patientId}`) + §2.2.2 (ACL gate) |
-| Read-only by construction (scope + HTTP allowlist + no write tools) | All UCs (clinical-safety constraint) | §2.2.1 |
-| Patient-context launch (SMART) — agent sees only the launched patient | All UCs | §3.1 |
-| Multi-turn conversational state across follow-ups | UC-1 → UC-3, UC-4, UC-5 drilldowns | §2 Layer 1 |
-| Resource-reference traversal in tools (e.g., MedicationRequest → Encounter → Condition) | UC-3 | §2.2 (`get_resource_by_id`, `get_medication_history`) |
-| Refusal posture: agent surfaces evidence, not clinical judgment | All UCs (esp. UC-2, UC-5) | §5.4a (codified system-prompt invariants) + §5.4b (DDI-specific defense) |
-| Synthea demo data covers all five UCs end-to-end | Demo / eval | §4.8 honest caveat (outpatient-shaped data is correct for this user) |
+| Requirement | Source | Architecture reference | Status |
+|---|---|---|---|
+| First useful output ≤ 3 s; pre-rendered briefing ≤ 200 ms | UC-1 | §4.9, §4.2 | **[partial]** Cache hit <2 s; cold render 6-8 s. We kept the briefing as a real LLM call gated on L2 cache, not a pre-rendered prose blob. `agent/src/orchestrator/briefing.ts`. |
+| Every clinical claim cites a FHIR `resource.id`; verification re-fetches the cited resource | All UCs | §4.4, §5 | **[implemented]** Per-citation verifier (Class A field equality, Class B semantic judge with paraphrase routing, Class C dose-rule engine), batched into one judge call per reply. `agent/src/verify/`. |
+| Per-patient cache keying with read-time ACL gate | All UCs | §4.2 + §2.2.2 | **[implemented]** ACL gate trusts the HMAC session, refuses to probe FHIR with non-FHIR bearers (`b5abbc5a3`). |
+| Read-only by construction | All UCs | §2.2.1 | **[implemented]** Tool catalogue in `agent/src/tools/` is read-only; system token requested with read scopes only. |
+| Patient-context launch | All UCs | §3.1 | **[implemented, shape changed]** Shipped as HMAC identity JWT + in-panel patient picker, not SMART EHR launch. See §8. |
+| Multi-turn conversational state across follow-ups | UC-1 → drilldowns | §2 Layer 1 | **[implemented]** History persisted in the loop runner; patient-switch resets context (`b5abbc5a3`). |
+| Resource-reference traversal in tools | UC-3 | §2.2 | **[implemented]** All listed tools in `agent/src/tools/`; the 6 patient-scoped fetches are parallelized (`40e98dbcc`). |
+| Refusal posture: evidence over judgment | All UCs (esp. UC-2, UC-5) | §5.4a, §5.4b | **[implemented]** `agent/src/verify/recommendation-detector.ts` flags directive language; Option B loop forces `submit_final_answer` + one revision + hard refusal (`agent/src/orchestrator/loop-runner.ts`). |
+| Synthea demo data covers all five UCs end-to-end | Demo / eval | §4.8 | **[implemented]** Seed ships 33 Synthea patients; schedule extender keeps `dr_chen` covered 24 h/day on Railway. |
 
 ---
 
 ## 6. Tracing Rule
 
-Per the case study (Stage 5): **every agent capability built must point to a use case here.** If `ARCHITECTURE.md` introduces a tool, a cache key, a verification rule, or a prompt construct that does not map to UC-1 through UC-5 above, it should be cut or a new UC should be added with the same defenses (input phrasing, output shape, why-agent, guardrails, success criteria).
+Per the case study (Stage 5): **every agent capability built must point to a use
+case here.** If `ARCHITECTURE.md` introduces a tool, a cache key, a verification
+rule, or a prompt construct that does not map to UC-1 through UC-5 above, it
+should be cut or a new UC should be added with the same defenses (input
+phrasing, output shape, why-agent, guardrails, success criteria).
 
-The tool inventory in `ARCHITECTURE.md` §2.2 and §4.3 is currently consistent with this list. Re-check on every architecture change.
+**As built — observability:** every chat turn surfaces in **Langfuse v3
+self-hosted on Railway** (5 services: web, worker, postgres, clickhouse, redis,
+minio — chosen over Langfuse Cloud to keep PHI inside the VPC). Each trace
+records:
+
+- The orchestrator generation (cost, model, prompt + completion tokens).
+- Each tool call as a child span with arguments and result size.
+- The verifier as `verify.class-b.batch` with `batchSize`, pass count, and
+  `durationMs` (`agent/src/verify/verifier.ts` `wrapClassBBatch`). One
+  judge LLM call per chat reply, regardless of citation count.
+- Per-trace sample rate is configurable (`a75dfdd16 feat(observability)`).
+
+Measured per-turn cost from the Langfuse export: **~$0.0136 per chat turn**
+(orchestrator + batched judge), **~$0.006 per cold briefing** — see `COSTS.md`
+for the full breakdown.
+
+The tool inventory in `ARCHITECTURE.md` §2.2 and §4.3 is currently consistent
+with this list. Re-check on every architecture change.
 
 ---
 
 ## 7. Out of Scope (MVP)
 
 - Patient-portal-facing variant. Clinician-only per `ARCHITECTURE.md` §4.7.1.
+  *Still cut.*
 - ED and hospitalist trigger patterns. Designed-for in §4.8 but not demoed here.
-- Write-back into the chart (orders, notes, problem-list edits). Architecturally forbidden in §2.2.1.
-- Multi-patient queries. Out of patient-context launch scope.
-- Drug-drug interaction reasoning. Needs a real interaction database.
-- Differential diagnosis / treatment recommendation. Crosses the clinical-judgment line.
+  *Still cut.*
+- Write-back into the chart (orders, notes, problem-list edits). Architecturally
+  forbidden in §2.2.1. *Still cut.*
+- Multi-patient queries. Out of patient-context launch scope. *Still cut.*
+- Drug-drug interaction reasoning. Needs a real interaction database. *Still cut.*
+- Differential diagnosis / treatment recommendation. Crosses the clinical-
+  judgment line. *Still cut.*
+- **Public SMART app marketplace integration.** The `smart-launch.php` endpoint
+  exists as a workaround for the dev-passgrant OAuth client (so a SMART iframe
+  can hand off to the HMAC-minted panel) but the agent is **not** a registered
+  app on any SMART-on-FHIR app gallery. Cut for MVP; re-add when the public
+  client-credentials flow is wired.
+
+---
+
+## 8. What changed during build
+
+The canonical "the doc says X but the code does Y" reconciler.
+
+- **Auth: SMART EHR launch → HMAC identity JWT.** §2.4 originally planned a
+  SMART launch token. Shipped as an HMAC-SHA256 JWT minted by `tab.php`
+  (`mintAgentToken()`), with the agent swapping it for a SMART Backend Services
+  system token at FHIR-fetch time. Reason: OpenEMR's introspect endpoint
+  requires a `client_assertion` JWT for `client_credentials` clients, and the
+  earlier password-grant iteration broke the moment a user changed their
+  password. Commits: `52d2b59cb`, `4081dccb6`.
+- **Class B verifier broadened to cover paraphrased display fields.** Class A's
+  strict field equality was rejecting sane LLM paraphrases of
+  `code.coding[0].display` and dropping ~4 of 15 problems on list-shaped
+  queries. Routed those through the Class B semantic judge (`60a489cb1`).
+- **Verifier judge calls batched into 1 LLM call per chat reply.** Was N=10+
+  for a list answer; now one batched call emitted as `verify.class-b.batch`
+  in Langfuse. ~$0.007 saved per turn; end-to-end latency 16.8 s → 10.4 s
+  on the list-query case (`44a208fbb`).
+- **Option B orchestrator: force `submit_final_answer` + one revision + hard
+  refusal.** Loop runner forces every reply through the tool, gives one
+  revision attempt on verifier failure, then emits a clean refusal final on a
+  second skip. Reason: prose-only replies bypassed the verifier entirely
+  (`6524ec889`).
+- **Langfuse v3 self-hosted on Railway (not Cloud).** 5-service stack to keep
+  PHI inside the VPC. Trade-off: ~$30-50/mo OPEX vs zero infra burden on
+  Cloud (`bdaa5b160`).
+- **`openemr/openemr:latest` base image is older than our fork's `master`.**
+  Several modern src/ APIs we depend on (`OEGlobalsBag::getWebRoot`,
+  `SessionWrapperFactory::getActiveSession`, `Bootstrap::getKernel`) are not
+  present. Added defensive `method_exists()` / `class_exists()` fallbacks in
+  `tab.php`, `Bootstrap.php`, `smart-launch.php` so the panel works on both
+  the old image and HEAD (`c13eb15e3`, `52914be28`, `ebc7609dd`, `11430046f`).
+- **Auto-pinned next-scheduled patient + 24h schedule extender.** §2.1
+  assumed the schedule view auto-opens charts. We didn't ship that; instead
+  the panel itself queries `?action=next-scheduled` on mount and pins. The
+  schedule extender (`deploy/seed/extend-overnight-schedule.sh`) keeps
+  `dr_chen` covered 24/7 through 2026-05-22 so the demo runs out of hours.
+- **Citation links dropped from rendered prose.** Citations still required by
+  the verifier and still travel with each claim; just hidden in the UI render
+  (`041f4f91f`).
+- **6 patient-scoped FHIR fetches parallelized.** Material contributor to the
+  cold-briefing 6-8 s number (`40e98dbcc`).
