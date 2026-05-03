@@ -149,7 +149,35 @@ so subagents don't rediscover them the hard way:
     Rotates only the Railway-specific copy of the seed; future seed
     re-restores need to re-apply.
 
-14. **Benign console noise that can look like errors.** When using the
+15. **Module's `mod_active=0` in seed dump.** The seed restore writes
+    `modules` rows with `mod_active=0` (the seeded local install runs
+    its own activate step via install-local.sh). On Railway, after the
+    seed restore the row needs to be flipped:
+    ```sql
+    UPDATE modules SET mod_active=1, mod_ui_active=1, type=0
+      WHERE mod_directory='oe-module-clinical-copilot';
+    ```
+    Without this, openemr.bootstrap.php never runs and the menu entries
+    don't appear (even with the version-tolerant lookup in #16).
+
+16. **Three OEGlobalsBag method gaps in our fork vs deployed image.**
+    `getWebRoot()`, `getActiveSession()`, `getKernel()` all live on our
+    fork's master OEGlobalsBag but NOT on the openemr/openemr:latest
+    base image's older copy. Each one 500'd a different file (tab.php,
+    src/Bootstrap.php, openemr.bootstrap.php) when called unguarded.
+    Apply `method_exists($bag, '<method>') ? $bag-><method>() : <fallback>`
+    pattern wherever these are used. Done in commits `52914be28`,
+    `11430046f`, `ebc7609dd`, `c13eb15e3`.
+
+17. **Co-Pilot + Langfuse menu entries don't auto-register on the
+    deployed image** because the `MenuEvent::MENU_UPDATE` event
+    dispatcher path requires `OEGlobalsBag::getKernel()` (gap #16).
+    Workaround: `init-sites.sh` patches `standard.json` and
+    `chart_review.json` directly at boot using a tiny PHP one-liner —
+    injects two children at the front of the `misimg` (Misc) menu.
+    Idempotent on `menu_id="ccp0"`.
+
+18. **Benign console noise that can look like errors.** When using the
     Railway-deployed Co-Pilot tab inside OpenEMR's tab shell, you'll see:
     - `the element does not exist. content.js:138` — from OpenEMR's
       `lforms` (questionnaire library), unrelated to the panel.
