@@ -74,5 +74,22 @@ if [ "${SEED_DRIVE_KEYS:-0}" = "1" ]; then
     fi
 fi
 
+# Materialize tab.php's expected env file from container env vars.
+#
+# tab.php reads `/etc/agentforge/copilot.env` (the local install convention)
+# as a fallback before falling through to PHP's $_ENV / getenv(). Apache's
+# mod_php on Alpine doesn't reliably expose Railway's container env vars to
+# PHP scripts, so on Railway we write the file at boot from the env vars
+# Railway injected. Idempotent — overwrites every boot with current values.
+ENV_DIR=/etc/agentforge
+ENV_FILE="$ENV_DIR/copilot.env"
+mkdir -p "$ENV_DIR"
+{
+    [ -n "${AGENT_HMAC_SECRET:-}" ] && echo "AGENT_HMAC_SECRET=$AGENT_HMAC_SECRET"
+    [ -n "${COPILOT_API_URL:-}" ]   && echo "COPILOT_API_URL=$COPILOT_API_URL"
+} > "$ENV_FILE"
+chmod 644 "$ENV_FILE"
+echo "init-sites: wrote $ENV_FILE with $(wc -l < "$ENV_FILE") env vars (values redacted)"
+
 cd /var/www/localhost/htdocs/openemr
 exec "$@"
