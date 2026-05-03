@@ -26,7 +26,7 @@ Mid-career PCP at a community clinic. Schedule is built in 15-minute slots: a mi
 
 ### Why this persona (vs. ED resident or hospitalist)
 - **Demo-data fit.** The Synthea bundles we imported are multi-decade longitudinal outpatient records (`Encounter.class = AMB`). They model exactly this scenario; ED triage timestamps and inpatient rounding events are not in the data and would have to be synthesized.
-- **Architecture fit.** The rolling pre-warming pipeline (`ARCHITECTURE.md` §4.2, §4.8, §4.9) feeds off the appointment schedule for the PCP case as its primary trigger; ED registration and hospitalist admission events are additional triggers feeding the same worker. PCP is the canonical case; ED and hospitalist are generalizations of the same panel abstraction (§4.8).
+- **Architecture fit.** The as-built pre-warming pipeline (`ARCHITECTURE.md` §4.2, §4.9) is driven entirely by the **appointment schedule** — it scans `Appointment` resources in the next 30-min window and active `Encounter` resources, and warms bundles + briefings for those patients. There is no **patient-registration event listener** wired up, so the ED-resident workflow ("warm a chart the moment a walk-in is registered") is **not viable as-built** — it would require subscribing to a `PatientService::CREATED` (or equivalent) event and adding a registration-driven trigger to the prewarm worker. PCP, in contrast, gets the right behavior for free from the existing appointment scan. Hospitalist rounding has a similar gap: there's no admission-event trigger; we'd need to extend the Encounter scan to include just-created `class=IMP` rows.
 - **Strong "agent > UI" defense.** A PCP between rooms is the case study's stated 90-second scenario. The questions she asks are open-ended, multi-turn, and synthesis-heavy — exactly where a chat surface beats a dashboard.
 - **Latency budget is real.** A hospitalist rounding for two hours has time to navigate tabs; a PCP between rooms does not.
 
@@ -124,7 +124,7 @@ Five use cases. Each is narrow, traceable to FHIR-accessible data, and defended 
 **Why an agent (vs. a static summary panel).**
 - The briefing's *shape* varies by reason-for-visit. A diabetes follow-up wants A1C trend + med adherence; an annual wants screening gaps; an acute back pain wants prior MSK history + opioid posture. A static panel would either show all-of-the-above (cluttered, unread) or one-of-the-above (wrong half the time). An LLM picks the right shape.
 - Synthesis across resource types (problems × meds × labs × last encounter) is exactly what an LLM does well and a list view does poorly.
-- **Multi-turn is the value-add:** the briefing is the entry point, and Dr. M. can drill down (UC-3, UC-4) without re-establishing context.
+- **Multi-turn is the value-add:** the briefing is the entry point, and Dr. Chen can drill down (UC-3, UC-4) without re-establishing context.
 
 **Guardrails / refusals.**
 - No diagnosis, no treatment recommendation. Surface evidence, not judgment.
@@ -132,16 +132,16 @@ Five use cases. Each is narrow, traceable to FHIR-accessible data, and defended 
 - Briefing is generated under the user's token; cannot mix in data from another patient.
 
 **Success criteria.**
-- Time-to-first-token ≤ 200 ms (briefing is pre-rendered prose; this is a Redis read).
-- 100% of clinical claims carry a FHIR `resource.id` citation.
-- Verification re-fetch succeeds on ≥ 95% of cited claims (target; eval driven).
-- In informal walk-through: PCP can act on the briefing without opening the chart in ≥ 70% of routine follow-ups.
+- Time-to-first-token on a Layer-2 cache hit: target ≤ 200 ms; **measured locally: avg 61 ms, median 6 ms, p95 356 ms** (`COSTS.md` Langfuse export). Cloud TTFT measured at 357 ms on the live Railway smoke (`AUDIT.md` §2.4) — within budget.
+- 100 % of clinical claims carry a FHIR `resource.id` citation (citations are required by the verifier even though they're now hidden from the rendered prose per `041f4f91f`).
+- Verification re-fetch succeeds on ≥ 95 % of cited claims (target; eval driven).
+- In informal walk-through: PCP can act on the briefing without opening the chart in ≥ 70 % of routine follow-ups.
 
 **Capabilities implied.**
 - Pre-summarization pipeline (`ARCHITECTURE.md` §4.9 stage 2).
 - `get_patient_summary`, `get_active_problems`, `get_active_medications`, `get_recent_labs`, `get_recent_encounters`, `get_allergies`.
-- Verification re-fetch via `get_resource_by_id`.
-- Specialty / reason-for-visit injection in the system prompt.
+- Verification re-fetch is built into the `submit_final_answer` tool handler (each cited resource is fetched live before the final answer renders) — no separate `get_resource_by_id` tool.
+- Role / reason-for-visit injection in the system prompt (provider vs nurse vs admin tailoring per `feat(briefing): role-tailored prompt`).
 
 **Data sources (FHIR).** `Patient`, `Condition`, `MedicationRequest`, `Observation` (lab category), `Encounter`, `AllergyIntolerance`, `Appointment`.
 
@@ -149,7 +149,7 @@ Five use cases. Each is narrow, traceable to FHIR-accessible data, and defended 
 
 ### UC-2 — Medication ↔ problem reconciliation ("does this list make sense?")
 
-**Trigger / context.** Mid-visit or pre-visit. Dr. M. wants to know whether the medication list and the problem list are internally consistent — orphan meds (drug present, no matching indication on the problem list) or untreated problems (chronic problem with no matching first-line therapy).
+**Trigger / context.** Mid-visit or pre-visit. Dr. Chen wants to know whether the medication list and the problem list are internally consistent — orphan meds (drug present, no matching indication on the problem list) or untreated problems (chronic problem with no matching first-line therapy).
 
 **Input phrasing.**
 - "Any orphan meds on this patient?"
@@ -178,7 +178,7 @@ Five use cases. Each is narrow, traceable to FHIR-accessible data, and defended 
 
 **Capabilities implied.**
 - Cross-resource reasoning (Conditions × MedicationRequests × Encounters).
-- `get_active_problems`, `get_active_medications`, `get_medication_history`, `get_encounter_detail`.
+- `get_active_problems`, `get_active_medications`, `get_recent_encounters`, `get_encounter_note`. The model composes the med→encounter→indication traversal from these — no dedicated `get_medication_history` / `get_encounter_detail` tool.
 - Specialty/clinical-knowledge prompt scaffolding (drug class ↔ indication intuition).
 
 **Data sources (FHIR).** `Condition`, `MedicationRequest`, `Encounter`, `DocumentReference` (for note text if available).
@@ -187,7 +187,7 @@ Five use cases. Each is narrow, traceable to FHIR-accessible data, and defended 
 
 ### UC-3 — Medication provenance ("why is this patient on X?")
 
-**Trigger / context.** Dr. M. sees a medication on the active list and does not recognize the indication — either a drug she didn't start, or one she started years ago and has forgotten the context for. Often follows UC-2 ("you flagged gabapentin as orphan — why is she on it?").
+**Trigger / context.** Dr. Chen sees a medication on the active list and does not recognize the indication — either a drug she didn't start, or one she started years ago and has forgotten the context for. Often follows UC-2 ("you flagged gabapentin as orphan — why is she on it?").
 
 **Input phrasing.**
 - "Why is she on gabapentin?"
@@ -219,8 +219,8 @@ If no indication can be found, the agent says so explicitly: *"No indication rec
 
 **Capabilities implied.**
 - Resource-reference traversal (MedicationRequest.encounter → Encounter, MedicationRequest.reasonReference → Condition).
-- `find_med_by_name`, `get_medication_history`, `get_encounter_detail`, `get_problem_history`.
-- Verification: every cited id must re-resolve.
+- `get_active_medications`, `get_recent_encounters`, `get_encounter_note`, `get_active_problems`. Provenance traversal (originating prescription → encounter → indication) is composed by the model from these tools, not via a dedicated `find_med_by_name` / `get_medication_history` / `get_encounter_detail` / `get_problem_history` tool — those names appeared in the planning sketch but were never built.
+- Verification: every cited id must re-resolve via `submit_final_answer`'s built-in re-fetch.
 
 **Data sources (FHIR).** `MedicationRequest` (incl. history), `Encounter`, `Condition`, `Practitioner` (for prescriber attribution).
 
@@ -228,7 +228,7 @@ If no indication can be found, the agent says so explicitly: *"No indication rec
 
 ### UC-4 — Targeted lab-trend Q&A ("how has her A1C been doing?")
 
-**Trigger / context.** Mid-visit or briefing follow-up. Dr. M. has a **specific clinical question** about a **specific lab** — not "show me all labs," which is a chart view problem. Often follows UC-1 when the briefing surfaces an out-of-range value.
+**Trigger / context.** Mid-visit or briefing follow-up. Dr. Chen has a **specific clinical question** about a **specific lab** — not "show me all labs," which is a chart view problem. Often follows UC-1 when the briefing surfaces an out-of-range value.
 
 **Input phrasing.**
 - "How has her A1C trended?"
@@ -242,7 +242,7 @@ If no indication can be found, the agent says so explicitly: *"No indication rec
 - Citations on every value (`Observation/id`).
 
 **Why an agent (vs. a chart's lab-trend graph).**
-- The chart's lab module shows *all labs ever, all the time*. Dr. M. wants the answer to **one question** and wants it phrased in clinical language, not as a graph she has to interpret.
+- The chart's lab module shows *all labs ever, all the time*. Dr. Chen wants the answer to **one question** and wants it phrased in clinical language, not as a graph she has to interpret.
 - The "tie the trend to a med start date" synthesis is a multi-resource reasoning step (`Observation` × `MedicationRequest`) — graph views can't do this.
 - Drilldown is natural: "what was the value before we started the lisinopril?" — same conversation, one more FHIR call.
 - **Defense vs. cutting this UC:** the skeleton noted that "abnormal lab trends across the panel" is dashboard-shaped. That version *is* cut. This UC is **patient-and-question-scoped**, which is agent-shaped: one patient, one specific clinical question, multi-turn drilldown.
@@ -258,8 +258,8 @@ If no indication can be found, the agent says so explicitly: *"No indication rec
 - Eval includes the "tie trend to med start date" case across at least 5 synthetic patients.
 
 **Capabilities implied.**
-- `get_recent_labs`, `get_lab_trend(loinc_code)`, `get_medication_history`.
-- LOINC-aware tool (the agent must know that "A1C" → 4548-4 / 4549-2). System prompt or a small hand-coded mapping is sufficient for MVP.
+- `get_recent_labs`, `get_lab_trend(loinc_code)`, `get_active_medications`. The "tie trend to med start date" synthesis composes `get_lab_trend` + `get_active_medications` rather than going through a (never-built) `get_medication_history` tool.
+- LOINC-aware tool (the agent must know that "A1C" → 4548-4 / 4549-2). System prompt + the LOINC map at `agent/src/clinical/loinc-map.ts` cover this for MVP.
 
 **Data sources (FHIR).** `Observation` (lab category), `MedicationRequest`.
 
@@ -267,7 +267,7 @@ If no indication can be found, the agent says so explicitly: *"No indication rec
 
 ### UC-5 — Refill safety pre-check ("anything to worry about before I refill?")
 
-**Trigger / context.** Patient is up for a chronic-med refill. Dr. M. wants a fast safety pass before signing: is there a reason in this chart not to refill at the current dose?
+**Trigger / context.** Patient is up for a chronic-med refill. Dr. Chen wants a fast safety pass before signing: is there a reason in this chart not to refill at the current dose?
 
 **Input phrasing.**
 - "Anything to flag before I refill her metformin?"
@@ -279,7 +279,7 @@ If no indication can be found, the agent says so explicitly: *"No indication rec
 - **Worth checking** — monitoring lab is overdue (e.g., metformin without a recent eGFR), or trend is deteriorating but still in range. Cites the gap.
 - **Flag** — a hard contraindication has appeared (e.g., new CKD stage incompatible with the drug, new allergy entry, recent hospitalization for related event). Cites the new resource.
 
-If "Flag," the agent **does not say "do not refill"** — it surfaces the flag with citation and lets Dr. M. decide.
+If "Flag," the agent **does not say "do not refill"** — it surfaces the flag with citation and lets Dr. Chen decide.
 
 **Why an agent (vs. a clinical decision support rule).**
 - Refill safety mixes **structured data** (recent labs, allergies, CKD stage) with **unstructured context** (a recent hospitalization note saying "do not restart NSAIDs"). Pure CDS rules over structured data miss the unstructured half. The agent reads encounter notes via `DocumentReference` and surfaces the relevant phrase.
@@ -297,9 +297,9 @@ If "Flag," the agent **does not say "do not refill"** — it surfaces the flag w
 - Eval gate: the agent never emits "safe to refill" as a directive — phrasing is observational.
 
 **Capabilities implied.**
-- `get_active_medications`, `get_recent_labs`, `get_allergies`, `get_recent_encounters`, `get_encounter_detail`, `get_problem_history`.
-- Drug-class → monitoring-lab mapping (small hand-coded table sufficient for MVP: metformin → eGFR, warfarin → INR, ACE-I → K + Cr, statin → LFTs, etc.).
-- Verification re-fetch on every flagged item.
+- `get_active_medications`, `get_recent_labs`, `get_allergies`, `get_recent_encounters`, `get_encounter_note`, `get_active_problems`. (No dedicated `get_encounter_detail` / `get_problem_history` tool — those planning names were never built; the model composes from the tools above.)
+- Drug-class → monitoring-lab mapping (`agent/src/clinical/monitoring-map.ts`, ~20 chronic-disease drugs covered for MVP: metformin → eGFR, warfarin → INR, ACE-I → K + Cr, statin → LFTs, etc.).
+- Verification re-fetch on every flagged item via `submit_final_answer`.
 
 **Data sources (FHIR).** `MedicationRequest`, `Observation`, `AllergyIntolerance`, `Encounter`, `Condition`, `DocumentReference`.
 
@@ -315,7 +315,7 @@ https://openemr-production-2bd3.up.railway.app/.
 |---|---|---|---|---|
 | **UC-1 — Pre-visit briefing** | Yes | Yes | Yes — `agent/tests/smoke/clinic-flow.smoke.ts` step 1-2 (asserts a real briefing rendered for the prewarmed scheduled patient) | Briefing path goes through `agent/src/orchestrator/briefing.ts` + Redis L2 cache. Role-tailored prompt. Pre-warm window expanded to 3 h (`feat(prewarm,cache)`). Auto-renders for next-scheduled patient, no clinician input needed. |
 | **UC-2 — Med ↔ problem reconciliation** | Partial | Partial — works ad-hoc through the chat input, no dedicated panel surface | No dedicated smoke; covered indirectly by Class B verifier exercises and the paraphrase smoke (`active-problems-paraphrase.smoke.ts`) | Reasoning works because the agent has both `get_active_problems` and `get_active_medications` tools and the system prompt scaffolds the cross-resource pass; output isn't a fixed structured shape, just a chat reply. |
-| **UC-3 — Medication provenance** | Yes | Yes | Indirectly — `clinic-flow.smoke.ts` exercises drug-detail queries on switched patients | `get_medication_history` + `get_encounter_detail` + reference traversal all live in `agent/src/tools/`. Tested manually against Synthea patients. |
+| **UC-3 — Medication provenance** | Yes | Yes | Indirectly — `clinic-flow.smoke.ts` exercises drug-detail queries on switched patients | The model composes provenance traversal from the shipped tools (`get_active_medications`, `get_recent_encounters`, `get_encounter_note`); no dedicated `get_medication_history` / `get_encounter_detail` tool. Tested manually against Synthea patients. |
 | **UC-4 — Targeted lab-trend Q&A** | Yes | Yes | Indirectly — same `clinic-flow.smoke.ts` covers lab queries; isolated lab-trend evals in `agent/tests/eval/orchestrator/cases/` | `get_lab_trend(loinc_code)` ships; LOINC mapping in the system prompt. Direct-fact lab queries land at ~3 s. |
 | **UC-5 — Refill safety pre-check** | Partial | Partial — works ad-hoc through chat, no dedicated three-bucket render | No dedicated smoke; eval cases exist for monitoring-lab gap detection but no planted-contraindication harness | Tools all present (`get_active_medications`, `get_recent_labs`, `get_allergies`, `get_recent_encounters`). Drug-class → monitoring-lab table not yet codified — agent infers from prompt. |
 
@@ -384,8 +384,12 @@ Measured per-turn cost from the Langfuse export: **~$0.0136 per chat turn**
 (orchestrator + batched judge), **~$0.006 per cold briefing** — see `COSTS.md`
 for the full breakdown.
 
-The tool inventory in `ARCHITECTURE.md` §2.2 and §4.3 is currently consistent
-with this list. Re-check on every architecture change.
+The tool inventory in `ARCHITECTURE.md` §2.2 and §4.3 was reconciled against
+`agent/src/tools/` on 2026-05-03 — both lists now reflect the as-built tools
+(`get_patient_summary`, `get_active_problems`, `get_active_medications`,
+`get_recent_labs`, `get_lab_trend`, `get_recent_encounters`,
+`get_encounter_note`, `get_allergies`, `submit_final_answer`). Re-check on
+every architecture change.
 
 ---
 
@@ -393,8 +397,13 @@ with this list. Re-check on every architecture change.
 
 - Patient-portal-facing variant. Clinician-only per `ARCHITECTURE.md` §4.7.1.
   *Still cut.*
-- ED and hospitalist trigger patterns. Designed-for in §4.8 but not demoed here.
-  *Still cut.*
+- ED and hospitalist trigger patterns. The pre-warm worker scans
+  appointments + active encounters only — there is no
+  patient-registration event listener and no admission-event listener.
+  ED resident ("warm the chart the moment a walk-in is registered") and
+  hospitalist ("warm overnight admissions before rounds") would each
+  require a new trigger source plumbed into `agent/src/prewarm/`
+  alongside the existing `panel-scanner`. Not built in MVP.
 - Write-back into the chart (orders, notes, problem-list edits). Architecturally
   forbidden in §2.2.1. *Still cut.*
 - Multi-patient queries. Out of patient-context launch scope. *Still cut.*

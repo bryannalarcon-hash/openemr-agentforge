@@ -197,15 +197,16 @@ On every clinician request to the agent:
 ```
 
 Why this matters with system-token pre-warming: Layer 1's `bundle:{site}:{patientId}` cache is populated by the pre-warm worker using a `system/*.read` token, which has broader access than any single clinician. Without the ACL gate, a clinician who *lacks* permission to view a given patient could trigger a cache serve for that patient (since the cache entry exists). The gate is the wall that catches this — see §3 for the OAuth grant-type design that creates this asymmetry, and §4.5 for the HIPAA implications.
-- Tool inventory (sketch — to be tied to USERS.md use cases):
+- Tool inventory (as built, `agent/src/tools/`):
   - `get_patient_summary(patient_id)` → cached context bundle
   - `get_active_problems(patient_id)` → `Condition?clinical-status=active`
   - `get_active_medications(patient_id)` → `MedicationRequest?status=active`
-  - `get_recent_labs(patient_id, days=90)` → `Observation?category=laboratory&date=ge...`
-  - `get_recent_encounters(patient_id, count=5)` → `Encounter?_sort=-date&_count=5`
+  - `get_recent_labs(patient_id, days)` → `Observation?category=laboratory&date=ge...`
+  - `get_lab_trend(patient_id, loinc_code)` → trend over time for one specific lab
+  - `get_recent_encounters(patient_id, count)` → `Encounter?_sort=-date&_count=...`
+  - `get_encounter_note(patient_id, encounter_id)` → unstructured note text via the encounter's `DocumentReference`
   - `get_allergies(patient_id)` → `AllergyIntolerance?patient=...`
-  - `find_med_by_name(patient_id, name)` → filtered `MedicationRequest`
-  - `get_resource_by_id(resource_type, id)` → for verification re-fetch
+  - `submit_final_answer(answer, citations[], confidence)` → terminal tool; the handler re-fetches each cited resource live before returning success (verification is built into this tool, not a separate `get_resource_by_id` tool)
 
 ### 2.3 Knowledge assets — small static maps the agent depends on
 
@@ -436,11 +437,9 @@ agent receives a request from clinician U for patient P
   - Last 3 encounter dates + types
 - **Plus tool descriptions** that tell the agent *what else exists and how to ask*:
   - `get_lab_trend(loinc_code)` — historical values for a specific lab (UC-4); LOINC resolution via the lab-name map (§2.3)
-  - `get_encounter_detail(encounter_id)` — structured fields for a past visit (date, type, provider, reason)
+  - `get_recent_encounters(count)` — list recent visits; the model uses this to find the encounter id behind a question
   - `get_encounter_note(encounter_id)` — unstructured note text via the encounter's `DocumentReference` (used by UC-3, UC-5 — refill safety reads notes for "do not restart NSAIDs"-style instructions; provenance reads notes for indication)
-  - `get_document_reference(document_id)` — fetch a specific document directly (e.g., a discharge summary referenced from a recent encounter)
-  - `get_medication_history(name)` — prescribing trail for a specific drug (UC-3)
-  - `get_problem_history(condition_id)` — onset, course, related encounters
+  - `get_active_medications(...)` / `get_active_problems(...)` / `get_allergies(...)` — the structured pulls used for UC-2 reconciliation and UC-3/UC-5 drilldowns. Med-provenance traversal (commit `MedicationRequest.encounter` → `Encounter` → note) is composed from these tools by the model rather than via a dedicated `get_medication_history` tool — that planning name was never built.
 
 The agent self-orchestrates: if the question can be answered from the card, no further FHIR calls. If it needs detail, it pulls precisely what it needs. This is **agentic retrieval** (the same pattern Anthropic's Skills formalizes) — fundamentally cheaper, faster, and more accurate than dumping the chart into context.
 
@@ -546,13 +545,15 @@ The agent is exposed only to clinical users (Physicians, Clinicians). The patien
 
 The schedule-driven pre-warming above is *one* trigger pattern, sufficient for primary care. The case study's three example users have **different trigger patterns** (scheduled, walk-in, inpatient rounding), but they all share **one underlying abstraction**: a *current panel* of patients the clinician is responsible for right now. We unify on that.
 
-| User | What feeds the panel | Pre-warm latency |
-|---|---|---|
-| **Primary care (20-patient day)** | Today's appointment schedule | T-minus-30min before each appointment |
-| **ED resident (overnight intake)** | Active encounters with `in-progress` status | Immediately on encounter creation (registration) |
-| **Hospitalist (rounding)** | Admitted inpatients on the unit + new overnight admits | Day-start + on each new admission event |
+| User | What feeds the panel | Pre-warm latency | As-built status |
+|---|---|---|---|
+| **Primary care (20-patient day)** | Today's appointment schedule | T-minus-30min before each appointment | ✅ implemented |
+| **ED resident (overnight intake)** | Active encounters with `in-progress` status | Immediately on encounter creation (registration) | ⏳ partial — the active-encounter scan is implemented, but there's no real-time **registration event listener**: a walk-in registered between two scan ticks waits up to one tick (~30-60s) for prewarm. A push trigger from `PatientService::CREATED` / encounter-create hook is the missing piece. |
+| **Hospitalist (rounding)** | Admitted inpatients on the unit + new overnight admits | Day-start + on each new admission event | ⏳ partial — same root cause: the scan picks up new `class=IMP` rows on its next tick, but there's no admission-event push trigger. |
 
 **Same machinery downstream**: patient enters panel → FHIR pre-fetch into Redis → cache stays warm while on panel → evicts when patient leaves (discharged, visit completed, end of shift). Only the trigger source changes.
+
+**As-built reality:** the prewarm worker (`agent/src/prewarm/`) drives off two pollers — appointment-window scan + active-encounter scan. There is **no event-based trigger**: nothing subscribes to `PatientService::CREATED`, encounter-create hooks, or admission events. PCP works because a primary-care panel is fully described by today's appointment schedule, which the appointment scan covers. ED + hospitalist would each need a new push-trigger source plumbed into `panel-scanner.ts` to hit the latency targets above; without it, both still work but with up to one poll-tick of warmup latency added.
 
 ### Trigger implementations — rolling, not surge
 
@@ -576,13 +577,13 @@ every 30 seconds:
 
 **Trigger sources feeding the rolling worker** (no longer surge-based):
 
-| Source | Adds to candidate set when... | Maps to user |
-|---|---|---|
-| `SCHEDULE` | Appointment in `openemr_postcalendar_events` falls within the 30-min lookahead window | PCP |
-| `CHECK-IN` | `pc_apptstatus` transitions to `'@'` (Arrived) — refresh that patient's Layer 1 in case of staleness | PCP |
-| `REGISTRATION` | New row in `form_encounter` with `DATE(date) = CURDATE()` and `id > last_seen_id` (encounter watermark poll) | ED resident, walk-ins |
-| `ADMISSION` | New `form_encounter` row with `class=IMP` (inpatient) | Hospitalist |
-| `PANEL_REFRESH` | Per-clinician background sweep on a 5-minute cycle — re-checks the panel definition (today's appts + active encounters assigned) and adds any new entries | All — replaces the LOGIN surge |
+| Source | Adds to candidate set when... | Maps to user | As-built |
+|---|---|---|---|
+| `SCHEDULE` | Appointment in `openemr_postcalendar_events` falls within the 30-min lookahead window | PCP | ✅ |
+| `CHECK-IN` | `pc_apptstatus` transitions to `'@'` (Arrived) — refresh that patient's Layer 1 in case of staleness | PCP | ⏳ relies on the next SCHEDULE tick rather than an event push |
+| `REGISTRATION` | New row in `form_encounter` with `DATE(date) = CURDATE()` and `id > last_seen_id` (encounter watermark poll) | ED resident, walk-ins | ⏳ active-encounter polling tick exists; no `PatientService::CREATED` push |
+| `ADMISSION` | New `form_encounter` row with `class=IMP` (inpatient) | Hospitalist | ⏳ same — picked up by next tick, no push |
+| `PANEL_REFRESH` | Per-clinician background sweep on a 5-minute cycle — re-checks the panel definition (today's appts + active encounters assigned) and adds any new entries | All — replaces the LOGIN surge | ✅ via the rolling 30-60s tick |
 
 **Load math (300-clinician hospital, sanity check):**
 - Active panels: 300 clinicians × ~8 patients in 30-min window = **~2,400 candidates** at any moment
@@ -649,7 +650,7 @@ VISIT TIME (clinician opens chart)
      dominated by the Redis read + iframe render
 
 5. MULTI-TURN Q&A (clinician follow-ups)
-   - Tool-use loop: get_lab_trend, get_encounter_detail, get_medication_history, ...
+   - Tool-use loop: get_lab_trend, get_recent_encounters, get_encounter_note, get_active_medications, ...
    - Each tool call = scoped FHIR fetch (cache-through Layer 1)
    - Verification cites FHIR resource ids inline (per submit_final_answer in §4.11)
 
@@ -683,7 +684,7 @@ There are exactly **three places** a Claude API call happens. Knowing this surfa
 
 | Trigger | Caller | Frequency | Cost shape |
 |---|---|---|---|
-| **Pre-summarize stage** (background) | Pre-warm worker, T-30 min before each scheduled appointment | Once per (clinician, patient, appointment) | Single-shot call: ~1.5 s, ~$0.005 per patient at Sonnet pricing |
+| **Pre-summarize stage** (background) | Pre-warm worker, rolling 30–60 s tick over a 3 h appointment lookahead window | Once per (clinician, patient, appointment) | Single-shot call: ~1.5 s, **~$0.006 measured per cold briefing on Haiku 4.5** (`COSTS.md`) |
 | **Initial briefing serve** (foreground) | Agent's request handler when clinician opens chart | Only on Layer 2 cache MISS (walk-in / unscheduled / TTL expired) | Same as pre-summarize but inline. Latency-visible to clinician. |
 | **Multi-turn Q&A loop** (foreground) | Agent's request handler on every clinician follow-up | Once per follow-up question, possibly with multiple tool-use iterations | Variable: ~1–5 s per turn depending on how many tool calls the model makes |
 
@@ -791,21 +792,21 @@ The `Stop` outcomes flow into the loop runner, which either injects a soft `tool
 ### 4.12 Concrete walkthrough — a 9:00 AM visit, end to end
 
 ```
-1. Dr. M.'s 9:00 AM appointment with Mrs. R. is on the schedule.
+1. Dr. Chen's 9:00 AM appointment with Mrs. R. is on the schedule.
 
 2. 8:30 AM — Pre-summarize trigger fires for that appointment.
    • Pre-warm worker reads bundle:{default}:{mrs-r-uuid} from Layer 1
      (which itself was populated earlier in the morning's day-start sweep)
    • Worker mints a fresh client_credentials system token
-   • Single LLM call: render the briefing, with Dr. M.'s
+   • Single LLM call: render the briefing, with Dr. Chen's
      specialty in the system prompt; verify each cited resource id
    • Write summary:{default}:{drm-uuid}:{mrs-r-uuid}:{appt-9am} to Layer 2
-   • Cost: ~$0.005, ~1.5 s. Mrs. R. is not in the building yet; Dr. M. is in another room.
+   • Cost: ~$0.005, ~1.5 s. Mrs. R. is not in the building yet; Dr. Chen is in another room.
 
 3. 8:55 AM — Mrs. R. checks in. patient_tracker status flips to '@' (Arrived).
-   Dr. M.'s workstation auto-loads Mrs. R.'s chart with the agent panel docked.
+   Dr. Chen's workstation auto-loads Mrs. R.'s chart with the agent panel docked.
 
-4. 8:55:01 AM — Agent panel makes a request to its backend with Dr. M.'s
+4. 8:55:01 AM — Agent panel makes a request to its backend with Dr. Chen's
    SMART user token + patient context (mrs-r-uuid).
 
 5. Agent backend:
@@ -815,22 +816,22 @@ The `Stop` outcomes flow into the loop runner, which either injects a soft `tool
    • Audit log: "drm-uuid viewed cached briefing for mrs-r-uuid at 08:55:01"
    • Number of LLM calls in this step: ZERO.
 
-6. Dr. M. reads the briefing. Total LLM-attributable latency at the moment of need: 0 ms.
+6. Dr. Chen reads the briefing. Total LLM-attributable latency at the moment of need: 0 ms.
 
-7. 8:55:30 AM — Dr. M. asks "what was the indication for the gabapentin?"
+7. 8:55:30 AM — Dr. Chen asks "what was the indication for the gabapentin?"
    Agent enters tool-use loop:
    • Send conversation + tool descriptions to Claude
-   • Claude returns tool_use: get_medication_history("gabapentin")
-   • Agent calls FHIR with Dr. M.'s token, returns the prescribing chain
-   • Claude returns tool_use: get_encounter_detail("enc-2024-03-12")
-   • Agent calls FHIR with Dr. M.'s token, returns the encounter note
+   • Claude returns tool_use: get_active_medications(patient)
+   • Agent calls FHIR with the system token (HMAC mode), returns the prescribing chain
+   • Claude returns tool_use: get_encounter_note(encounter_id="enc-2024-03-12")
+   • Agent calls FHIR, returns the unstructured note text via DocumentReference
    • Claude returns text + stop_reason=end_turn:
      "Started 2024-03-12 by Dr. Chen for diabetic peripheral neuropathy
       [ref: MedicationRequest/abc, Encounter/enc-2024-03-12]"
    • Verification: re-fetch both cited resources → both succeed → no drops
    • Loop terminates by condition #1 (normal end_turn). Total: ~3 s, 2 LLM calls.
 
-8. 9:00 AM — Mrs. R. enters the room. Dr. M. has been oriented for 5 minutes.
+8. 9:00 AM — Mrs. R. enters the room. Dr. Chen has been oriented for 5 minutes.
 ```
 
 This is the canonical pre-warmed path. Walk-in / unscheduled paths hit step 5 with a Layer 2 miss → Layer 1 hit → one inline LLM call (~1.5 s) → render. First-query-cold-cache (extremely rare; only if the patient was added to the panel within the last 30 seconds) hits step 5 with a Layer 1 miss → on-demand FHIR fetch with the user's token → inline LLM call → render. Even worst case is ≤5 s.
@@ -848,7 +849,7 @@ Each row is a real condition we expect to hit; behavior is what the agent does, 
 | **LLM API 5xx / timeout** | One automatic retry (1s backoff). If second attempt fails, surface in conversation. | "The language model is currently unavailable. Please retry." | `llm_request_failed { model, status, conversation_id }` |
 | **Patient has 0 encounters / sparse chart** | Tool returns empty FHIR Bundle (which is a valid response, not an error). The model sees emptiness and is instructed to say so explicitly: *"This patient has no recorded encounters/labs/medications in the chart."* — never fabricates. | "No encounters recorded for this patient yet." | `data_sparse { patient_id, resource_type, conversation_id }` |
 | **Redis is down / cache unreachable** | Layer 1 and Layer 2 cache reads return null (treated as cache miss). Agent falls back to live FHIR fetch using the user's token. Briefing latency degrades from <100 ms to ~7.5 s (per §4.13a bench), but the agent still works. Pre-warm worker logs the failure and continues to attempt; failed pre-warms are not retried in-loop. | (Slow but functional. No error shown unless FHIR also fails.) | `cache_unavailable { layer, conversation_id }` per request that hit a degraded read |
-| **OAuth user token expires mid-conversation** | Agent's HTTP client catches 401 from FHIR. **First, attempt silent refresh** (refresh-token grant against `/oauth2/default/token`): success → swap the cached access token, retry the original FHIR call, user sees no failure. **Fall through to user-facing failure only if refresh also fails** (refresh token also expired or revoked). Conversation state is preserved server-side either way; on the failure path the user re-launches from the chart and resumes the same conversation by id. See §4.14 for the conversation-state design that makes resume possible. | (Silent on success.) On refresh failure: "Your session has expired. Re-open this patient's chart to continue — your conversation will resume." | `token_refreshed { user_id, conversation_id }` on success, `auth_expired { user_id, conversation_id, refresh_attempted: true }` on full failure |
+| **HMAC JWT expires mid-conversation** (HMAC mode, the as-built default) | The 15-min HMAC bridge token is short-lived; tab.php silently re-mints it on the next panel load (still inside the active OpenEMR session). The agent rejects expired bearers with 401; the panel re-fetches `/api/agent-token` from tab.php and retries. Conversation state is keyed on `(site, userId, patientId, appointmentId)` and persists in Redis across the re-mint, so the user sees no transcript loss. If the OpenEMR session itself has expired, tab.php returns 401 and the user is bounced to the OpenEMR login — re-launching the chart yields the same conversation key and resumes. *Legacy SMART path, retained when `AGENT_HMAC_SECRET` is unset:* attempt silent refresh-token grant against `/oauth2/default/token`; on full failure show the session-expired banner. See §3.3 for the HMAC vs SMART resolver dispatch and §4.14 for the conversation-state design. | (Silent on re-mint success.) On full session expiry: OpenEMR's standard re-login banner; conversation resumes after re-login. | `token_refreshed { user_id, conversation_id }` on success, `auth_expired { user_id, conversation_id, mode: "hmac"|"smart" }` on full failure |
 | **Citation re-fetch fails inside `submit_final_answer`** | Per §4.11 stop conditions #1–#2: tool returns `{error: "citation_X_unverifiable"}`; model gets ONE chance to revise; if it submits again with new failures → drop unsupported lines silently with a count ("2 items hidden — verification failed"). | The dropped-count is shown; the rest of the answer is rendered. | `citation_verify_failed { resource_type, resource_id, conversation_id }` per drop |
 | **Conflicting records in the chart** (e.g., two active prescriptions for the same drug, contradictory active diagnoses) | Conflicts are **not** treated as failures. The model surfaces the conflict in the briefing or answer text itself: *"Two active metformin prescriptions exist (500 mg started 2024-01, 1000 mg started 2024-08); the more recent supersedes the older but both are marked active. [ref: MedicationRequest/abc, MedicationRequest/def]"*. The user decides what's true; the agent points out the inconsistency. This is the data-quality finding from `AUDIT.md` §4 made explicit in user-visible behavior. | The conflict is part of the prose, with citations to both sides. | `data_conflict_surfaced { conflict_type, resource_ids[], conversation_id }` (informational, not error) |
 
@@ -865,10 +866,10 @@ To validate that Redis pre-warming is structurally necessary (not optional polis
 | **Cold pipeline (cache disabled simulation)** — sequential 6-resource FHIR fetch + JSON parse-and-serialize | **5.7 s** | 5.1 – 6.6 s | Parse+serialize is 65 ms; FHIR fetch dominates. |
 | **Warm pipeline (Layer 1 hit simulation)** — read pre-built bundle from local file (Redis-equivalent latency) | **3 ms** | 2.7 – 3.3 ms | ~1900× faster than cold. |
 
-Adding the LLM render step on top:
-- Cold (Layer 1 miss + Layer 2 miss): 5.7 s FHIR + ~1.5 s LLM render + ~700 ms parallel verification = **~7.9 s before clinician sees anything**
-- Warm (Layer 2 hit): 3 ms cache read + 0 LLM call (briefing is pre-rendered prose) = **~3 ms**
-- Mid (Layer 1 hit, Layer 2 miss): 3 ms cache read + 1.5 s LLM render + 700 ms verification = **~2.2 s**
+Adding the LLM render step on top — **measured on the live deploy** (Langfuse export, briefing traces classified by L1/L2 cacheHit metadata; see `COSTS.md`):
+- **Cold** (Layer 1 miss + Layer 2 miss, n=1): ~7.25 s — within the planning estimate (~5.7 s FHIR + ~1.5 s LLM + verification overhead).
+- **Warm** (Layer 2 hit, n=79): **avg 61 ms, median 6 ms, p95 356 ms** — pure Redis read, zero LLM call, briefing prose already rendered by the prewarm worker.
+- **Half-warm** (Layer 1 hit, Layer 2 miss — the bundle is cached but the rendered briefing is not, n=9): **avg ~6.0 s, median ~6.3 s, p95 ~9.9 s.** The Layer 1 hit saves the FHIR roundtrip but the inline LLM render dominates total time; this path is far slower than the planning estimate of ~2.2 s because batched verifier judge calls and verification re-fetch latency add ~3–4 s on top of the bare LLM render.
 
 **What this tells us about Redis:**
 - For the briefing pattern (UC-1, the always-on entry point): **Redis is necessary**. 7.9 s before reading is 9% of the case-study 90 s budget consumed before the clinician engages. Without cache, the briefing pattern is dead.
@@ -1136,14 +1137,28 @@ The agent surfaces as an **embedded panel docked to the right of the patient cha
 
 The panel is delivered as a **custom module** under `interface/modules/custom_modules/oe-module-clinical-copilot/` (using OpenEMR's existing module extension model — `AUDIT.md` §5.6). The module hooks into the patient summary screen render path and injects an iframe in the right-rail; the iframe's `src` includes the SMART launch context (`iss`, `launch`) so the agent can complete the SMART authorization-code handshake on first load and bind to the patient automatically. ACL-gated install via `admin/manage_modules`. Total module footprint: ~50 LOC PHP + ~200 LOC TSX in the agent service.
 
-#### Patient context flow — automatic via SMART
+#### Patient context flow — HMAC bridge + in-panel picker (as built)
 
-The panel always knows which patient because OpenEMR's chart-open path triggers a SMART launch with `patient={uuid}`. No picker, no manual selection. Closing the chart and opening a different chart produces a different SMART launch → different patient context → different conversation.
+The shipped flow is **not** the planning-stage SMART authorization-code dance —
+the SMART consent dialog fired on every chart open (UX-hostile) and the seed-baked
+`initiate_login_uri=localhost:8300` survived OAuth-redirect rewrites
+(`deploy/RAILWAY.md` Known Issue #13). Instead:
 
-OAuth flow:
-1. First chart open of the browser session: SMART authorization-code grant runs once. Agent service receives the code, exchanges for access + refresh tokens, stores them keyed to the user's session.
-2. Subsequent chart opens within the session: existing access token reused; new SMART launch context updates the patient binding without re-authenticating the user.
-3. Token refresh: silent per §4.13 OAuth row.
+1. **Initial bind** — the panel mounts, `loadInitialPatient` (`panel.js:238`) calls
+   the agent's `?action=next-scheduled` endpoint with the HMAC JWT from `tab.php`,
+   pins to that patient, and kicks off the briefing render.
+2. **In-panel picker** (`#patient-picker-toggle`) — Dr. Chen can switch off the
+   auto-pinned patient at any time; the picker re-binds the conversation to the
+   new `(userId × patientId)` cache key and resets the in-flight chat history.
+3. **Token re-mint** — the HMAC JWT carries a 15-min `exp`; tab.php re-mints
+   it on the next panel load inside the active OpenEMR session. See §4.13's
+   "HMAC JWT expires mid-conversation" failure-mode row for the full path.
+
+The legacy SMART authorization-code grant remains wired (selected when
+`AGENT_HMAC_SECRET` is unset) and is the right choice for a multi-tenant /
+external-client deployment that can register a fresh confidential client per
+tenant. For the embedded-panel-inside-OpenEMR case study scenario, HMAC wins
+on UX and operational simplicity.
 
 #### Conversation persistence — within-visit kept, across-day discarded
 
@@ -1414,10 +1429,10 @@ The case study explicitly asks for projections at **100 / 1K / 10K / 100K users*
 
 | Tier | Anthropic tier | Architecture changes from previous tier | Cost shape (rough) |
 |---|---|---|---|
-| **MVP / 100 users** | Tier 1 ($5–$50 spend) | Baseline. One of every service. No prompt caching. Sonnet for everything. Single agent worker. Conversation state in Redis. | ~$50–$200/mo Anthropic + ~$30/mo Railway ≈ **$1–2/user/mo** |
-| **1K users** | Tier 2 ($50–$500) | + **Anthropic prompt caching ON** (5-min TTL on system prompt + tool descriptions; ~90% input cost reduction on cached portions — single env-var flip). + Bump Railway plan to Pro. + 2 agent replicas behind built-in LB. + Conversation state strictly in Redis (no in-process). | **$0.50–$1.50/user/mo** (caching savings dominate) |
-| **10K users** | Tier 3+ ($500–$5K), possibly Tier 4 with negotiated rates | + **MariaDB read replica** — agent reads from replica, OpenEMR UI from primary. + **Redis dedicated** (~2 GB, eviction `allkeys-lru`). + **Mix model usage** — Haiku 4.5 for verification re-fetches (cheap, sufficient for "does this resource exist + contain this claim"); Sonnet for briefings (~30% cost cut at this tier). + **Langfuse sampling 10–25%**, dedicated Postgres for traces. + **Job queue** (BullMQ on Redis) — pre-warm + on-demand share priority lanes. | **$0.30–$1.00/user/mo** |
-| **100K users** | Custom contract / dedicated capacity | + **Multi-region deployment** — agent + cache replicated in 2–3 regions; Anthropic regional fan-out. + **Redis Cluster** sharded by `patientId`. + **MariaDB sharded by tenant** (per OpenEMR site / hospital); cross-tenant patient identity via an MPI service (separate engineering project). + **Per-use-case model selection** — Haiku for cheap path, Sonnet default, Opus reserved for high-stakes briefings (chronic-disease + polypharmacy patients). + **Aggressive prompt caching** — 99% cache hit rate on system prompts; cache_read tokens dominate input billing. + **Pre-warm worker fleet** partitioned by `clinicianId` to avoid stampedes; orchestrated via BullMQ or Temporal. + **Langfuse**: managed observability backend with BAA (Datadog, Honeycomb) replaces self-host — Langfuse self-hosting becomes too operationally heavy. + **Anthropic streaming** for follow-up Q&A — improves perceived latency without changing total work. | **$0.20–$0.80/user/mo** with volume discounts and aggressive caching |
+| **MVP / 100 users** (as deployed today) | Tier 1 ($5–$50 spend) | Baseline. One of every service. **Haiku 4.5 default** for orchestrator and verifier judge. Verifier Class B batched. Per-trace Langfuse sample rate available (default 1.0). Single agent worker; PrewarmWorker inline in `compose()`. Conversation state in Redis. **Prompt caching not yet enabled** — highest-ROI remaining lever. | Measured per chat turn ~$0.0136, cold briefing ~$0.006, warm briefing $0; with the 20-patient PCP day workload model in `COSTS.md`: ~$10/user/mo without caching, **~$3.50/user/mo with caching enabled** |
+| **1K users** | Tier 2 ($50–$500) | + **Anthropic prompt caching ON** (5-min TTL on system prompt + tool descriptions; measured input is 60–65 % cacheable, so realized savings ≈ 60–70 % on chat input). + **`LockingRedisSessionHandler` wired** in OpenEMR (P0 from `COSTS.md` punch list) — required before any second OpenEMR replica. + 2–3 OpenEMR replicas behind Railway's LB. + **PrewarmWorker leader-locked or extracted** (P0) — required before any second agent replica, otherwise prewarm stampedes. + 2 agent replicas. + `LANGFUSE_SAMPLE_RATE=0.25`. | **~$5/user/mo** measured with caching (`COSTS.md`); Anthropic dominates the bill |
+| **10K users** | Tier 3+ ($500–$5K) | + **MariaDB read replica** with ProxySQL routing (likely off Railway-managed MariaDB). + **Dedicated Redis tiers** (agent cache `allkeys-lru` 16–32 GB; sessions `noeviction`; Langfuse queue separate). + **Prewarm worker fleet** partitioned by clinician via BullMQ. + **Audit log partitioning + S3-Glacier archive**. + `LANGFUSE_SAMPLE_RATE=0.10`. + Optional model mix: keep Haiku for verifier and most chat, **upgrade selectively to Sonnet for high-stakes briefings** (chronic-disease + polypharmacy) if eval shows quality lift. | **~$3.50–4.50/user/mo** measured (Haiku-default with caching); selective Sonnet upgrade adds ~$0.50/user/mo |
+| **100K users** | Custom contract / dedicated capacity | + **Multi-region** (agent + cache replicated; Anthropic regional fan-out). + **Redis Cluster** sharded by `patientId`. + **MariaDB sharded by tenant** (per OpenEMR site); cross-tenant identity via a separate **MPI service**. + **Per-use-case model selection** (Haiku cheap-path, Sonnet briefing default, Opus reserved for chronic-disease + polypharmacy). + **Aggressive prompt caching** — 99 % cache hit rate on system prompts. + **Anthropic streaming** for follow-ups. + **Managed observability** (Datadog APM / Honeycomb with BAA) replaces self-hosted Langfuse — operationally too heavy at this scale. | **~$3–6/user/mo** all-in including infra + SRE allocation |
 
 ### 7.3 What scales linearly vs sub-linearly
 
@@ -1453,7 +1468,7 @@ The case study explicitly asks for projections at **100 / 1K / 10K / 100K users*
 - **Verification layer** — every claim cites a FHIR resource id at every scale.
 - **Trust boundary discipline** — PHI never leaves the controlled VPC at any scale; managed-observability switch at 100K means signing a BAA, not lowering the bar.
 
-The point of laying this out: the architecture is **deliberately designed so the moves at each tier are additive, not rewrites.** Adding a read replica doesn't break anything; sampling Langfuse doesn't change the agent code; switching Sonnet→Haiku for verification is a config flag. No "we have to rebuild the agent" appears anywhere on the path from MVP to 100K users.
+The point of laying this out: the architecture is **deliberately designed so the moves at each tier are additive, not rewrites.** Adding a read replica doesn't break anything; sampling Langfuse doesn't change the agent code; switching the orchestrator model is a single `ANTHROPIC_MODEL` env var. No "we have to rebuild the agent" appears anywhere on the path from MVP to 10K users. **Past 10K**, OpenEMR's monolithic substrate (single MariaDB, single-tenant FHIR API, no native MPI) requires real engineering work — `COSTS.md` separates the "money fixes it" knobs from the engineering-required ones.
 
 ---
 
@@ -1466,13 +1481,13 @@ The point of laying this out: the architecture is **deliberately designed so the
 | **FHIR API only** | Direct MySQL via ORM | FHIR brings auth, audit, grounding for free. ORM means rewriting all of those and keeping them in sync forever. |
 | **Sidecar agent service** | PHP module inside OpenEMR | Language flexibility, separate deploy cadence, doesn't pollute OpenEMR PHP runtime. |
 | **Per-patient cache key** (`bundle:{site}:{patientId}`) with **read-time ACL gate** | Per-user-per-patient cache key | Per-patient is ~10× memory savings at hospital scale (1.5K vs 15K entries for 300-user / 50-pt-each load). Per-user safety is preserved by the explicit `AclGate.canView` check before any cache hit is served (§2.2.2). |
-| **Two-grant OAuth** (`client_credentials` for pre-warm worker, `authorization_code` for clinician) | One grant for both | Pre-warm runs hours before any clinician is logged in — `authorization_code` requires user consent, can't fire backend. SMART Backend Services (`client_credentials`) is the spec'd answer. Per §3.1. |
+| **HMAC JWT bridge for user identity + SMART Backend Services for system tokens** (as built — supersedes the planning-stage two-grant OAuth) | Two-grant OAuth (`authorization_code` + `client_credentials`) | `authorization_code` fired the SMART consent dialog on every chart open and the seed-baked `initiate_login_uri=localhost:8300` survived OAuth-redirect rewrites (Known Issue #13). HMAC sidesteps both, works across SSO/LDAP, and is deterministic from the active OpenEMR session. SMART Backend Services (JWT-asserted client_credentials) handles the system token path because OpenEMR's introspect requires it anyway. See §3 + §10 #1. |
 | **Rolling pre-warm** (continuous 30 s ticks) | Surge at shift-start ("LOGIN" trigger) | Same total work but compressed into 5-min shift-start window = peak load 12× higher; needs 24+ workers OR everyone waits. Rolling needs ~2 workers at hospital scale. Per §4.8. |
 | **Tool-based loop termination** (`submit_final_answer`) | `stop_reason: "end_turn"` | Verification runs inline (model can self-correct unverifiable citations) instead of post-hoc; citations are structured (`Citation[]`) instead of regex-parsed; explicit "agent finished" log event for observability. Costs ~150 extra tokens per request. Per §4.11. |
-| **MAX_TOOL_ROUNDS = 6** | Default 10 | Clinical co-pilot questions resolve in 2–4 rounds; 6+ usually means model is stuck. Tighter cap surfaces bugs instead of masking them. |
+| **HARD_CEILING = 12 with LoopGuard repetition/cycle detection** (as built — supersedes the planned `MAX_TOOL_ROUNDS = 6`) | Default 10 | Clinical lookups occasionally need 5–7 legitimate rounds (lab trend → encounter detail → encounter note → med history is already 4). LoopGuard catches stuck-on-same-tool patterns and 2-cycles earlier than a flat round cap would; the higher numeric ceiling is just the runaway backstop. See §10 #2. |
 | **Self-hosted Langfuse** on Railway for observability + Anthropic Console for bill reconciliation | Langfuse Cloud, structured stdout logs, OpenTelemetry, Braintrust | Self-host keeps PHI-bearing prompts/completions inside the trust boundary — same posture as MariaDB and Redis, no BAA-stretch with a third-party observability vendor. First-class Anthropic SDK integration auto-extracts token counts and computes costs; clickable trace dashboard makes the AI-interview demo more legible than `jq` over logs; eval-suite results can attach to traces in the same UI. Costs +$5–10/mo for the Langfuse service + small Postgres. |
 | **Hosted Claude** | Local model (Llama, etc.) | Quality + speed dominate for the briefing UX. Case study explicitly assumes BAA with LLM provider. |
-| **Self-host conversation transcripts** in agent's own Postgres | Re-use OpenEMR MariaDB | Schema isolation (the agent's archive shouldn't pollute OpenEMR's tables); independent retention policy; lets the agent be deployed against multiple OpenEMR tenants later. Per §4.14. |
+| **Conversation archive Postgres deferred** (as built — supersedes the planned dedicated agent-archive DB) | Re-use OpenEMR MariaDB | Adding a third DB to maintain pre-pilot wasn't worth it; for MVP the Redis sliding-window state + Langfuse traces (30-day retention) cover the audit-reconstruction need. Re-adds when a real customer requires the 6-year retention. Schema isolation rationale still applies if/when re-added. See §4.0 + §10 #7. |
 
 ---
 
