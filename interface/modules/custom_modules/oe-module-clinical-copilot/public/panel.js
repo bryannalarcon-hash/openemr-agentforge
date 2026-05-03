@@ -153,65 +153,46 @@ function isOAuthCallback() {
 }
 
 /**
- * Initiate the SMART authorization-code flow by calling the PHP launcher.
- * The PHP handler redirects the iframe to the OpenEMR /authorize endpoint.
+ * Surface a session-lost / token-missing condition.
+ *
+ * The agent now uses HMAC identity tokens minted server-side by tab.php
+ * — there is no client-side OAuth handshake to fall back to. If we
+ * arrive here (no __COPILOT_TOKEN__ injected, or 401 from the agent),
+ * the most likely cause is the panel was loaded BEFORE the OpenEMR
+ * session was established, OR the HMAC secret isn't configured. Both
+ * are fixed by reloading the panel; we surface an error toast and let
+ * the user trigger that themselves rather than auto-redirecting to a
+ * launcher that no longer exists.
+ *
+ * Kept as a single function (formerly initiateSmartLaunch) so existing
+ * call sites don't need to change. The old SMART authorization-code
+ * flow that lived here is removed — see /etc/agentforge/copilot.env's
+ * AGENT_HMAC_SECRET and tab.php's mintAgentToken() for the
+ * replacement.
  */
 async function initiateSmartLaunch() {
-  setStatus('connecting', 'Authenticating…');
-
-  const launchUrl = new URL('../smart-launch.php', window.location.href);
-  launchUrl.searchParams.set('action', 'initiate');
-  launchUrl.searchParams.set('pid', PATIENT_ID);
-  launchUrl.searchParams.set('iss', ISS_URL);
-  launchUrl.searchParams.set('launch', LAUNCH);
-
-  // Redirect the iframe to the PHP launcher which will redirect to /authorize.
-  window.location.href = launchUrl.toString();
+  setStatus('error', 'Session not established');
+  showErrorToast(
+    'Co-Pilot session not established. Reload this panel — if it still fails, ' +
+    'tell the admin to verify AGENT_HMAC_SECRET in /etc/agentforge/copilot.env.',
+  );
 }
 
 /**
- * Exchange the OAuth code for a token via the PHP launcher callback handler.
- * The PHP handler stores the token server-side and returns it in the JSON body.
+ * Legacy SMART OAuth callback handler — no-op under the HMAC auth model.
+ *
+ * The previous code path expected to land back here with ?code= and
+ * ?state= query params after redirecting to OpenEMR's /authorize. We
+ * no longer perform that redirect (initiateSmartLaunch is now a
+ * no-op), so this handler should never be reached. Kept as a stub so
+ * the isOAuthCallback() check in main() doesn't crash if a stale URL
+ * with leftover params shows up; just strips the params and continues.
  */
 async function handleOAuthCallback() {
-  setStatus('connecting', 'Completing sign-in…');
-
-  const code  = params.get('code') ?? '';
-  const state = params.get('state') ?? '';
-
-  const callbackUrl = new URL('../smart-launch.php', window.location.href);
-  callbackUrl.searchParams.set('action', 'callback');
-  callbackUrl.searchParams.set('code', code);
-  callbackUrl.searchParams.set('state', state);
-  callbackUrl.searchParams.set('pid', PATIENT_ID);
-  callbackUrl.searchParams.set('iss', ISS_URL);
-
-  try {
-    const resp = await fetch(callbackUrl.toString());
-    if (!resp.ok) {
-      const body = await resp.json().catch(() => ({}));
-      if (resp.status === 403) {
-        showErrorToast('Access denied. You do not have permission to view this patient.');
-        setStatus('error', 'Access denied');
-        return;
-      }
-      throw new Error(body.error ?? `Token exchange failed (HTTP ${resp.status})`);
-    }
-    const data = await resp.json();
-    setToken(data.access_token);
-
-    // Clean up the URL (remove code/state so refresh doesn't re-exchange)
-    const cleanUrl = new URL(window.location.href);
-    cleanUrl.searchParams.delete('code');
-    cleanUrl.searchParams.delete('state');
-    window.history.replaceState({}, '', cleanUrl.toString());
-
-    await onAuthenticated();
-  } catch (err) {
-    showErrorToast('Sign-in failed. Please reload the panel.');
-    setStatus('error', 'Sign-in failed');
-    console.error('[copilot] OAuth callback error:', err);
-  }
+  const cleanUrl = new URL(window.location.href);
+  cleanUrl.searchParams.delete('code');
+  cleanUrl.searchParams.delete('state');
+  window.history.replaceState({}, '', cleanUrl.toString());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
