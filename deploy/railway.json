@@ -34,6 +34,8 @@
         "MYSQL_ROOT_PASSWORD": "${{mysql.MYSQL_ROOT_PASSWORD}}",
         "OE_USER": "admin",
         "OE_PASS": "${{OE_PASS}}",
+        "AGENT_HMAC_SECRET": "${{AGENT_HMAC_SECRET}}",
+        "COPILOT_API_URL": "https://${{agent.RAILWAY_PUBLIC_DOMAIN}}",
         "PORT": "80"
       },
       "_comment": "Public ingress on. Uses existing Dockerfile (root). Env vars for MySQL injected from the mysql plugin via Railway reference syntax."
@@ -72,16 +74,22 @@
       "envVars": {
         "NODE_ENV": "production",
         "PORT": "3000",
+        "SITE_ID": "default",
         "REDIS_URL": "${{redis.REDIS_URL}}",
-        "OPENEMR_BASE_URL": "${{openemr.RAILWAY_PRIVATE_DOMAIN}}",
+        "OPENEMR_BASE_URL": "https://${{openemr.RAILWAY_PRIVATE_DOMAIN}}/apis/default/fhir",
         "ANTHROPIC_API_KEY": "${{ANTHROPIC_API_KEY}}",
         "OAUTH_CLIENT_ID": "${{OAUTH_CLIENT_ID}}",
         "OAUTH_CLIENT_SECRET": "${{OAUTH_CLIENT_SECRET}}",
+        "OAUTH_SYSTEM_CLIENT_ID": "${{OAUTH_SYSTEM_CLIENT_ID}}",
+        "AGENT_HMAC_SECRET": "${{AGENT_HMAC_SECRET}}",
+        "AGENT_KEYS_DIR": "/etc/agentforge/keys",
+        "CORS_ORIGINS": "${{CORS_ORIGINS}}",
         "LANGFUSE_SECRET_KEY": "${{LANGFUSE_SECRET_KEY}}",
         "LANGFUSE_PUBLIC_KEY": "${{LANGFUSE_PUBLIC_KEY}}",
-        "LANGFUSE_BASE_URL": "http://langfuse.railway.internal:3000"
+        "LANGFUSE_BASE_URL": "http://langfuse.railway.internal:3000",
+        "LANGFUSE_SAMPLE_RATE": "1.0"
       },
-      "_comment": "Agent Node.js service. Built from Dockerfile.agent. Public ingress on if the UI panel calls cross-origin (configure as needed). ANTHROPIC_API_KEY is scoped ONLY to this service — never set it on openemr or langfuse."
+      "_comment": "Agent Node.js service. Built from Dockerfile.agent. ANTHROPIC_API_KEY is scoped ONLY to this service — never set it on openemr or langfuse. OPENEMR_BASE_URL must be the full FHIR base (https + /apis/default/fhir suffix) — the agent derives token / introspect URLs from it. AGENT_HMAC_SECRET is shared with the openemr service so the OpenEMR-minted JWT can be verified here. LANGFUSE_SAMPLE_RATE: set <1.0 to throttle Langfuse ingest cost (e.g. 0.15 = 15% sampled)."
     },
     {
       "name": "langfuse",

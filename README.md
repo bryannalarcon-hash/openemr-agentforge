@@ -75,6 +75,27 @@ Logs:       (commands listed)
 
 Open `http://localhost:8300/`, sign in, and click **Misc → Clinical Co-Pilot**.
 
+### Updating an existing install
+
+If you've installed before and `install-local.sh` has since added new
+environment variables (e.g. `LANGFUSE_SAMPLE_RATE`), top up the env file
+without re-running the full installer:
+
+```bash
+bash deploy/refresh-env.sh
+# then bounce the agent so it picks up the new values
+```
+
+`refresh-env.sh` only **adds missing keys** — your existing values and
+secrets are preserved.
+
+### Deploying to Railway
+
+The local installer is for development. For a hosted deployment on
+[Railway.app](https://railway.app), follow [`deploy/RAILWAY.md`](deploy/RAILWAY.md)
+— a step-by-step walkthrough that brings up all six services (OpenEMR,
+MySQL, Redis, agent, Langfuse, Postgres) with the right env wiring.
+
 ---
 
 ## What `install-local.sh` actually does
