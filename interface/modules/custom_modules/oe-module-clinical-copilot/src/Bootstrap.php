@@ -60,8 +60,15 @@ class Bootstrap
     public function __construct(
         private readonly EventDispatcherInterface $eventDispatcher
     ) {
-        $this->moduleWebPath = OEGlobalsBag::getInstance()->getWebRoot()
-            . self::MODULE_INSTALLATION_PATH;
+        // OEGlobalsBag::getWebRoot() exists only in our fork's master OpenEMR
+        // source. The deployed openemr/openemr:latest base image is older
+        // and doesn't have it — fall back to $GLOBALS['webroot'] (always
+        // populated by globals.php regardless of OpenEMR version).
+        $bag = OEGlobalsBag::getInstance();
+        $webRoot = method_exists($bag, 'getWebRoot')
+            ? $bag->getWebRoot()
+            : (string) ($GLOBALS['webroot'] ?? '');
+        $this->moduleWebPath = $webRoot . self::MODULE_INSTALLATION_PATH;
     }
 
     /**

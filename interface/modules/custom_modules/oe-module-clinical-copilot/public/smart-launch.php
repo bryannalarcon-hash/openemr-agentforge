@@ -75,7 +75,12 @@ if (empty($issUrl)) {
 }
 
 // ── Build SmartLauncher ───────────────────────────────────────────────────────
-$webRoot     = OEGlobalsBag::getInstance()->getWebRoot();
+// Use $GLOBALS['webroot'] directly. OEGlobalsBag::getWebRoot() only exists
+// in our fork's master OpenEMR — the deployed image lacks it.
+$bag = OEGlobalsBag::getInstance();
+$webRoot     = method_exists($bag, 'getWebRoot')
+    ? $bag->getWebRoot()
+    : (string) ($GLOBALS['webroot'] ?? '');
 $redirectUri = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https' : 'http')
     . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost')
     . $webRoot
