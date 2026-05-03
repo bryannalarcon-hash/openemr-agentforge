@@ -24,8 +24,10 @@ import { buildBriefingRoutes } from './routes/briefing.ts';
 import { buildChatRoutes } from './routes/chat.ts';
 import { buildHealthRoutes, type RedisProbe } from './routes/health.ts';
 import { buildInvalidateRoutes } from './routes/invalidate.ts';
+import { buildJwksRoutes } from './routes/jwks.ts';
 import type { RedisBundleCache } from '../cache/bundle-cache.ts';
 import type { RedisSummaryCache } from '../cache/summary-cache.ts';
+import type { AgentJwks } from '../fhir/keys.ts';
 
 export interface BuildServerDeps {
   orchestrator: Orchestrator;
@@ -39,6 +41,9 @@ export interface BuildServerDeps {
    *  skip wiring these). */
   bundleCache?: RedisBundleCache;
   summaryCache?: RedisSummaryCache;
+  /** When supplied, /.well-known/jwks.json serves this JWKS so OpenEMR
+   *  can verify our SMART Backend Services client_assertion JWT. */
+  jwks?: AgentJwks;
   /** JSON body size limit. Defaults to `1mb` (Express default). */
   jsonLimit?: string;
   /**
@@ -103,8 +108,12 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
   app.use(express.json({ limit: deps.jsonLimit ?? '1mb' }));
 
   // Public, unauthenticated routes — health probes must not require a
-  // bearer token (Railway health-check has no OAuth context).
+  // bearer token (Railway health-check has no OAuth context). JWKS is
+  // also unauthenticated by spec (OpenEMR fetches it without credentials).
   app.use(buildHealthRoutes({ redis: deps.redis, tokenSource: deps.tokenSource }));
+  if (deps.jwks) {
+    app.use(buildJwksRoutes({ jwks: deps.jwks }));
+  }
 
   // Protected routes share a common middleware stack. Tracing runs FIRST
   // so the AsyncLocalStorage trace context is established before auth runs;

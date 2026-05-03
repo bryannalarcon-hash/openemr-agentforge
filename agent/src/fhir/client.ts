@@ -144,18 +144,29 @@ export class OpenEmrFhirClient implements FhirClient {
     });
 
     // Calls 2–7 — search by patient, fired in parallel via Promise.all.
-    // OpenEMR's dev image handles ~6 concurrent connections fine; on a
-    // cold cache this drops bundle assembly from sum-of-fetches (~3.5s)
-    // to max-of-fetches (~1s). Each fetch still gets its own
-    // fhir.<ResourceType> span so per-resource latency stays visible.
-    // If you observe connection-pool errors on a smaller deployment,
-    // chunk this into Promise.all batches of 2–3.
+    // Tolerant of per-resource 403/404: clinicians often have read access
+    // to some resource types but not others (OpenEMR ACL is per-section),
+    // and a missing/forbidden resource type for one patient should not
+    // crash the whole briefing — we just exclude that section. Other
+    // failures (5xx, network) still propagate so they're not silently
+    // hidden. Each fetch keeps its own fhir.<ResourceType> span so the
+    // waterfall still shows per-resource latency.
     const searchTypes = SUMMARY_BUNDLE_RESOURCE_TYPES.slice(1);
     const searches = await Promise.all(
       searchTypes.map((resourceType) =>
-        this.withResourceSpan(resourceType, () =>
-          this.search(resourceType, { patient: patientId }, token),
-        ),
+        this.withResourceSpan(resourceType, async () => {
+          try {
+            return await this.search(resourceType, { patient: patientId }, token);
+          } catch (err) {
+            // assertOk throws UpstreamError with the HTTP status in the
+            // message; swallow 403/404 only.
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/HTTP 40(3|4)\b/.test(msg)) {
+              return { resourceType: 'Bundle', type: 'searchset', total: 0, entry: [] } as RawBundle;
+            }
+            throw err;
+          }
+        }),
       ),
     );
 

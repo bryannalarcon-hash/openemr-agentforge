@@ -10,6 +10,10 @@
  * @package   AgentForge
  */
 
+import { randomBytes } from 'node:crypto';
+
+import { importPKCS8, SignJWT, type CryptoKey } from 'jose';
+
 import { UpstreamError } from '../types/errors.ts';
 import type {
   SystemAuthToken,
@@ -19,13 +23,25 @@ import type {
 
 const REFRESH_LEAD_MS = 60_000;
 
+/** SMART backend services constants per the spec. */
+const JWT_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+/** Lifetime of the client_assertion JWT — kept short per spec recommendation. */
+const ASSERTION_LIFETIME_SECONDS = 5 * 60;
+
 export interface OAuthTokenSourceOptions {
   /** OAuth2 token endpoint, e.g. `https://localhost:9300/oauth2/default/token`. */
   readonly tokenUrl: string;
-  /** OAuth client id registered with OpenEMR. */
+  /** OAuth client id registered with OpenEMR (used for user-token / refresh paths). */
   readonly clientId: string;
-  /** OAuth client secret. */
+  /** OAuth client secret (used for user-token / refresh paths). */
   readonly clientSecret: string;
+  /**
+   * OAuth client id used for SMART Backend Services (system token).
+   * Defaults to `clientId`. OpenEMR's `token_endpoint_auth_method` is
+   * per-client, so you typically need a SECOND client registered with
+   * `private_key_jwt` auth + `system/*.read` scopes; pass its id here.
+   */
+  readonly systemClientId?: string;
   /** Scopes minted on system tokens. Defaults to `system/*.read`. */
   readonly systemScopes?: ReadonlyArray<string>;
   /** Override `fetch` for tests. Default: globalThis.fetch. */
@@ -34,6 +50,23 @@ export interface OAuthTokenSourceOptions {
   readonly now?: () => number;
   /** How early to refresh, in ms. Default 60_000. */
   readonly refreshLeadMs?: number;
+
+  /**
+   * SMART Backend Services config. When supplied, the system-token mint
+   * sends a `client_assertion` JWT signed with `privateKeyPem` instead
+   * of the client_secret. OpenEMR's client_credentials grant requires
+   * this auth method (per ONC SMART spec); shared-secret auth on
+   * client_credentials is rejected with `invalid_request`.
+   *
+   * `kid` is included in the JWT header so OpenEMR knows which key to
+   * pull from our JWKS document.
+   */
+  readonly backendServices?: {
+    readonly privateKeyPem: string;
+    readonly kid: string;
+    /** RS384 is the SMART spec's required default; RS256 also acceptable. */
+    readonly alg?: 'RS256' | 'RS384' | 'ES384';
+  };
 }
 
 interface OAuthErrorResponseBody {
@@ -79,15 +112,19 @@ export class OAuthTokenSource implements TokenSource {
   private readonly tokenUrl: string;
   private readonly clientId: string;
   private readonly clientSecret: string;
+  private readonly systemClientId: string;
   private readonly systemScopes: ReadonlyArray<string>;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
   private readonly refreshLeadMs: number;
+  private readonly backendServices: OAuthTokenSourceOptions['backendServices'];
 
   /** Cached system token; null until first mint or after eviction. */
   private cachedSystemToken: SystemAuthToken | null = null;
   /** In-flight system-token refresh, dedupes concurrent callers. */
   private inflightSystemMint: Promise<SystemAuthToken> | null = null;
+  /** Lazily-imported private key for client_assertion signing. */
+  private cachedPrivateKey: CryptoKey | null = null;
 
   constructor(options: OAuthTokenSourceOptions) {
     if (!options.tokenUrl) throw new Error('OAuthTokenSource: tokenUrl is required');
@@ -96,10 +133,25 @@ export class OAuthTokenSource implements TokenSource {
     this.tokenUrl = options.tokenUrl;
     this.clientId = options.clientId;
     this.clientSecret = options.clientSecret;
-    this.systemScopes = options.systemScopes ?? ['system/*.read'];
+    this.systemClientId = options.systemClientId ?? options.clientId;
+    // OpenEMR rejects `system/*.read` wildcards as invalid_scope — must
+    // enumerate per-resource. Mirror the user-token scope list so the
+    // agent's prewarm can read the same surface that user requests do.
+    this.systemScopes = options.systemScopes ?? [
+      'system/Patient.read',
+      'system/Condition.read',
+      'system/MedicationRequest.read',
+      'system/Observation.read',
+      'system/AllergyIntolerance.read',
+      'system/Encounter.read',
+      'system/Practitioner.read',
+      'system/Appointment.read',
+      'system/DocumentReference.read',
+    ];
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.now = options.now ?? (() => Date.now());
     this.refreshLeadMs = options.refreshLeadMs ?? REFRESH_LEAD_MS;
+    this.backendServices = options.backendServices;
   }
 
   /**
@@ -165,12 +217,24 @@ export class OAuthTokenSource implements TokenSource {
   }
 
   private async mintSystemToken(): Promise<SystemAuthToken> {
+    // SMART Backend Services path: build a `client_assertion` JWT signed
+    // with the agent's private key and POST as auth. OpenEMR's
+    // client_credentials grant only accepts this auth method (the
+    // simpler client_secret_post path returns invalid_request).
     const body = new URLSearchParams({
       grant_type: 'client_credentials',
-      client_id: this.clientId,
-      client_secret: this.clientSecret,
       scope: this.systemScopes.join(' '),
     });
+    if (this.backendServices) {
+      const assertion = await this.buildClientAssertion();
+      body.set('client_assertion_type', JWT_ASSERTION_TYPE);
+      body.set('client_assertion', assertion);
+    } else {
+      // Legacy path retained for tests + non-OpenEMR token endpoints.
+      // OpenEMR will reject this for client_credentials.
+      body.set('client_id', this.clientId);
+      body.set('client_secret', this.clientSecret);
+    }
     const parsed = await this.postTokenForm(body);
     const access = readString(parsed, 'access_token');
     const expiresIn = readNumber(parsed, 'expires_in');
@@ -184,6 +248,40 @@ export class OAuthTokenSource implements TokenSource {
       expires_at: expiresAt,
       scopes,
     };
+  }
+
+  /**
+   * Build the `client_assertion` JWT per SMART Backend Services.
+   *
+   * Claims:
+   *   iss = sub = client_id   (agent identifies itself as both issuer + subject)
+   *   aud = token_url         (this assertion is only valid at this endpoint)
+   *   jti = random            (replay protection; spec REQUIRED)
+   *   exp = now + 5min        (short window per spec recommendation)
+   */
+  private async buildClientAssertion(): Promise<string> {
+    if (!this.backendServices) {
+      throw new Error('buildClientAssertion called without backendServices config');
+    }
+    if (this.cachedPrivateKey === null) {
+      const alg = this.backendServices.alg ?? 'RS384';
+      this.cachedPrivateKey = (await importPKCS8(this.backendServices.privateKeyPem, alg)) as CryptoKey;
+    }
+    const nowSec = Math.floor(this.now() / 1000);
+    const jti = randomBytes(16).toString('hex');
+    return await new SignJWT({})
+      .setProtectedHeader({
+        alg: this.backendServices.alg ?? 'RS384',
+        kid: this.backendServices.kid,
+        typ: 'JWT',
+      })
+      .setIssuer(this.systemClientId)
+      .setSubject(this.systemClientId)
+      .setAudience(this.tokenUrl)
+      .setJti(jti)
+      .setIssuedAt(nowSec)
+      .setExpirationTime(nowSec + ASSERTION_LIFETIME_SECONDS)
+      .sign(this.cachedPrivateKey);
   }
 
   private async postTokenForm(body: URLSearchParams): Promise<Record<string, unknown>> {

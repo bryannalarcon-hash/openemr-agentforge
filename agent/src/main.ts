@@ -40,6 +40,7 @@ import {
   OpenEmrFhirClient,
   assemblePatientBundle,
 } from './fhir/index.ts';
+import { loadOrCreateAgentKeys, type AgentKeyMaterial } from './fhir/keys.ts';
 import { buildServer, type BuildServerDeps } from './http/server.ts';
 import type { ValidateToken } from './http/middleware/auth.ts';
 import {
@@ -79,8 +80,14 @@ export interface ComposedApp {
 /**
  * Build (but do not start) every collaborator. Splitting compose() from
  * start() lets the smoke test verify wiring without opening any sockets.
+ *
+ * `keys` is optional — when present, the OAuth token source signs
+ * client_assertion JWTs for SMART Backend Services and the JWKS route is
+ * mounted. When absent (the existing test path), client_credentials
+ * falls back to client_secret_post (rejected by OpenEMR but fine for the
+ * existing mocks).
  */
-export function compose(config: Config): ComposedApp {
+export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // 1. Tracer. NoOp when LANGFUSE_BASE_URL is unset (per S7).
   const tracer = buildTracer({
     LANGFUSE_BASE_URL: config.langfuse.baseUrl,
@@ -109,10 +116,20 @@ export function compose(config: Config): ComposedApp {
   const anthropic: AnthropicMessages = { create: wrappedMessages };
 
   // 3. TokenSource (OAuth client_credentials + refresh_token).
+  // When `keys` is supplied, client_credentials uses the SMART Backend
+  // Services JWT-assertion path required by OpenEMR.
   const tokenSource = new OAuthTokenSource({
     tokenUrl: config.openemr.tokenUrl,
     clientId: config.oauth.clientId,
     clientSecret: config.oauth.clientSecret,
+    ...(config.oauth.systemClientId ? { systemClientId: config.oauth.systemClientId } : {}),
+    ...(keys ? {
+      backendServices: {
+        privateKeyPem: keys.privateKeyPem,
+        kid: keys.kid,
+        alg: 'RS384',
+      },
+    } : {}),
   });
 
   // 4. FhirClient (read-only). Tracer wired in so each of the 7 resource
@@ -186,6 +203,17 @@ export function compose(config: Config): ComposedApp {
         projector: (raw, site) => assemblePatientBundle(raw, { site }),
         tickIntervalMs: config.prewarm.tickIntervalMs,
         bundleTtlSeconds: config.cache.bundleTtlSeconds,
+        // Stdout logger so prewarm activity + errors are visible. Without
+        // this the worker uses NOOP_LOGGER and you can't tell why Redis
+        // stays empty (failed scan? 0 candidates? auth?).
+        logger: {
+          // eslint-disable-next-line no-console
+          info:  (p) => console.log(JSON.stringify({ level: 'info',  ...p })),
+          // eslint-disable-next-line no-console
+          warn:  (p) => console.warn(JSON.stringify({ level: 'warn',  ...p })),
+          // eslint-disable-next-line no-console
+          error: (p) => console.error(JSON.stringify({ level: 'error', ...p })),
+        },
       })
     : null;
 
@@ -232,6 +260,9 @@ export function compose(config: Config): ComposedApp {
     // OpenEMR write hooks fire mid-prewarm-window.
     bundleCache: cache.bundleCache,
     summaryCache: cache.summaryCache,
+    // Mount /.well-known/jwks.json so OpenEMR can verify the
+    // client_assertion JWT signed for system-token mints.
+    ...(keys ? { jwks: keys.jwks } : {}),
     ...(corsOrigins ? { corsOrigins } : {}),
   };
 
@@ -401,7 +432,25 @@ export interface RunningApp {
  * caller (or a graceful-shutdown test) can drive teardown explicitly.
  */
 export async function start(config: Config): Promise<RunningApp> {
-  const app = compose(config);
+  // Bootstrap the agent's signing keys (load from disk or generate).
+  // SMART Backend Services: OpenEMR will fetch these via /.well-known/jwks.json
+  // to verify the client_assertion JWT we send for system-token mints.
+  // Failure here is non-fatal — the agent still runs, but prewarm's
+  // system token mint will fall back to client_secret_post (rejected by
+  // OpenEMR).
+  let keys: AgentKeyMaterial | undefined;
+  try {
+    keys = await loadOrCreateAgentKeys();
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(JSON.stringify({
+      level: 'warn',
+      msg: 'agent keys load/create failed — SMART backend services disabled',
+      error: err instanceof Error ? err.message : String(err),
+    }));
+  }
+
+  const app = compose(config, keys);
   const built = buildServer(app.serverDeps);
 
   if (app.prewarm !== null) {

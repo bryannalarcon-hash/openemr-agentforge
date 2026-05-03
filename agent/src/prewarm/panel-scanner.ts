@@ -128,15 +128,21 @@ export class PanelScanner {
       token,
     );
 
+    // Lower bound: now - 30min so an in-progress appointment (started a
+    // few minutes ago) still gets warmed when the panel pins its
+    // patient. Mirrors the panel UI's nextScheduledWithinOneHour() which
+    // uses the same lookback so the cache and the UI agree on which
+    // patients are "current".
+    const lowerBoundMs = now.getTime() - 30 * 60 * 1000;
     const appointments: AppointmentSummary[] = [];
     for (const resource of entriesOf(apptBundle)) {
       const projected = tryProjectAppointment(resource);
       if (projected === null) continue;
       const startMs = parseStartMs(projected.start);
-      // Drop anything outside the [now, now+30m] window. We accept missing
-      // / unparseable starts conservatively — better to attempt to warm a
-      // candidate with a missing start than to silently skip it.
-      if (startMs !== null && (startMs < now.getTime() || startMs > upperBoundMs)) {
+      // Drop anything outside the [now-30min, now+LOOKAHEAD_MS] window.
+      // Accept missing / unparseable starts conservatively — better to
+      // attempt to warm a candidate with a missing start than silently skip.
+      if (startMs !== null && (startMs < lowerBoundMs || startMs > upperBoundMs)) {
         continue;
       }
       appointments.push(projected);

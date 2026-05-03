@@ -79,12 +79,14 @@ export interface PrewarmWorker {
 }
 
 export interface PrewarmLogger {
+  info(payload: Record<string, unknown>): void;
   warn(payload: Record<string, unknown>): void;
   error(payload: Record<string, unknown>): void;
 }
 
 /** PSR-3-style no-op logger; injectable for tests. */
 const NOOP_LOGGER: PrewarmLogger = {
+  info(): void {},
   warn(): void {},
   error(): void {},
 };
@@ -340,6 +342,20 @@ export class DefaultPrewarmWorker implements PrewarmWorker {
       }
     }
 
+    // One INFO log per tick so prewarm activity is visible in the agent
+    // log without needing the Langfuse UI. Useful for diagnosing "why
+    // is Redis empty?" — if the candidate counts are 0, the FHIR
+    // appointment scan returned nothing.
+    this.logger.info({
+      event: 'prewarm.tick.done',
+      candidatesFound,
+      bundlesWarmed,
+      briefingsWarmed,
+      errors,
+      durationMs: Date.now() - started,
+      apptsScanned: scan.appointments.length,
+      encsScanned: scan.activeEncounters.length,
+    });
     return {
       candidatesFound,
       bundlesWarmed,

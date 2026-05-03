@@ -39,6 +39,9 @@ export interface Config {
   readonly oauth: {
     readonly clientId: string;
     readonly clientSecret: string;
+    /** Distinct OAuth client used for SMART Backend Services (system tokens).
+     *  Falls back to clientId — but that path is rejected by OpenEMR. */
+    readonly systemClientId: string | undefined;
   };
   readonly redis: {
     readonly url: string;
@@ -168,6 +171,7 @@ export function loadConfig(options: LoadConfigOptions = {}): Config {
   const baseUrl = readString(env, 'OPENEMR_BASE_URL', undefined, true, allowMissing);
   const clientId = readString(env, 'OAUTH_CLIENT_ID', undefined, true, allowMissing);
   const clientSecret = readString(env, 'OAUTH_CLIENT_SECRET', undefined, true, allowMissing);
+  const systemClientId = readOptional(env, 'OAUTH_SYSTEM_CLIENT_ID');
   const apiKey = readString(env, 'ANTHROPIC_API_KEY', undefined, true, allowMissing);
 
   // Use a placeholder URL for derive when tests skip required vars.
@@ -203,7 +207,7 @@ export function loadConfig(options: LoadConfigOptions = {}): Config {
 
   return {
     openemr: { baseUrl: safeBaseUrl, tokenUrl, introspectUrl },
-    oauth: { clientId, clientSecret },
+    oauth: { clientId, clientSecret, systemClientId },
     redis: { url: redisUrl, useMock: useMockRedis },
     anthropic: { apiKey, model, maxTokens, baseUrl: anthropicBaseUrl },
     langfuse: {
