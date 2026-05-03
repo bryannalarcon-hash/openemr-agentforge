@@ -264,17 +264,29 @@ test('stop #8: cycle detected on A,B,A,B pattern', async () => {
 // ---------------------------------------------------------------------------
 // Stop condition #9 — end_turn without submit_final_answer
 // ---------------------------------------------------------------------------
-test('stop #9: end_turn without submit_final_answer yields end_turn_without_submit', async () => {
+test('stop #9 (post-Option-B): single end_turn without SFA triggers a revision round, second skip refuses', async () => {
+    // Per case study verification requirement, raw LLM text must NEVER
+    // reach the user. The orchestrator now nudges the model once with a
+    // reminder; if it still skips submit_final_answer, we surface a
+    // refusal-shaped final (citations:[], with a refusals[] entry)
+    // INSTEAD of the plain text.
     const { events } = await drive({
-        script: [textResponse('I think the answer is 42.', 'end_turn')],
+        script: [
+            textResponse('I think the answer is 42.', 'end_turn'),       // first skip → revision round
+            textResponse('Still skipping the tool.', 'end_turn'),         // second skip → refusal
+        ],
     });
     const last = events[events.length - 1]!;
     assert.equal(last.type, 'stop');
-    assert.equal((last as { reason: string }).reason, 'end_turn_without_submit');
-    // Should also have surfaced a low-confidence final with the text.
+    assert.equal((last as { reason: string }).reason, 'end_turn_without_submit_after_revision');
     const finalEvt = events.find((e) => e.type === 'final');
     assert.ok(finalEvt);
-    assert.equal((finalEvt as { type: 'final'; answer: { confidence: string } }).answer.confidence, 'low');
+    const ans = (finalEvt as { type: 'final'; answer: { answer: string; citations: unknown[]; refusals?: unknown[] } }).answer;
+    // Refusal text, NOT the LLM's raw "I think the answer is 42." or "Still skipping..."
+    assert.ok(ans.answer.toLowerCase().includes('verification'));
+    assert.equal(ans.citations.length, 0);
+    assert.ok(Array.isArray(ans.refusals) && ans.refusals.length > 0,
+        'refusals[] should mark agent_skipped_submit_final_answer_after_revision');
 });
 
 // ---------------------------------------------------------------------------
@@ -331,11 +343,15 @@ test('streaming-order: multi-tool flow preserves call/result interleaving', asyn
     }
 });
 
-test('streaming-order: no-tool answer (model does only end_turn text) -> final + stop', async () => {
+test('streaming-order (post-Option-B): no-tool answer triggers revision round; tokens still stream', async () => {
+    // First end_turn now triggers a revision round (no immediate final).
+    // Second end_turn yields the refusal final + stop.
     const { events } = await drive({
-        script: [textResponse('Direct answer with no tools.')],
+        script: [
+            textResponse('Direct answer with no tools.'),
+            textResponse('Still no tool.'),
+        ],
     });
-    // Should emit a token, a final, and a stop (in that order).
     const tokenIdx = events.findIndex((e) => e.type === 'token');
     const finalIdx = events.findIndex((e) => e.type === 'final');
     const stopIdx = events.findIndex((e) => e.type === 'stop');

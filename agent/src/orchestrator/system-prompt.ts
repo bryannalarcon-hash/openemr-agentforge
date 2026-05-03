@@ -126,8 +126,13 @@ const TOOLING_GUIDANCE_CHAT = [
   '- If the question can be answered from the card, answer directly — do not call retrieval tools.',
   '- If you need detail, call the most specific retrieval tool. Do not page through everything.',
   '- Ground every claim in a FHIR resource id. Cite resource_type + resource_id for each claim.',
-  '- When you are ready to answer, call submit_final_answer with structured citations. Do not write the answer as plain text — use the tool.',
-  '- If the chart does not contain the answer, say so plainly with no citation rather than invent one.',
+  '',
+  'Answer delivery — this is non-negotiable:',
+  '- EVERY response you give the user MUST be delivered by calling the `submit_final_answer` tool.',
+  '- Do NOT write your answer as plain text in the assistant message. Plain-text answers are dropped before reaching the user.',
+  '- Even short, conversational answers ("yes", "no allergies on file", "I cannot answer that") MUST go through `submit_final_answer`. For non-clinical or refusal answers, pass an empty citations array.',
+  '- The user will see ONLY what you pass to `submit_final_answer`. Anything outside it is invisible.',
+  '- If the chart does not contain the answer, say so via `submit_final_answer` with no citation rather than invent one.',
 ].join('\n');
 
 const TOOLING_GUIDANCE_BRIEFING = [

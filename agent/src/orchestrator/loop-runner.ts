@@ -255,6 +255,11 @@ export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<Orchest
 
   let revisionAttempted = false;
   let pendingSubmitFailure: SubmittedAnswer | null = null;
+  // Whether we've already nudged the model with a "you didn't call
+  // submit_final_answer — try again" reminder. The model gets exactly
+  // one revision opportunity; a second skip yields a hard refusal
+  // rather than shipping unverified raw text to the user.
+  let sfaSkipRevisionAttempted = false;
 
   // Drive the loop. Cap defensively at MAX_TOOL_ROUNDS+2 — LoopGuard fires
   // first, but a runaway model outside our guard shouldn't run forever.
@@ -360,26 +365,52 @@ export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<Orchest
     }
 
     // Stop reason #9: end_turn without submit_final_answer.
+    //
+    // Two-step enforcement (per case study verification requirement —
+    // every response must pass through verification):
+    //
+    //   First skip → inject a reminder system message and re-run the
+    //                loop ONE more round. Most "I forgot the tool"
+    //                cases recover here.
+    //   Second skip → emit a clean refusal final. Do NOT ship the raw
+    //                LLM text. A confidently stated unverified claim
+    //                is the failure mode the case study warns against.
     if (response.stop_reason === 'end_turn') {
-      // The model "ended" without invoking the terminator — system prompt
-      // failure case. Still surface what text we got, but mark abnormal.
-      const textOut = blocks
-        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
-        .map((b) => b.text)
-        .join(' ')
-        .trim();
-      if (textOut.length > 0) {
-        yield {
-          type: 'final',
-          answer: {
-            answer: textOut,
-            citations: [],
-            confidence: 'low',
-            uncertainties: ['agent did not call submit_final_answer'],
-          },
-        };
+      if (!sfaSkipRevisionAttempted) {
+        sfaSkipRevisionAttempted = true;
+        // Inject a synthetic user-role message reminding the model. We
+        // deliberately use 'user' role (not system) because Anthropic
+        // doesn't accept additional system messages mid-conversation;
+        // 'user' is the conventional way to nudge.
+        state.messages.push({
+          role: 'user',
+          content:
+            'Your previous response did not call the submit_final_answer tool. '
+            + 'Re-emit your answer using submit_final_answer. Plain-text answers are not '
+            + 'visible to the user. Even short or refusal answers must go through the tool.',
+          timestamp: nowIso(),
+        });
+        continue; // Give the model one more round.
       }
-      yield { type: 'stop', reason: 'end_turn_without_submit' };
+      // Second skip — refuse to ship unverified raw text. The bubble
+      // shows a clear explanation instead of a hallucinated claim.
+      yield {
+        type: 'final',
+        answer: {
+          answer:
+            "I generated a response but couldn't structure it through the verification "
+            + 'layer (submit_final_answer was not called after a retry). For clinical '
+            + 'safety, unverified text is suppressed. Please rephrase the question — '
+            + 'asking about a specific item from the chart usually triggers the right path.',
+          citations: [],
+          confidence: 'low',
+          refusals: [{
+            topic: 'unstructured_response',
+            reason: 'agent_skipped_submit_final_answer_after_revision',
+          }],
+        },
+      };
+      yield { type: 'stop', reason: 'end_turn_without_submit_after_revision' };
       return;
     }
 
