@@ -168,7 +168,9 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     judgeLlm,
   });
 
-  // 10. Orchestrator (S9).
+  // 10. Orchestrator (S9). summaryCache wired in so briefing() reads
+  // from Layer-2 cache before re-minting — without this, prewarm
+  // entries were write-only and every briefing was cold (~6s).
   const orchestrator = buildOrchestrator(
     {
       anthropic,
@@ -181,6 +183,7 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
       judgeLlm,
       fhir,
       knowledge,
+      summaryCache: cache.summaryCache,
     },
     {
       model: config.anthropic.model,

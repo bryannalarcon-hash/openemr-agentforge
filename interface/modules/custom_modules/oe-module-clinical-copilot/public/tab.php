@@ -524,6 +524,27 @@ $panelHtml = preg_replace(
     1
 );
 
+// Cache-bust panel.js / panel.css with the file's mtime so a code update
+// doesn't get masked by the browser's stale bytecode cache. Without this,
+// users see "Briefing unavailable" / wrong-timing displays for hours
+// after a deploy because Chrome holds the old script even on regular
+// refresh — only Ctrl+Shift+R defeats it. Mtime suffix turns this from
+// a known footgun into "just works."
+$jsMtime  = (string) (@filemtime(__DIR__ . '/panel.js')  ?: time());
+$cssMtime = (string) (@filemtime(__DIR__ . '/panel.css') ?: time());
+$panelHtml = preg_replace(
+    '#href="panel\.css"#',
+    'href="panel.css?v=' . $cssMtime . '"',
+    $panelHtml,
+    1
+);
+$panelHtml = preg_replace(
+    '#src="panel\.js"#',
+    'src="panel.js?v=' . $jsMtime . '"',
+    $panelHtml,
+    1
+);
+
 // Append query string to panel for any URL-driven code paths.
 $_SERVER['QUERY_STRING'] = ltrim($queryString, '?');
 

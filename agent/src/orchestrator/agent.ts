@@ -84,6 +84,15 @@ export interface OrchestratorDeps {
   readonly knowledge: KnowledgeAssets;
   /** Optional briefing-context resolver (default: no-op). */
   readonly appointments?: AppointmentContextResolver;
+  /**
+   * Optional Layer-2 (briefing) cache. When supplied, briefing() checks
+   * for a pre-rendered summary before re-minting; misses fall through to
+   * the live render and write back. Without this, prewarm-warmed entries
+   * are never read and every request re-mints.
+   */
+  readonly summaryCache?: import('../cache/summary-cache.ts').RedisSummaryCache;
+  /** Briefing TTL (seconds) for summaries written on miss. Default 3600. */
+  readonly briefingTtlSeconds?: number;
 }
 
 export interface OrchestratorOptions {
@@ -278,6 +287,24 @@ export class DefaultOrchestrator implements Orchestrator {
   }
 
   async briefing(args: BriefingArgs): Promise<FinalAnswer> {
+    // Layer-2 cache check FIRST — prewarm writes here, but pre-fix the
+    // live path never read it so every request was cold (~6s) even when
+    // the cache had a fresh entry.
+    if (this.deps.summaryCache) {
+      const cached = await this.deps.summaryCache.get(
+        args.siteId,
+        args.userId,
+        args.patientId,
+        args.appointmentId,
+      );
+      if (cached !== null) {
+        // Returned shape mirrors a freshly-rendered FinalAnswer; the
+        // summary cache only persists `answer` text (citations are
+        // verifier output, not always present on cached entries).
+        return { answer: cached, citations: [], confidence: 'medium' };
+      }
+    }
+
     // Resolve the auth token. user-token path: caller provides it.
     // system-token path: mint via TokenSource.getSystemToken.
     let authToken: string;
@@ -303,7 +330,7 @@ export class DefaultOrchestrator implements Orchestrator {
       apptCtx = await this.deps.appointments.resolve(args.appointmentId);
     }
 
-    return await renderBriefing(
+    const answer = await renderBriefing(
       {
         anthropic: this.deps.anthropic,
         verifier: this.deps.verifier,
@@ -325,6 +352,21 @@ export class DefaultOrchestrator implements Orchestrator {
         ...(this.opts.maxTokens !== undefined ? { maxTokens: this.opts.maxTokens } : {}),
       },
     );
+
+    // Write back so the next request (or reload) hits the warm path.
+    if (this.deps.summaryCache) {
+      const ttl = this.deps.briefingTtlSeconds ?? 3600;
+      await this.deps.summaryCache.set(
+        args.siteId,
+        args.userId,
+        args.patientId,
+        args.appointmentId,
+        answer.answer,
+        ttl,
+      ).catch(() => undefined);
+    }
+
+    return answer;
   }
 }
 
