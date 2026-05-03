@@ -23,6 +23,9 @@ import { buildTracingMiddleware } from './middleware/tracing.ts';
 import { buildBriefingRoutes } from './routes/briefing.ts';
 import { buildChatRoutes } from './routes/chat.ts';
 import { buildHealthRoutes, type RedisProbe } from './routes/health.ts';
+import { buildInvalidateRoutes } from './routes/invalidate.ts';
+import type { RedisBundleCache } from '../cache/bundle-cache.ts';
+import type { RedisSummaryCache } from '../cache/summary-cache.ts';
 
 export interface BuildServerDeps {
   orchestrator: Orchestrator;
@@ -31,6 +34,11 @@ export interface BuildServerDeps {
   redis: RedisProbe;
   tokenSource: TokenSource;
   defaultSiteId?: string;
+  /** Cache handles for the /invalidate endpoint. Optional: if omitted the
+   *  /invalidate route is not mounted (tests that don't exercise it can
+   *  skip wiring these). */
+  bundleCache?: RedisBundleCache;
+  summaryCache?: RedisSummaryCache;
   /** JSON body size limit. Defaults to `1mb` (Express default). */
   jsonLimit?: string;
   /**
@@ -106,6 +114,13 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
   protectedRouter.use(buildAuthMiddleware({ validateToken: deps.validateToken }));
   protectedRouter.use(buildChatRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
   protectedRouter.use(buildBriefingRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
+  if (deps.bundleCache && deps.summaryCache) {
+    protectedRouter.use(buildInvalidateRoutes({
+      bundleCache: deps.bundleCache,
+      summaryCache: deps.summaryCache,
+      defaultSiteId,
+    }));
+  }
   app.use(protectedRouter);
 
   // Typed error handler — must be last.

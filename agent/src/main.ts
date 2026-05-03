@@ -228,6 +228,10 @@ export function compose(config: Config): ComposedApp {
     redis: cache.redis,
     tokenSource,
     defaultSiteId: config.server.siteId,
+    // Wire cache handles so /invalidate/:patientId can drop entries when
+    // OpenEMR write hooks fire mid-prewarm-window.
+    bundleCache: cache.bundleCache,
+    summaryCache: cache.summaryCache,
     ...(corsOrigins ? { corsOrigins } : {}),
   };
 

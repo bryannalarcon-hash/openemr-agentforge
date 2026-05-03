@@ -40,7 +40,13 @@ import type { TokenSource } from '../types/oauth.ts';
 /**
  * 30-minute lookahead window per ARCHITECTURE §4.8 / PRD §6 S10 #1.
  */
-export const LOOKAHEAD_MS = 30 * 60 * 1000;
+// Was 30min — extended to 3h on 2026-05-03. Rationale: clinicians work
+// in 3-4h blocks and want all next-half-shift patients pre-warmed so the
+// briefing is instant when they walk into a chart. The cost trade-off is
+// that data updates within the window can leave the cached briefing stale
+// — see the ?action=invalidate-patient hook in the agent http layer for
+// the eviction path triggered by OpenEMR write events.
+export const LOOKAHEAD_MS = 3 * 60 * 60 * 1000;
 
 /**
  * Enrichment over EncounterSummary: the projected `EncounterSummary.raw`

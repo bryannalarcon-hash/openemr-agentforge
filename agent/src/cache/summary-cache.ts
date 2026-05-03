@@ -69,4 +69,27 @@ export class RedisSummaryCache implements SummaryCache {
     const key = summaryCacheKey(site, userId, patientId, apptId);
     await this.redis.del(key);
   }
+
+  /**
+   * Invalidate ALL summary entries for a patient (every user, every appt).
+   * Used when patient data changes and the prewarm window stale-bound is
+   * unacceptable — OpenEMR's write hook calls /invalidate/:patientId which
+   * fans out to bundle.invalidate + this method.
+   *
+   * Uses Redis SCAN (not KEYS) so it doesn't block the server on large
+   * keyspaces. Returns the number of keys deleted.
+   */
+  async invalidateForPatient(site: SiteId, patientId: PatientId): Promise<number> {
+    const pattern = `summary:${site}:*:${patientId}:*`;
+    let cursor = '0';
+    let deleted = 0;
+    do {
+      const [next, keys] = await this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
+      cursor = next;
+      if (keys.length > 0) {
+        deleted += await this.redis.del(...keys);
+      }
+    } while (cursor !== '0');
+    return deleted;
+  }
 }
