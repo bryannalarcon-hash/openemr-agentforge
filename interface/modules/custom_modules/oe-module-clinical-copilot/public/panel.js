@@ -1055,6 +1055,15 @@ async function sendMessage(userMessage) {
             conversationsByPatient.set(PATIENT_ID || 'NONE', answer.conversationId);
           }
         }
+        // Render the per-turn timing IMMEDIATELY when the answer is
+        // complete, not in `finally` — `finally` runs at SSE stream
+        // close which lags ~1–2s behind 'final' (server-side state
+        // persist + connection close). To the user that lag looks like
+        // the timer is running long; rendering here makes the number
+        // appear the moment they perceive the response as done.
+        if (assistantBubble?.parentElement) {
+          appendTurnTiming(assistantBubble.parentElement, submitTs, firstTokenTs, finalTs);
+        }
       } else if (data.type === 'stop') {
         // Some chat paths terminate with `stop` instead of `final` (e.g.
         // an early refusal, max-tokens cap, or a tool-only turn that
@@ -1077,11 +1086,14 @@ async function sendMessage(userMessage) {
   } finally {
     showTypingIndicator(false);
     enableInput();
-    // Render the per-turn timing in finally so it shows up on success AND
-    // on stream errors. If 'final' never arrived (error mid-stream), fall
-    // back to performance.now() — but tag it as approximate.
+    // Render fallback timing only if the 'final' / 'stop' branch above
+    // didn't already paint one (e.g. fetch error before any SSE event,
+    // or an error stream with no terminator). Idempotent because
+    // appendTurnTiming bails when a `.copilot-msg__timing` already
+    // exists under the wrap.
     try {
-      if (assistantBubble && assistantBubble.parentElement) {
+      if (assistantBubble && assistantBubble.parentElement
+          && !assistantBubble.parentElement.querySelector('.copilot-msg__timing')) {
         appendTurnTiming(
           assistantBubble.parentElement,
           submitTs,
@@ -1120,6 +1132,14 @@ function appendTurnTiming(wrap, submitTs, firstTokenTs, finalTs) {
     el.textContent = `${totalSec}s`;
   }
   wrap.appendChild(el);
+  // Verifiable trace in dev console — lets external scripts cross-check
+  // browser-measured timing against the displayed numbers (and against
+  // the agent's server-side span via Langfuse). Format intentionally
+  // greppable: search "[copilot] turn".
+  // eslint-disable-next-line no-console
+  console.debug(`[copilot] turn submit→final ${totalMs.toFixed(0)}ms` +
+    (firstTokenTs !== null ? `, ttft ${(firstTokenTs - submitTs).toFixed(0)}ms` : '') +
+    `, displayed "${el.textContent}"`);
 }
 
 /**
