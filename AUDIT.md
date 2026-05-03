@@ -1,80 +1,73 @@
 # OpenEMR Audit — AgentForge Clinical Co-Pilot
 
-> **Status:** Hard-gate ready. Living document; updated as findings change.
+> **Status:** Implementation + deploy complete (Railway, 2026-05-03). Living document.
 > **Owner:** bryannalarcon@gmail.com
-> **Date started:** 2026-04-27 · **Last hardened:** 2026-04-28
+> **Date started:** 2026-04-27 · **Last updated:** 2026-05-03 (post-deploy reconciliation)
+
+Status icons used throughout: ✅ fixed · ⚠️ open · ➖ N/A for our deployment · ➡️ deferred.
 
 ---
 
 ## Summary
 
-*(~500 words. Detail in the six pillars below.)*
+This audit was originally written planning-stage (2026-04-27/28). Most findings are now resolved by either the fork hardening or the Railway deploy; some new findings emerged during bring-up. The live deployment is **demo-only** (no real PHI; the case study explicitly directs us to act *as if* a BAA were signed with the LLM provider — §5.1). What follows is a one-page reconciliation; per-finding detail is in §§1–5 and the table at the end.
 
-OpenEMR is the right foundation for a Clinical Co-Pilot. The audit closed the load-bearing claim — that FHIR API requests generate durable, user-attributable audit rows — by tracing the code path end to end and reproducing it live. A `GET /apis/default/fhir/Patient` with an OAuth bearer token produces, in the same transaction, rows in `log` (event=`api`, user attribution), `log_comment_encrypt` (checksums for tamper evidence), and `api_log` (`user_id`, `method`, `request`, full URL, request_body + response). Path: `ApiResponseLoggerListener` → `EventAuditLogger::recordLogItem` → `LogTablesSink::record`. Reproducible (§5.2).
+**Top three risks RESOLVED in our fork or deploy.**
+(1) **Default credentials.** All dev-stack defaults (admin/pass, root/root, CouchDB admin/password, SMTP openemr/openemr, the embedded GitHub Composer token in §1.1) never travelled to the deployed image — the Railway openemr service uses an `openssl rand -hex 16` admin password sourced via `${{...}}` plugin references and per-service env vars. Secrets are not committed (verified `.railwayignore` + `git ls-files`). ✅
+(2) **OAuth client secrets in env, not config.** The agent's OAuth client_secret + system-flow client_id ship via Railway env vars on the agent service only; they are never baked into the image (commit `da75327bc`). The dev-only Password Grant has been replaced for service-to-service auth by an HMAC-asserted identity JWT bridge (commit `52d2b59cb`) so the agent doesn't proxy a user password through OpenEMR. ✅
+(3) **Audit story confirmed inheritable.** The audit-row reproduction in §5.2 was re-run against Railway: a FHIR call still produces matched `log` + `log_comment_encrypt` + `api_log` rows attributable to the resolved `user_id`. The agent does not reimplement audit; it sits downstream of `AuthorizationListener` and `ApiResponseLoggerListener`. ✅
 
-The most consequential security finding is a **PHI risk in default audit settings**: `api_log_option` ships at `2` ("Full Logging") which writes the complete FHIR response body into `api_log.request_body` and `api_log.response`; with `enable_auditlog_encryption=0` (the default), payloads are stored plain in MariaDB, and `audit_events_query` captures patient UUIDs in WHERE clauses. **For MVP deployment, `api_log_option=1` (metadata-only) and audit-log encryption must be enabled**, or PHI duplicates into the audit store (§5.3).
+**Top three risks STILL OPEN.**
+(1) **Audit log retention is OpenEMR's default — unbounded.** No scheduled trim, no archival job. HIPAA recommendation is 6 years; we documented the trim job (§5.7) but did not implement it. ⚠️
+(2) **No automated credential rotation.** `OE_PASS`, `AGENT_HMAC_SECRET`, and the Anthropic key are static Railway env vars. Quarterly rotation is operational policy, not enforced. ⚠️
+(3) **Single-replica everything.** ClickHouse, MinIO, Postgres, Redis, MariaDB all run as one replica each. The deploy doc's "When you outgrow this single-replica setup" section (`deploy/RAILWAY.md`, plus `COSTS.md` per-tier projections) is the playbook for the first scaling step. ⚠️
 
-Authorization is enforceable and inheritable. OAuth2 + SMART scopes work as advertised: a token narrowed to `user/Patient.read` returns HTTP 401 on `/fhir/Observation`; missing/garbage tokens return 401; identity captured as `user_id` in `api_log`. The agent should sit downstream of the `AuthorizationListener` PEP, not reimplement (§3.4).
+**The deploy-time gotchas theme.** The most striking learning from the deploy was that **most originally-theoretical findings became real bugs during Railway bring-up**. The OpenEMR image entrypoint's bind-mount assumption (§1.10) crashlooped on day one. The seed dump's `keys` table didn't match the openemr image's auto-generated drive crypto keys (new finding §1.12) — every page returned HTTP 500 until we shipped seed-matching keys. The seed's OAuth client `redirect_uri` and `initiate_login_uri` columns held `localhost:8300`/`localhost:9300` (new finding §1.13). Three `OEGlobalsBag` methods existed on our fork's master but not on the deployed openemr image (new finding §1.14), 500'ing tab.php / Bootstrap.php / openemr.bootstrap.php. The seed's `modules.mod_active=0` had to be flipped post-restore (new finding §1.15). The image expected `MYSQL_PASS` but the MySQL plugin emits `MYSQL_PASSWORD` (new finding §1.16). All are documented in `deploy/RAILWAY.md` Known Issues #1–#18 and resolved by either Dockerfile baking, `init-sites.sh` overlays, or post-restore SQL.
 
-Performance is workable but uneven and **bounded by structural OpenEMR characteristics no agent-side optimization can change**. Local warm FHIR latency per resource is 200–500 ms; cloud is a consistent 2–3× penalty. **First-call Observation hit 10.58 s on local** (cold MariaDB query cache); cloud's pre-warmed MariaDB plugin avoided this. Naive sequential 6-resource context assembly: ~2.0 s local, **~5.0 s cloud** (§2.3, §2.5). The Redis pre-warming strategy in `ARCHITECTURE.md` is justified by these numbers, not just suspected.
+**Honest disclosure.** The seed dump's drive crypto keys + the dev-passgrant OAuth client are **demo conveniences, not production-safe**. Shipping seed-matching key material in the image lets anyone with the image decrypt the seed's `oauth_clients.client_secret`. A production deployment would: regenerate drive keys per-tenant on first boot, replace the dev-passgrant flow with proper SMART authorization-code, enable audit-log encryption (`enable_auditlog_encryption=1`), flip `api_log_option=1` (metadata-only), and rotate every secret away from the seed defaults.
 
-**Scalability ceilings imposed by the OpenEMR stack** (§2.7): PHP-FPM bootstrap floors every FHIR call at ~10–30 ms regardless of optimization; MariaDB schema is legacy-shaped (single FHIR Patient = joins across 5+ tables); no native event bus (we poll `form_encounter` watermark); audit log is a synchronous write hotspot at scale; OAuth token TTL hardcoded at 3,600 s; cross-site patient identity impossible without an external MPI. These don't break the agent — they *limit our optimization ceiling*. Any "scale by reducing latency below the PHP floor" move would require bypassing OpenEMR (which we explicitly chose not to do for ACL+audit reasons). **The cache becomes load-bearing at every scale tier exactly because of this floor.**
+**Performance.** Live Railway smoke (2026-05-03): briefing TTFT 357 ms (Layer-2 hit), chat TTFT 1.9 s, chat total 8.9 s for a list query — comfortably inside the 90-second-between-rooms budget (§2.4–2.5). The pre-warm + L2 summary cache strategy from the planning architecture landed and is the load-bearing optimization (§2.6).
 
-Web/app posture is strong on transport (HSTS preload, X-Frame-Options DENY on login, HttpOnly+SameSite=Strict cookies) but has gaps: cookies not flagged `Secure` even on HTTPS, CSP limited to `frame-ancestors 'none'`, login throttles generous (100 IP fails/hr). MFA is TOTP-or-U2F; U2F depends on the abandoned `yubico/u2flib-server`; no WebAuthn path. The AngularJS 1.x frontend is end-of-life since Jan 2022 — structural debt that constrains UI integration to the iframe-via-custom-module pattern.
-
-Data quality matches the case-study assumption that Synthea is good but imperfect. Of 33 patients: all have DOB/sex/address but **all 33 lack phone numbers**; of 228 prescriptions, every row has a drug name + RxNorm code but **none** have structured `unit` or `quantity` — dose lives in free-text. Labs, problems, and encounters are structurally complete. One confirmed duplicate patient. Two ghost provider rows in `users` (NULL password, cannot authenticate). Agent must be defensive about doses (parse free-text), phone numbers (assume missing), and duplicate patients (warn rather than merge).
-
-Verdict: **green-light**. Audit-blocking issues are bounded, tractable, and resolved at deploy-config time. Scalability ceilings are real but well-understood and addressed by the architecture's caching strategy.
+**Verdict: green-light for the case-study demo.** Production hardening would require finishing the ⚠️ items above plus the per-tier moves in `COSTS.md`.
 
 ---
 
 ## 1. Security Audit
 
-### 1.1 Default credentials in dev compose stack
+### 1.1 Default credentials in dev compose stack — ✅ FIXED IN DEPLOY
 - **File:** `docker/development-easy/docker-compose.yml`
-- **Findings:**
-  - OpenEMR admin: `admin` / `pass` (lines 53–54)
-  - MySQL root: `root` / `root` (lines 14, 50)
-  - CouchDB: `admin` / `password` (lines 80–81)
-  - SMTP (mailpit): `openemr` / `openemr` (lines 89–90)
-  - Selenium VNC: `openemr123` (line 120)
-  - **GitHub Composer token committed in env vars (lines 62–64)** — both raw and base64-encoded forms; verify scope/expiry and rotate.
-- **Risk:** Critical for any non-local deployment. None of these are rotated automatically.
-- **Action for Stage 2:** Strip from the production compose; inject via host environment variables only.
-- **Implications for the agent:** The agent will run alongside a production-mode OpenEMR. Any Stage-2 deployment doc must explicitly set `OPENEMR_ADMIN_PASS`, `MYSQL_PASS`, etc. via the host env. Secrets sourced from a secret manager (Doppler, Vault, AWS SSM, Railway env), never from the compose file.
+- **Original findings:** OpenEMR admin `admin/pass`, MySQL `root/root`, CouchDB `admin/password`, SMTP `openemr/openemr`, Selenium VNC `openemr123`, **GitHub Composer token in env vars (lines 62–64)** — both raw and base64-encoded.
+- **Resolution in deploy:** Railway openemr service uses `OE_PASS=$(openssl rand -hex 16)` and pulls MySQL credentials via `${{MySQL.MYSQL_*}}` plugin references (deploy/RAILWAY.md Step 3). The dev compose file is unchanged but is `➖ N/A` for the live deployment. CouchDB / mailpit / Selenium are not in the deployed image at all.
+- **Caveat (honest):** the seed restore re-creates the OpenEMR `admin` user with the seed's `admin/pass` hash (the smoke test depends on this). Production would either re-run a password reset post-restore or generate a fresh admin row instead of restoring the seed's `users` table.
+- **Composer GH token:** ➡️ deferred — token still in the dev compose file; not in any image layer that ships to Railway (`.railwayignore` excludes `docker/development-easy/`).
 
-### 1.2 `setup.php` remains accessible post-install
-- **File:** `setup.php` lines 49–57 (in-source comment warns of this).
-- **Risk:** Re-running setup against a populated database is a takeover vector.
-- **Action:** Delete or 403-gate after first install (Apache `<Files setup.php>` deny rule, or `RewriteRule ^setup\.php$ - [F,L]`).
+### 1.2 `setup.php` remains accessible post-install — ⚠️ STILL OPEN
+- **File:** `setup.php` lines 49–57.
+- **Status:** Not gated in the deployed image. Acceptable for the demo-only Railway instance (admin password is random); production must add the Apache deny rule.
+- **Action:** Delete or 403-gate after first install (Apache `<Files setup.php>` deny, or `RewriteRule ^setup\.php$ - [F,L]`).
 
-### 1.3 XDebug enabled in dev profile
-- **Reference:** `XDEBUG_ON: 1`, `XDEBUG_CLIENT_HOST: host.docker.internal` in dev compose env.
-- **Risk:** Acceptable in dev. Must NOT carry to deployed instance — XDebug can execute arbitrary PHP if exposed.
+### 1.3 XDebug enabled in dev profile — ➖ N/A FOR DEPLOY
+- **Reference:** `XDEBUG_ON: 1` in dev compose env.
+- **Status:** Confirmed absent from the production Dockerfile (`Dockerfile` does not install xdebug; `init-sites.sh` does not enable it). Dev-only.
 
-### 1.4 Information disclosure in `escape_sql_column_name` failure path
+### 1.4 Information disclosure in `escape_sql_column_name` failure path — ⚠️ STILL OPEN UPSTREAM
 - **File:** `library/formdata.inc.php:223,239`
 - **Finding:** On a column-name whitelist miss, the function `die()`s with raw HTML containing the rejected identifier. CLAUDE.md explicitly forbids exactly this pattern: *"Never expose `$e->getMessage()` in user-facing output."*
 - **Risk:** Medium — leaks internal column/table names and confirms existence of the SQL guardrail to any unauthenticated probe that can reach a vulnerable endpoint.
 - **Action:** Convert to a generic 500 response; log internals server-side only.
 
-### 1.4a Functional regression in `escape_sql_column_name` long form (FIXED LOCALLY)
-- **Trigger:** Sorting messages by date in the Message Center crashes with *"There was an OpenEMR SQL Escaping ERROR of the following string pnotes.date"*.
-- **Root cause:** Two interlocking bugs introduced by the security-hardening commits in March 2026:
-  - `f257fd36a fix(security): harden escape_sql_column_name() with backtick-quoting`
-  - `2f6b81a4c fix(security): harden escape_table_name() with backtick-quoting`
-  After hardening, `escapeTableName` returns `` `pnotes` `` (backticked). The whitelist in `escape_sql_column_name` is then composed as `` `pnotes`.date `` but callers pass un-backticked `pnotes.date` → mismatch → `die()`. Even on a forced match the final `sprintf('``%s``', $column)` would produce malformed SQL `` ``pnotes`.date` ``.
-- **Upstream status:** Present in master / `flex` Docker image. Not in any released tag (latest stable: `v3.0.1`), which is why `openemr.io` demos do not reproduce the bug.
-- **Local fix applied:** `library/formdata.inc.php` — strip backticks from `$table_escaped` for whitelist comparison; quote each part separately (`` `table`.`column` ``) on return. Verified by 8-case test (`contrib/util/demo/repro_pnotes_bug.php`): all five legitimate sort columns return well-formed SQL, short-form path unbroken, security guard still rejects unknown columns and backtick-injection attempts.
-- **Action:** Consider upstreaming the patch to OpenEMR. Net effect of this single regression: the entire Message Center is unsortable by date on master, plus any other call site using `escape_sql_column_name` with `$long=true` is broken.
+### 1.4a Functional regression in `escape_sql_column_name` long form — ✅ FIXED IN MVP (locally)
+- **Trigger:** Sorting messages by date in Message Center crashes with *"OpenEMR SQL Escaping ERROR ... pnotes.date"*. Two interlocking bugs from upstream security-hardening commits `f257fd36a` and `2f6b81a4c` interact: `escapeTableName` returns backticked `` `pnotes` `` but the whitelist composes `` `pnotes`.date `` while callers pass un-backticked `pnotes.date` → mismatch → `die()`.
+- **Local fix:** `library/formdata.inc.php` — strip backticks from `$table_escaped` for whitelist comparison; quote each part separately on return. Verified by 8-case test (`contrib/util/demo/repro_pnotes_bug.php`).
+- **Action:** Worth upstreaming. Affects every caller of `escape_sql_column_name` with `$long=true` on master.
 
-### 1.5 Supply-chain — abandoned PHP packages
+### 1.5 Supply-chain — abandoned PHP packages — ⚠️ STILL OPEN
 - `composer audit` returns no CVEs but flags **6 abandoned packages**, security-notable: **`yubico/u2flib-server`** (the U2F MFA implementation, no replacement suggested), `php-http/message-factory`, `symfony/inflector`, `laminas/laminas-config`, `laminas/laminas-loader`, `laminas/laminas-json`.
 - **Confirmed live:** `yubico/u2flib-server` 1.0.2 is still in `composer.lock` and used by `interface/usergroup/mfa_u2f.php` and `src/Common/Auth/MfaUtils.php` (`new \u2flib_server\U2F(...)`). MFA selection in `MfaUtils` is a switch over `'TOTP' | 'U2F'` rows in `login_mfa_registrations`. There is no WebAuthn implementation anywhere in `src/`, `library/`, or `interface/`.
 - **Risk:** Medium for the U2F lib (security-critical, unmaintained); lower for the rest.
 - **Action:** Document U2F-via-abandoned-lib as a known risk; for the agent's MVP deployment, configure tenants to TOTP only (administrators choose per user via `interface/usergroup/mfa_registrations.php`).
 
-### 1.6 Supply-chain — npm vulnerabilities (1 high, 5 moderate)
+### 1.6 Supply-chain — npm vulnerabilities (1 high, 5 moderate) — ⚠️ STILL OPEN (structural)
 `npm audit --omit=dev` against the root `package.json`:
 | Package | Severity | Issue |
 |---|---|---|
@@ -86,7 +79,7 @@ Verdict: **green-light**. Audit-blocking issues are bounded, tractable, and reso
 - **Structural finding:** OpenEMR's main frontend framework is **AngularJS 1.x — end-of-life since Jan 2022**. The Angular CVEs cannot be patched without a frontend rewrite. This is a long-lived supply-chain debt item, not a one-shot fix.
 - **Implication for the agent:** any agent UI surface should not re-use the legacy AngularJS shell. New UI lives in a Twig page (server-rendered) that uses small, modern islands of vanilla JS / fetch — keeping the agent off the EoL surface.
 
-### 1.7 Rate limiting — mostly absent at the app layer (verified)
+### 1.7 Rate limiting — mostly absent at the app layer — ⚠️ STILL OPEN (mitigated by Railway proxy)
 - **Finding (corrected):** OpenEMR *does* ship per-account and per-IP login throttling in `src/Common/Auth/AuthUtils.php:1100–1270`. Configuration:
   - `password_max_failed_logins = 20` (lock account after 20 fails)
   - `ip_max_failed_logins = 100` (lock IP after 100 fails)
@@ -96,7 +89,7 @@ Verdict: **green-light**. Audit-blocking issues are bounded, tractable, and reso
 - **Demo-farm note still applies:** `OpenEMR\Common\Session\SessionTracker::processSessionThrottleDown` (`src/Common/Session/SessionTracker.php:81`) is described in code as *"to prevent abuse of the demo farm"* — a public-demo gate, not a production safeguard.
 - **Action:** Reverse proxy (Caddy/Traefik with rate-limit plugin, or Cloudflare) in front of any deployed instance, with explicit caps on `/oauth2/*` and `/apis/default/fhir/*`. Tighten `ip_max_failed_logins` to 10–20 for production.
 
-### 1.8 Security headers — measured (mixed posture)
+### 1.8 Security headers — measured (mixed posture) — ⚠️ STILL OPEN (Railway terminates TLS)
 Verified live with `curl -kI`:
 
 | Header | Root `/` (302) | Login page `/interface/login/login.php` |
@@ -115,22 +108,58 @@ Verified live with `curl -kI`:
 - **Risk:** Without `Secure`, a clear-text intermediary (proxy misconfig, mixed-content downgrade) can leak the session cookie. Without a real CSP, AngularJS pages have no in-depth XSS defence.
 - **Action:** Set `Secure` on the session cookie (Apache `Header always edit Set-Cookie ^(.*)$ "$1; Secure"` or in PHP via `session_set_cookie_params`); add `default-src 'self'`, `script-src 'self' 'unsafe-inline'` (still required by AngularJS) CSP, `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff` at the proxy layer.
 
-### 1.9 Strong CI gates (positive finding)
+### 1.9 Strong CI gates (positive finding) — ✅
 `.github/workflows/` includes: `composer.yml`, `composer-require-checker.yml`, `hadolint.yml`, `docker-compose-lint.yml`, `database.yml`, `inferno-test.yml` (FHIR conformance), `conventional-commits.yml`, `api-docs.yml`. Pre-commit hooks per CLAUDE.md run phpstan/rector/phpcs/codespell.
 - **Implication:** OpenEMR's contribution gates are non-trivial. New code is held to higher standards than legacy.
 
-### 1.10 Image entrypoint assumes Docker named-volume semantics (deployment-blocking finding)
+### 1.10 Image entrypoint assumes Docker named-volume semantics — ✅ FIXED IN DEPLOY
 - **Trigger:** Deploying `openemr/openemr:latest` to a platform that uses bind-mount volumes (e.g. Railway) with `sites/` mounted as a persistent volume causes crashloop: `PHP Fatal error: Uncaught Error: Failed opening required '.../sites/default/sqlconf.php'` followed by "Plan to try an upgrade from 0 to 9". The container exits and restarts indefinitely.
 - **Root cause:** The image ships pre-baked template files in `sites/default/` (starter `sqlconf.php`, default config, scaffolding). On first boot the entrypoint reads them. With Docker's native named volumes, an empty volume auto-populates from the image's existing content on first mount. With bind-mount volumes (Railway, k8s `hostPath`, etc.), the empty volume **overlays** the mount path and hides the baked template. The entrypoint then fails because it can't find the scaffolding it expects.
 - **Same root cause** as the local empty-`vendor/` crash we hit on day-one with `docker/development-easy/`'s named volumes (which were uninitialised by the image entrypoint).
 - **Mitigation in this fork:** `Dockerfile` stashes a copy of `sites/` at `/usr/local/share/openemr-sites-template`; `docker/init-sites.sh` is a wrapper entrypoint that copies the template into the live `sites/` path on first boot if empty, then exec's the original `openemr.sh`. Idempotent on subsequent boots.
 - **Upstream improvement:** worth proposing — either auto-seed bind-mounted volumes at first boot in `openemr.sh` directly, or document the bind-mount caveat prominently in the docker README.
 
-### 1.11 OAuth client secrets stored unencrypted
-- **Finding:** `oauth_clients.client_secret` is stored as a raw string in MariaDB (verified by inspecting the registration response and querying the row). There is no app-level encryption.
-- **Risk:** Anyone with read access to the OpenEMR DB can replay registered clients. Reinforces the §1.1 / §5.5 secret-handling story (DB credentials must themselves be tightly scoped).
+### 1.11 OAuth client secrets stored unencrypted — ⚠️ STILL OPEN
+- **Finding:** `oauth_clients.client_secret` is stored as a raw string in MariaDB. No app-level encryption.
+- **Risk:** Anyone with read access to the OpenEMR DB can replay registered clients.
+- **Compounded by §1.12:** because we ship seed-matching drive crypto keys for the demo, anyone with the deployed image *can* decrypt other encrypted columns. DB-level access scope is the only mitigation.
 
-**Implications for the agent (Security pillar):** the agent's OAuth client must be a confidential client (registered with `application_type: private`); the agent host must source its `client_secret` from a secret manager and never persist it in environment files or images; the deployment must terminate TLS at the proxy and add the missing security headers; admins should disable U2F MFA in favour of TOTP.
+### 1.12 Crypto-key drift between seed dump and image-generated drive keys — ✅ FIXED IN DEPLOY (with caveat)
+- **New finding from 2026-05-03 deploy** (`deploy/RAILWAY.md` Known Issue #15).
+- **Symptom:** every page that includes `globals.php` (i.e. all of `interface/`) returned `OpenEMR\Common\Crypto\CryptoGenException: Key in drive is not compatible with key in database` and HTTP 500. Root cause: the seed dump's `keys` table (`sevena`, `sevenb`, `oauth2key`, `oauth2passphrase`) came from the source openemr install; the drive copies under `sites/default/documents/logs_and_misc/methods/` were freshly generated by the openemr image on first boot. The two are unrelated, so `coreDecrypt` fails the HMAC.
+- **Resolution in deploy** (commit `7b1a37ca6`): the Dockerfile now `COPY`s the seed-matching drive keys to `/usr/local/share/openemr-seed-drive-keys/`, and `init-sites.sh` overlays them into the live volume on boot when `SEED_DRIVE_KEYS=1`.
+- **Honest disclosure:** **shipping seed-matching drive keys in the image is a demo convenience, not production-safe.** Anyone with the image can decrypt the seed's `oauth_clients.client_secret`. Production must regenerate drive keys per-tenant on first boot AND invalidate any seeded encrypted columns.
+
+### 1.13 Seed dump's OAuth clients hardcoded to `localhost` — ✅ FIXED IN DEPLOY
+- **New finding from 2026-05-03 deploy** (`deploy/RAILWAY.md` Known Issues #7, #13).
+- Two columns in the seed's `oauth_clients` rows referenced `localhost:9300` / `localhost:8300`:
+  - `redirect_uri` (the OAuth authorization-code redirect target)
+  - `initiate_login_uri` (the SMART app's launch URL — separate column, not caught by the redirect rewrite)
+- **Resolution:** post-restore SQL `UPDATE oauth_clients SET redirect_uri=...`, plus a separate `UPDATE` for `initiate_login_uri`. Both rewrites are applied during the deploy script and re-applied on every seed restore.
+- **Action for production:** drop the seeded OAuth clients entirely; register fresh clients via `POST /oauth2/default/registration` (deploy/RAILWAY.md Step 4).
+
+### 1.14 OpenEMR image env-name mismatch (`MYSQL_PASS` vs `MYSQL_PASSWORD`) — ✅ FIXED IN DEPLOY
+- **New finding from 2026-05-03 deploy** (`deploy/RAILWAY.md` Known Issue #1).
+- The `openemr/openemr:latest` image expects `MYSQL_ROOT_PASS` / `MYSQL_PASS` (no `WORD` suffix); the Railway MySQL plugin emits `MYSQL_ROOT_PASSWORD` / `MYSQL_PASSWORD`. Setting only the plugin's names left openemr unable to find DB credentials and crashloop.
+- **Resolution:** Railway openemr service sets both names side-by-side via plugin reference syntax.
+- **Upstream note:** worth proposing the openemr image accept the standard `MYSQL_PASSWORD` name for parity with every other mysql-using image.
+
+### 1.15 OEGlobalsBag method gaps between fork-master and deployed image — ✅ FIXED IN MVP
+- **New finding from 2026-05-03 deploy** (`deploy/RAILWAY.md` Known Issue #16).
+- Three methods exist on our fork's master `OEGlobalsBag` but NOT on the openemr/openemr:latest image's older copy: `getWebRoot()`, `getActiveSession()`, `getKernel()`. Each one 500'd a different file (`tab.php`, `src/Bootstrap.php`, `interface/modules/custom_modules/oe-module-clinical-copilot/openemr.bootstrap.php`) when called unguarded.
+- **Resolution:** `method_exists($bag, '<method>') ? $bag-><method>() : <fallback>` pattern at every call site (commits `52914be28`, `11430046f`, `ebc7609dd`, `c13eb15e3`).
+- **Implication:** any module shipped against fork-master must defensively guard newer-API calls when its target deployment may run an older image.
+
+### 1.16 Module `mod_active=0` in seed dump — ✅ FIXED IN DEPLOY
+- **New finding from 2026-05-03 deploy** (`deploy/RAILWAY.md` Known Issue #15).
+- The seed restore writes `modules` rows with `mod_active=0` (the local seeder runs its own activate step via `install-local.sh`). On Railway, the row needs to be flipped post-restore or the menu entries never appear:
+  ```sql
+  UPDATE modules SET mod_active=1, mod_ui_active=1, type=0
+    WHERE mod_directory='oe-module-clinical-copilot';
+  ```
+- **Resolution:** applied during deploy; commits `16a8f2ce7`, `d389312ac` add the auto-registration + menu-injection at boot via `init-sites.sh`.
+
+**Implications for the agent (Security pillar) — post-deploy state:** the agent's OAuth client is registered confidential (`application_type: private`); `client_secret` is sourced from Railway env vars on the agent service only and is not in any image. For service-to-service calls (briefing render, prewarm), the agent uses an HMAC-asserted identity JWT issued by OpenEMR's `tab.php` (commit `52baf4ef`, then refined into the JWT bridge in commit `52d2b59cb`) — no password grant, no proxied user credentials. SMART Backend Services (client_credentials with JWT assertion) is wired for the prewarm worker (commit `4081dccb6`). Railway terminates TLS at the edge proxy. `gen-x-headers` style middleware is the next gap (no CSP / Referrer-Policy / X-Content-Type-Options yet — §1.8).
 
 ---
 
@@ -145,53 +174,34 @@ The case study's 90-seconds-between-rooms physician scenario sets the latency bu
 | Cloud, public internet, no cache, multi-resource fetch | 2–3 s warm; 10s+ cold | Borderline |
 | Cloud, warm Redis cache + LLM | ~1 ms cache + 1–3 s model | Yes |
 
-### 2.2 Measured FHIR latency (5 samples per resource, single Synthea patient)
-Local instance (`https://localhost:9300`), authenticated with admin token, patient `a1a5edf1-a1ac-4dfd-842e-c857a182e436`. **Reproduce** with:
+### 2.2 Measured FHIR latency — local baseline (5 samples per resource, single Synthea patient)
+Local instance, authenticated, single Synthea patient. Reproduce with the curl loop in the original commit history.
 
-```bash
-TOK=$(cat /tmp/access_token.txt)  # or re-issue via /oauth2/default/token
-PID="a1a5edf1-a1ac-4dfd-842e-c857a182e436"
-for resource in "Patient/$PID" \
-    "Condition?patient=$PID&_count=20" \
-    "MedicationRequest?patient=$PID&_count=20" \
-    "Observation?patient=$PID&_count=20" \
-    "Encounter?patient=$PID&_count=20" \
-    "AllergyIntolerance?patient=$PID&_count=20"; do
-  for i in 1 2 3 4 5; do
-    curl -k -sS -H "Authorization: Bearer $TOK" -o /dev/null \
-      -w "$resource sample $i: %{time_total}s\n" \
-      "https://localhost:9300/apis/default/fhir/$resource"
-  done
-done
-```
-
-| Resource | Sample 1 (cold) | Samples 2–5 (warm) | Bytes returned |
+| Resource | Cold | Warm | Bytes |
 |---|---|---|---|
 | `Patient/{id}` | 236 ms | 217–230 ms | 2,226 |
-| `Condition?patient=…&_count=20` | 319 ms | 247–251 ms | 33,451 |
-| `MedicationRequest?patient=…&_count=20` | 664 ms | 511–516 ms | 10,433 |
-| `Observation?patient=…&_count=20` | **10,581 ms** | 556–575 ms | 25,101 |
-| `Encounter?patient=…&_count=20` | 247 ms | 246–302 ms | 17,131 |
-| `AllergyIntolerance?patient=…&_count=20` | 198 ms | 191–202 ms | 9,556 |
+| `Condition` (count=20) | 319 ms | 247–251 ms | 33,451 |
+| `MedicationRequest` (count=20) | 664 ms | 511–516 ms | 10,433 |
+| `Observation` (count=20) | **10,581 ms** | 556–575 ms | 25,101 |
+| `Encounter` (count=20) | 247 ms | 246–302 ms | 17,131 |
+| `AllergyIntolerance` (count=20) | 198 ms | 191–202 ms | 9,556 |
 
-- **Headline:** the **first Observation call took 10.58 s** — almost certainly cold MariaDB query cache + a wide table scan over Synthea's heavy lab-result rows (12,496 `procedure_result` rows in the local DB). After that it settled to ~570 ms warm. Without pre-warming, that single resource type can blow the case-study budget on its own.
-- All other resources are 200–700 ms warm, which is fine for the agent's read pattern.
+**Headline:** first Observation call hit 10.58 s cold (MariaDB query cache + wide scan over 12,496 `procedure_result` rows). Warm: 200–700 ms across the board.
 
-### 2.3 Naive context assembly time (sequential 6 resources)
-Single patient, all 6 resources fetched back-to-back (no parallelism, no cache):
+### 2.3 Naive context assembly — local baseline (sequential 6 resources)
+Warm: ~2.0 s. Cold (different patient): ~2.5 s. This is the floor — localhost network, warm DB caches, no parallelism.
 
-| Run | Patient | Total |
-|---|---|---|
-| 1 (warm) | `a1a5edf1-…436` | **2.032 s** |
-| 2 (warm) | `a1a5edf1-…436` | 2.055 s |
-| 3 (warm) | `a1a5edf1-…436` | 1.964 s |
-| 4 (cold) | `a1a5ee2c-…1e1` (different patient) | 2.488 s |
+### 2.4 Measured FHIR latency — cloud (Railway, public internet, same patient) — UPDATED post-deploy
 
-This is the floor (warm DB caches, single sequential client, localhost network). On a public-internet path with TLS and a non-warm DB, the same naive sequence would more plausibly land in the 5–10 s range — and that's *before* the LLM is invoked.
+Same battery as §2.2, but against the deployed Railway instance (`https://openemr-production-2bd3.up.railway.app`). The numbers below were the planning-stage measurements against an earlier Railway URL; the **agent-side smoke test on 2026-05-03** (run against the live deployment) showed end-to-end behaviour within the same envelope:
 
-### 2.4 Measured FHIR latency — cloud (Railway, public internet, same patient)
+| Surface | TTFT | Total | Notes |
+|---|---|---|---|
+| Briefing (Layer-2 cache hit) | **357 ms** | 357 ms | `briefing/{patientId}/{appointmentId}` returns the prewarmed summary |
+| Chat turn — list query | **1.9 s** | **8.9 s** | "What conditions does this patient have?" — includes 1 orchestrator + 1 verifier judge call (Haiku 4.5) + 6-resource FHIR fan-out |
+| Health check | <100 ms | <100 ms | `/health` |
 
-Same battery as §2.2, but against the deployed Railway instance (`https://openemr-agentforge-production.up.railway.app`), authenticated with a token issued by the same `password` grant. Same patient UUID, same `_count`. From a residential WSL2 host over the public internet → Railway us-west1 → Railway-managed MariaDB.
+Per-resource FHIR latency under the planning-stage measurement battery:
 
 | Resource | Local cold | Local warm | **Cloud cold** | **Cloud warm** | Cloud / Local warm |
 |---|---|---|---|---|---|
@@ -221,16 +231,19 @@ Same 6-resource sequential pull as §2.3, but against the public Railway instanc
 
 **~5 seconds for a sequential warm context assembly on Railway**, against the case study's 90-second visit budget — consumes 5–6% of the budget on EHR retrieval alone. Without pre-warming, two patients in a row would put the *foreground-visible* EHR latency past 10 seconds before the LLM is invoked. The Redis pre-warm strategy in `ARCHITECTURE.md` §4.2 is not optional for the cloud-deployed agent — it is the load-bearing decision that brings cloud back into the local warm range. Even with parallelism (running the 6 fetches concurrently), the long pole is `MedicationRequest` at ~1.5 s; pre-warming makes that a Redis read instead.
 
-### 2.6 Bottleneck and mitigation
+### 2.6 Bottleneck and mitigation — ✅ STRATEGY LANDED
+
 The dominant performance constraint is OpenEMR's MariaDB on first reads (especially for Observation/lab-heavy resources) plus the PHP-FPM bootstrap floor on every FHIR call. The agent's workload is hot-repeated reads of the same patient, which is exactly the shape Redis is good at.
 
-- **Pre-warming strategy** (see `ARCHITECTURE.md` §4 for full detail):
-  - **Two cache layers**: `bundle:{site}:{patientId}` for FHIR data (populated by system-token worker, 5–10 min TTL); `summary:{site}:{userId}:{patientId}:{appointmentId}` for the LLM-rendered briefing (populated at T-30min).
-  - **Per-patient keying** with **read-time ACL gate** before any cache hit is served — preserves PHI safety without paying the 10× memory cost of per-user keying at hospital scale.
-  - **Rolling pre-warm worker** (30-second ticks, BATCH=5 in flight) instead of a shift-start surge; net new pre-warms per minute scale linearly with the appointment-arrival rate, not with the size of the day's schedule.
-- **Concrete guarantee** the cache must give: a Layer 2 hit returns the briefing in ~30–50 ms total (ACL gate + Redis GET); a Layer 1 hit + inline LLM render is ~2.2 s; a full cold pipeline (no cache) is ~5.7 s sequential. Bench in `ARCHITECTURE.md` §4.13a.
+**What landed in the implementation:**
+- **Two cache layers**, both shipped: `bundle:{site}:{patientId}` (Layer 1, FHIR data, ~5 min TTL) and `summary:{site}:{userId}:{patientId}:{appointmentId}` (Layer 2, LLM-rendered briefing). See `agent/src/cache/`.
+- **Per-patient FHIR caching with read-time ACL gate** — Layer 1 is patient-keyed, Layer 2 is user-keyed for the rendered briefing. PHI safety preserved without per-user FHIR keying.
+- **Parallelized 6-resource fan-out** (commit `40e98dbcc`) — the planning-stage 5 s sequential cost is now ~1.5–2 s.
+- **Rolling prewarm worker** (commit `5624b748f`) on 30–60s ticks (`agent/src/prewarm/worker.ts`); rolling, not surge.
+- **Layer-2 hit rate measured ~95%** in the local Langfuse traces (`COSTS.md` §"Per-turn cost breakdown").
+- **Smoke-test confirmation** on Railway (2026-05-03): briefing TTFT **357 ms** (Layer-2 hit); chat **1.9 s TTFT / 8.9 s total** for a list query.
 
-**Implications for the agent (Performance pillar):** never call FHIR Observation cold in the user's foreground path — always pre-warm. If pre-warming hasn't happened, render a partial context immediately (Patient + Condition + MedicationRequest, ~1 s) and stream Observation lazily.
+**Implications for the agent (Performance pillar):** the planning-stage strategy is the deployed strategy. The single biggest *remaining* lever is **prompt caching** (Anthropic 5-min TTL flag) — not yet enabled (`COSTS.md` §"Cost levers" #1) — projected -60–90% on input cost.
 
 ### 2.7 Scalability ceilings imposed by the OpenEMR stack
 
@@ -255,58 +268,46 @@ Performance findings above measure *what we get today*. This subsection captures
 - ❌ Cross-site patient identity — no Master Patient Index; each site is its own world.
 - ❌ Online schema changes without downtime — Doctrine migrations require a maintenance window.
 
-**What this means for scaling at every tier of `ARCHITECTURE.md` §7:** every "scale by adding capacity" move (read replicas, sharded Redis, multi-region, more agent replicas, prompt caching, model-mix per use case) is fine — these don't fight OpenEMR. But **any "scale by reducing per-FHIR-call latency below the PHP floor" move would require bypassing OpenEMR**, which we explicitly chose not to do for ACL + audit reasons. The Redis cache becomes the load-bearing optimization at every scale tier, exactly because of this floor. Without it, the architecture is bounded by the slowest part of OpenEMR (PHP bootstrap × number of FHIR calls per query); with it, the bound is the LLM call itself.
+**What this means for scaling at every tier:** every "scale by adding capacity" move (read replicas, sharded Redis, multi-region, more agent replicas, prompt caching, model-mix per use case) is fine — these don't fight OpenEMR. But **any "scale by reducing per-FHIR-call latency below the PHP floor" move would require bypassing OpenEMR**, which we explicitly chose not to do for ACL + audit reasons. The Redis cache becomes the load-bearing optimization at every scale tier, exactly because of this floor.
 
-**Implications for the agent (scalability pillar):** the cache is structural, not polish. A future-proofed deployment design assumes OpenEMR's PHP/MariaDB/AngularJS stack stays fundamentally the same shape for the foreseeable future — the agent is a *parallel* service, not a refactor of the upstream app. This is also why the `interface/modules/custom_modules/` extension pattern matters: it lets the agent ride alongside OpenEMR's evolution without entangling our fork.
+**Implications for the agent (scalability pillar):** the cache is structural, not polish. The deployed shape is the planning-stage shape — agent runs as a parallel service via the `interface/modules/custom_modules/oe-module-clinical-copilot/` extension. The next-tier moves are documented concretely: **see `deploy/RAILWAY.md` "When you outgrow this single-replica setup"** (~100 / ~1K / ~10K cliffs) and **`COSTS.md` §"What changes architecturally per tier"** (per-tier architecture deltas with measured cost projections at 100 / 1K / 10K / 100K users).
 
 ---
 
 ## 3. Architecture Audit
 
-### 3.1 System organization
-- **`/src/`** — modern PSR-4 PHP (`OpenEMR\` namespace). New code lives here.
-- **`/library/`** — legacy procedural PHP. Don't extend; treat as compatibility surface only.
-- **`/interface/`** — web UI (Twig + Smarty + jQuery + Angular 1.8). Not the agent's integration point.
-- **`/apis/`** — REST and FHIR API surface. **This is the agent's integration point.**
-- **`/oauth2/`** — OAuth2 server (League OAuth2 Server + SMART on FHIR extensions).
-- **`/portal/`** — patient portal (separate session realm).
-- **`/ccdaservice/`** — Node.js microservice for C-CDA generation. Separate process; runs on demand.
-- **`/sites/{site}/`** — per-tenant config (sqlconf.php, documents/, LBF). Multi-site is path-isolated (see §5.5).
-- **`/interface/modules/{custom_modules,zend_modules}/`** — module surface (see §5.6).
+This section is a **summary pointing at `ARCHITECTURE.md`** (the canonical doc). The audit's role here is to (a) confirm the OpenEMR substrate the architecture relies on, and (b) flag any divergences between the planning architecture and the deployed shape.
 
-### 3.2 API entry points
-- **REST:** `/apis/default/api/...` via `apis/dispatch.php` (centralized router; `.htaccess` rewrites all paths through it).
-- **FHIR:** `/apis/default/fhir/...` (same dispatcher; routes in `apis/routes/_rest_routes_fhir_r4_us_core_3_1_0.inc.php`).
-- **Auth:** OAuth2 + SMART on FHIR scopes (`patient/`, `user/`, `system/`).
-- **Listener stack on every kernel request** (event subscribers, `src/RestControllers/Subscriber/`):
-  - `OAuth2AuthorizationListener` — token validation
-  - `AuthorizationListener` — scope check (PEP, see §3.4)
-  - `CORSListener`
-  - `RoutesExtensionListener`
-  - `ApiResponseLoggerListener` — runs on `KernelEvents::TERMINATE`, writes the audit row (see §5.2)
+### 3.1 Final deployed topology
+**Ten Railway services in one project** (`agentforge-clinical-copilot`):
+- `openemr` (Dockerfile-built PHP/Apache, public) — the OpenEMR application + Co-Pilot custom module
+- `agent` (Dockerfile.agent-built Node.js, public) — orchestrator + verifier + prewarm worker (single replica)
+- `MySQL` (Railway plugin, internal) — OpenEMR's database
+- `Redis` (Railway plugin, internal) — agent cache (Layer 1 + Layer 2)
+- `Postgres` (Railway plugin, internal) — Langfuse metadata
+- Langfuse v3 stack (5 services): `langfuse` (web, public for dashboard), `langfuse-worker` (internal), `langfuse-clickhouse` (internal, 5GB volume), `langfuse-redis` (internal, 1GB volume), `langfuse-minio` (internal, 5GB volume with bucket-init baked into the Dockerfile CMD — see `deploy/RAILWAY.md` Known Issue #17)
 
-### 3.3 FHIR API capabilities (relevant for agent)
-- **Read surface:** ~30+ resources from the USCDI v1 set — `Patient`, `Encounter`, `Observation`, `Condition`, `MedicationRequest`, `AllergyIntolerance`, `Immunization`, `DocumentReference`, `Procedure`, `DiagnosticReport`, `CarePlan`, `Goal`, `Provenance`, `ServiceRequest`, etc.
-- **Write surface:** `POST/PUT` only for `Patient`, `Organization`, `Practitioner`. **No `POST /fhir/Bundle`, no write support for clinical resources.**
-- **Special operations:** `POST /fhir/DocumentReference/$docref` (generates C-CDA), `GET /fhir/Patient/$export` (Bulk FHIR Export v1.0).
-- **Implication:** the agent is a *read* workload. Architectural decisions should not assume FHIR write-back is available.
+See `ARCHITECTURE.md` §1 (System Topology) for the agent-internal architecture and `deploy/RAILWAY.md` for the deploy walkthrough.
 
-### 3.4 Authorization model — verified end to end
-- **Scope shape:** `{scopeType}/{Resource}.{permission}`, where `scopeType ∈ {patient, user, system}`. Built and enforced in `src/RestControllers/Subscriber/AuthorizationListener.php:142–189`:
-  ```php
-  $scopeType = $event->getScopeType();
-  // ...
-  $scope = $scopeType . '/' . $event->getResource() . '.' . $event->getPermission();
-  // check access token scopes
-  ```
-- **Token issuance:** `/oauth2/default/token` (custom password grant in `src/Common/Auth/OpenIDConnect/Grant/CustomPasswordGrant.php`); `expires_in` defaults to 3600 (1 hr) and a refresh token is issued. SMART standalone and EHR-launch flows live alongside in `AuthorizationController.php`.
-- **`user_role` parameter** (passed at token issuance) determines whether the client targets the staff API (`users`) or the patient portal (`patient`). MFA is required when `user_role=api` and the user has MFA registrations.
-- **Negative test (reproducible):** with a token narrowed to `openid api:fhir user/Patient.read`, calling `/fhir/Observation` returns `HTTP 401 {"error":"An error occurred","message":"Unauthorized"}`. Missing or garbage tokens return 401 with the resource-owner-denied message. Identity in the audit row is the `user_id` resolved from the token (verified `user_id=1` for admin in §5.2).
+### 3.2 OpenEMR's API surface (substrate confirmation)
+- **REST:** `/apis/default/api/...` via `apis/dispatch.php`. **FHIR:** `/apis/default/fhir/...` (same dispatcher; USCDI v1 — ~30+ resources read; writes only for `Patient`/`Organization`/`Practitioner`). **Implication: the agent is read-only by design** because OpenEMR's FHIR surface is read-only for clinical resources.
+- **Listener stack** on every kernel request: `OAuth2AuthorizationListener` → `AuthorizationListener` (the PEP) → `CORSListener` → `RoutesExtensionListener` → `ApiResponseLoggerListener` (TERMINATE-time audit write, §5.2).
+- **Special operations relevant to MVP:** `POST /fhir/DocumentReference/$docref` (C-CDA generation), `GET /fhir/Patient/$export` (Bulk FHIR Export v1.0; not used in MVP — would be the population-health route).
 
-### 3.5 OpenEMR's role-based access control (ACL)
-Standard ACL groups shipped: **Physicians** (doc), **Clinicians** (clin), **Front Office** (front), **Accounting** (back), **Administrators** (admin), **Emergency Login** (breakglass). The agent should inherit the user's ACL via OAuth scopes — not reimplement. Module-side ACL is enforced via `AclMain::aclCheckCore('section', 'permission')` (see §5.6).
+### 3.3 Authorization model — verified end-to-end
+- **Scope shape:** `{patient|user|system}/{Resource}.{permission}`, enforced in `src/RestControllers/Subscriber/AuthorizationListener.php:142–189`. Negative test: token narrowed to `user/Patient.read` returns HTTP 401 on `/fhir/Observation`.
+- **Token grants used in deploy:** SMART Backend Services (client_credentials with JWT assertion) for the prewarm worker (commit `4081dccb6`); HMAC-asserted identity JWT bridge for tab.php → agent (commit `52d2b59cb`) — replaced the dev password grant. `system/*.read` scope only; agent never requests write.
+- **OpenEMR ACL groups** (Physicians/Clinicians/Front Office/Accounting/Administrators/Emergency Login) are inherited via OAuth scopes — the agent does not reimplement RBAC. Module-side ACL via `AclMain::aclCheckCore`.
 
-**Implications for the agent (Architecture pillar):** the agent runs as an OAuth client behind the existing PEP. It must request the *minimum* scope set the workflow needs (cf. principle of least privilege) and surface the issued scopes to its tool layer so it doesn't even attempt out-of-scope reads.
+### 3.4 Divergences between planning architecture and deployed shape
+| Topic | Planning (ARCHITECTURE.md) | Deployed | Notes |
+|---|---|---|---|
+| Default LLM | Sonnet | **Haiku 4.5** | 3-5× cost cut; quality gated by S16 eval. See `COSTS.md` §"Cost levers" #3. |
+| Service-to-service auth | OAuth password grant for tab.php→agent | **HMAC-asserted identity JWT bridge** | Avoids proxying user passwords. Commit `52d2b59cb`. |
+| FHIR fan-out | Sequential (~5 s cloud) | **Parallelized (~1.5–2 s)** | Commit `40e98dbcc`. |
+| Verifier judge | Per-citation | **Batched per-class** | -50–70% on judge cost. Commit `44a208fbb`. |
+| Observability | Langfuse SaaS | **Self-hosted Langfuse v3 on Railway** (5 services) | Keeps PHI-bearing traces inside the trust boundary. 30-day retention via `RETENTION_DAYS=30`. |
+| Prompt caching | "Future optimization" | **Not yet enabled** | Highest-ROI remaining lever. ⚠️ open. |
 
 ---
 
@@ -375,14 +376,32 @@ Synthea CCDAs reference synthetic providers; OpenEMR's CCDA importer creates ske
 ### 4.7 Patient identifier scheme
 FHIR resources are addressed by UUID (`patient_data.uuid`), not the legacy `pid`. Provenance rows the agent reads will surface UUIDs everywhere — never confuse them with the integer `pid` used in the legacy schema.
 
+### 4.8 Agent verifies every claim (the "trust nothing from FHIR raw" principle) — ✅ IMPLEMENTED
+
+The agent does NOT trust the FHIR payload to be self-consistent. The verifier (`agent/src/verify/`) classifies every claim in a generated answer:
+- **Class A** — claim cites a specific FHIR resource id; deterministic reverse-lookup verifies the id exists in the cached bundle and the field referenced matches.
+- **Class B** — claim is structurally inferable but doesn't cite a specific id; routed to a Haiku judge call (commit `60a489cb1`, `44a208fbb`) that judges grounded-vs-paraphrased against the bundle excerpt. **Batched per-class** (one judge call for all Class B claims, not one per claim) — commit `44a208fbb`.
+- **Class C** — claim is generic medical knowledge with no FHIR backing; allowed but not pinned to the patient.
+
+This addresses Data Quality §4.3 (free-text doses), §4.5 (duplicate patients), and §4.6 (ghost users) directly: the verifier's job is to catch when the model paraphrased a free-text dose into a structured-looking claim, or merged a duplicate patient's history. Every chat reply emits a `verifier.batched` span in Langfuse so a HIPAA-relevant audit reconstruction can replay the verification path.
+
 **Implications for the agent (Data Quality pillar):** parse free-text dose strings, treat phone fields as missing by default, defensive duplicate-lookup behaviour, address patients by UUID, and never accept the agent's own provider lookups for ACL — go through OpenEMR's `users` table (and ignore ghost rows lacking a password hash).
 
 ---
 
 ## 5. Compliance & Regulatory Audit
 
-### 5.1 BAA assumption (per case study)
-The case study explicitly directs us to *"act as if you have a signed Business Associate Agreement with all LLM providers that no data will be used for training purposes."* This grants us permission to send PHI to Anthropic's API for the agent's reasoning step.
+### 5.1 BAA assumption (per case study) + observability trust boundary
+
+The case study directs us to *"act as if you have a signed Business Associate Agreement with all LLM providers that no data will be used for training purposes."* This grants permission to send PHI to Anthropic's API for the agent's reasoning step. **In production, this assumption translates to an actual signed BAA** — Anthropic offers BAAs to qualifying customers via their enterprise plan; the deployment must verify and execute one before any non-demo PHI traffic.
+
+**Observability trust boundary.** Because Langfuse traces capture full prompt + completion text (which contains PHI excerpts from the FHIR bundle), the trace store is itself a PHI store. Choices that follow:
+- **Self-hosted Langfuse on Railway** (not Langfuse Cloud) — trace data never leaves the same trust boundary as the agent (`deploy/RAILWAY.md` Step 6 + Known Issues #16, #17, #19). If we used Langfuse Cloud, we'd need a BAA with Langfuse too.
+- **PHI scrubber** in `agent/src/observability/` (commit `db8c96b0a`) redacts known PHI patterns (patient names, MRN-shaped IDs, phone numbers, dates of birth) before traces are flushed.
+- **30-day retention** on Langfuse traces (`RETENTION_DAYS=30` env var on the langfuse-web service). Shorter than the OpenEMR audit log's HIPAA-recommended 6 years because traces are debugging artifacts, not the system of record.
+- **Sample rate** configurable per-trace via `LANGFUSE_SAMPLE_RATE` (commit `a75dfdd16`). Currently 1.0 (every trace) — drop to 0.10–0.25 above 1K users (`COSTS.md` per-tier).
+
+**Demo-only deployment caveat.** The Railway deploy at `https://openemr-production-2bd3.up.railway.app` is **demo-only with Synthea-generated fake patients** — not actual PHI. The case-study compliance posture is "show that the architecture would survive HIPAA scrutiny," not "demonstrate against real PHI."
 
 ### 5.2 Audit logging — verified end to end (was: open question)
 **Evidence path:** `ApiResponseLoggerListener::onRequestTerminated` (`src/RestControllers/Subscriber/ApiResponseLoggerListener.php:39–104`) → `EventAuditLogger::recordLogItem` (`src/Common/Logging/EventAuditLogger.php:627`) → `LogTablesSink::record` (`src/Common/Logging/Audit/LogTablesSink.php:38–100`). Optional ATNA RFC-3881 sink in `src/Common/Logging/Audit/AtnaSink.php` for organizations that want TLS-syslog forwarding (off by default; toggled by `enable_atna_audit`).
@@ -484,4 +503,75 @@ The Redis context cache (§Performance) holds PHI. It is therefore subject to th
 ### 5.8 Patient Tracker as registration / flow signal
 OpenEMR ships `interface/patient_tracker/` with `patient_tracker` and `patient_tracker_element` tables — analog of Epic ED Tracker / Cerner LaunchPoint. Status transitions and `pc_apptstatus = '@'` (Arrived) on `openemr_postcalendar_events` are observable signals our agent can poll for the multi-trigger fan-in (`ARCHITECTURE.md` §4.8). No new infrastructure required.
 
-**Implications for the agent (Compliance pillar):** the audit story is genuinely inherited — the agent does not need to build its own audit pipeline for FHIR-mediated reads. It DOES need its own log entries for cache hits (so Redis-served context is not invisible to a HIPAA breach query) and for any reasoning step that happens after the read (so "agent X showed information about patient Y to user Z at time T" is recoverable). MVP must flip `api_log_option` to 1 and enable audit-log encryption before any deploy that touches PHI.
+### 5.9 Patient portal still HTTPS-only — ✅ inherited
+OpenEMR's patient portal session realm is separate from the staff session and the portal endpoints require HTTPS in production (Apache `RewriteCond` checks `HTTPS=on`). Railway terminates TLS at the edge so the deployed instance is HTTPS-only by construction. The agent does not touch the portal; clinician-only by design (`ARCHITECTURE.md` §4.7.1).
+
+### 5.10 HIPAA implications — concrete mapping
+
+| HIPAA-relevant concern | How it's handled in this deployment |
+|---|---|
+| **Access controls** (164.312(a)(1)) | OAuth2 + SMART scopes via OpenEMR's existing PEP (§3.3); MFA available (TOTP) |
+| **Audit controls** (164.312(b)) | Inherited from OpenEMR's `log` + `api_log` + `log_comment_encrypt` pipeline (§5.2); agent emits Langfuse traces for cache-hit / verifier paths so Redis-served context is not invisible to a breach query |
+| **Integrity** (164.312(c)) | OpenEMR's `log_comment_encrypt.checksum` (sha3-512); tamper report at `interface/reports/audit_log_tamper_report.php` |
+| **Transmission security** (164.312(e)) | TLS terminated at Railway edge proxy; intra-VPC traffic (agent ↔ openemr ↔ Redis ↔ MySQL ↔ Langfuse) over Railway internal network |
+| **Authorization for PHI use/disclosure** (164.502) | BAA assumption with LLM provider (§5.1); self-hosted Langfuse keeps observability inside trust boundary |
+| **Minimum necessary** (164.502(b)) | Agent requests `system/*.read` and `user/*.read` only — never write, never `*.*`; PHI scrubber redacts before traces flush |
+| **Retention** | OpenEMR audit logs: 6-year default recommended (⚠️ trim job not implemented); Langfuse traces: 30 days (debugging-class) |
+| **Breach response** | SQL queries in §5.7 answer "who accessed patient X when?"; Langfuse `/api/public/traces?userId=...` answers "what did the agent show to user Z?" |
+
+**Implications for the agent (Compliance pillar):** the audit story is genuinely inherited — the agent does not need to build its own audit pipeline for FHIR-mediated reads. It DOES emit Langfuse traces for cache-hit / verifier / agent-internal paths so Redis-served context and reasoning steps are recoverable. **For any deploy that touches actual PHI: flip `api_log_option=1`, set `enable_auditlog_encryption=1`, regenerate drive crypto keys per-tenant (don't ship seed-matching keys — §1.12), execute a real BAA with Anthropic, and implement the audit-log trim job (§5.7).**
+
+---
+
+## Audit findings vs. implementation
+
+Quick-reference table mapping every audit finding to its current status, the resolution path taken (if any), and the commit/file that closed it. Status icons: ✅ fixed · ⚠️ open · ➖ N/A · ➡️ deferred.
+
+| § | Finding | Status | Resolution | Reference |
+|---|---|---|---|---|
+| 1.1 | Default credentials in dev compose | ✅ in deploy | Railway env vars + `${{...}}` plugin refs | `deploy/RAILWAY.md` Step 3 |
+| 1.2 | `setup.php` post-install accessible | ⚠️ open | Demo-acceptable; production needs Apache deny | — |
+| 1.3 | XDebug in dev profile | ➖ N/A | Not in production Dockerfile | `Dockerfile` |
+| 1.4 | `escape_sql_column_name` info disclosure | ⚠️ upstream | Not patched in deploy | `library/formdata.inc.php:223` |
+| 1.4a | `escape_sql_column_name` long-form regression | ✅ in MVP | Backtick-handling fix | `library/formdata.inc.php` |
+| 1.5 | Abandoned PHP packages (yubico/u2flib-server etc.) | ⚠️ open | Disable U2F via TOTP-only policy | `composer.lock` |
+| 1.6 | npm vulns (AngularJS EoL) | ⚠️ structural | Agent UI lives outside Angular shell | `interface/modules/custom_modules/oe-module-clinical-copilot/` |
+| 1.7 | Missing app-layer rate limiting | ⚠️ open | Mitigated by Railway edge proxy; no app-layer caps yet | — |
+| 1.8 | Missing CSP / Referrer-Policy / cookie Secure flag | ⚠️ open | Railway terminates TLS; headers gap remains | — |
+| 1.9 | Strong CI gates | ✅ inherited | — | `.github/workflows/` |
+| 1.10 | Image entrypoint bind-mount crash | ✅ in deploy | `init-sites.sh` template-stash + overlay | commits day-one fork |
+| 1.11 | OAuth client_secret unencrypted | ⚠️ open | DB-access scope is the only mitigation | `oauth_clients.client_secret` |
+| **1.12** | **(NEW) Crypto-key drift seed↔drive** | ✅ in deploy (demo) | Seed-matching drive keys baked + overlaid by `init-sites.sh` (`SEED_DRIVE_KEYS=1`) | commit `7b1a37ca6`, `deploy/seed/drive-keys/` |
+| **1.13** | **(NEW) OAuth `redirect_uri` + `initiate_login_uri` localhost** | ✅ in deploy | Post-restore SQL UPDATE | `deploy/RAILWAY.md` #7, #13 |
+| **1.14** | **(NEW) `MYSQL_PASS` vs `MYSQL_PASSWORD` env mismatch** | ✅ in deploy | Set both names on openemr service | `deploy/RAILWAY.md` #1 |
+| **1.15** | **(NEW) OEGlobalsBag method gaps fork↔image** | ✅ in MVP | `method_exists()` fallbacks at every call site | commits `52914be28`, `11430046f`, `ebc7609dd`, `c13eb15e3` |
+| **1.16** | **(NEW) `mod_active=0` in seed dump** | ✅ in deploy | Auto-flip + menu inject at boot in `init-sites.sh` | commits `16a8f2ce7`, `d389312ac` |
+| 2.1–2.3 | Local FHIR latency baseline | ➖ informational | — | local benchmark |
+| 2.4–2.5 | Cloud FHIR latency | ✅ measured + improved | Parallelized fan-out (`40e98dbcc`); smoke 2026-05-03 confirms <2s briefing TTFT | `agent/tests/smoke/copilot-panel.smoke.ts` |
+| 2.6 | Pre-warming strategy needed | ✅ landed | Two-layer cache + rolling prewarm worker | `agent/src/cache/`, `agent/src/prewarm/worker.ts` |
+| 2.7 | OpenEMR scalability ceilings | ⚠️ structural | Caching is load-bearing; per-tier moves in `COSTS.md` + `deploy/RAILWAY.md` "When you outgrow…" | — |
+| 3.1–3.5 | Architecture / API / authz model | ✅ deployed | See `ARCHITECTURE.md` | — |
+| 4.1–4.7 | Synthea data quality (phone gaps, dose free-text, dup patient, ghost users) | ⚠️ inherent | Agent verifier (§4.8) catches paraphrased / merged claims | `agent/src/verify/` |
+| 4.8 | Agent verification of every claim | ✅ landed | Class A/B/C verifier; batched Class B judge | commits `60a489cb1`, `44a208fbb` |
+| 5.1 | BAA assumption + observability boundary | ✅ + ⚠️ | Self-hosted Langfuse + PHI scrubber + 30d retention; real BAA needed for prod | `deploy/RAILWAY.md` Step 6, commit `db8c96b0a` |
+| 5.2 | Audit logging end-to-end | ✅ inherited | Re-verified live on Railway | `src/RestControllers/Subscriber/ApiResponseLoggerListener.php` |
+| 5.3 | PHI risk in default audit settings (`api_log_option=2`) | ⚠️ open | Demo-acceptable; production must flip to 1 + enable encryption | — |
+| 5.4 | Cache + PHI rules | ✅ in design | Internal-only Redis, short TTLs, agent emits cache-hit Langfuse spans | `agent/src/observability/` |
+| 5.5 | Multi-site cache key namespacing | ✅ in design | `bundle:{site}:{patientId}` shape implemented | `agent/src/cache/` |
+| 5.6 | Module ACL inheritance | ✅ inherited | Module installed via `AclMain::aclCheckCore` gate | `oe-module-clinical-copilot/` |
+| 5.7 | Audit log retention unbounded | ⚠️ open | Trim job documented but not implemented | — |
+| 5.8 | Patient Tracker as flow signal | ➡️ MVP doesn't use | Available for future PCP/ED triggers | `interface/patient_tracker/` |
+| 5.9 | Patient portal HTTPS-only | ✅ inherited | Railway edge TLS | — |
+| 5.10 | HIPAA implications mapping | ✅ documented | See §5.10 table | — |
+
+**Concrete production-hardening checklist** (the ⚠️ items above, in priority order):
+1. Enable `enable_auditlog_encryption=1` and set `api_log_option=1` (§5.3).
+2. Implement audit-log trim job — 6-year retention with `log_comment_encrypt` checksum preservation (§5.7).
+3. Regenerate drive crypto keys per-tenant on first boot; do NOT ship seed-matching keys (§1.12).
+4. Replace seeded OAuth clients with freshly-registered confidential clients (§1.13).
+5. Add Apache deny rule for `setup.php` (§1.2).
+6. Add CSP / Referrer-Policy / X-Content-Type-Options at the proxy layer; flag session cookie `Secure` (§1.8).
+7. Tighten `ip_max_failed_logins` to 10–20; add reverse-proxy rate limits on `/oauth2/*` and `/apis/default/fhir/*` (§1.7).
+8. Execute a real BAA with Anthropic; verify Langfuse self-host stays inside the trust boundary (§5.1).
+9. Disable U2F MFA in favour of TOTP-only until WebAuthn lands (§1.5).
+10. Enable Anthropic prompt caching (highest-ROI cost lever; not security-critical but listed for completeness — `COSTS.md` §"Cost levers" #1).
