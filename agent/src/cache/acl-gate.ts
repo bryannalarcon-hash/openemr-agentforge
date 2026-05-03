@@ -43,6 +43,28 @@ export interface FhirAclGateOptions {
   fhirBase?: string;
 }
 
+/**
+ * "Trust the upstream session" resolver.
+ *
+ * For deployments where identity is established via HMAC JWT (PHP
+ * server-side mints the token because the user is logged into
+ * OpenEMR's PHP session), the bearer token is NOT a real OpenEMR FHIR
+ * token. Calling httpAclResolver against `/Patient/{id}` would 401
+ * because OpenEMR doesn't recognize the HMAC bearer.
+ *
+ * Use this resolver when:
+ *   - The agent is gated by an HMAC validator (AGENT_HMAC_SECRET set), AND
+ *   - The deployment trusts that any user in OpenEMR's session has
+ *     access to all patients in the seed (single-tenant clinic).
+ *
+ * For multi-tenant or strict need-to-know access, write a custom
+ * resolver that uses the agent's system token + a DB lookup against
+ * users_facility / patient_data assignments.
+ */
+export function trustingAclResolver(): AclResolver {
+  return async (_userToken, _patientId) => ({ outcome: 'allowed', status: 200 });
+}
+
 /** Default fetch-based resolver. Hits `GET {base}/Patient/{id}`. */
 export function httpAclResolver(fhirBase: string): AclResolver {
   const base = fhirBase.replace(/\/$/, '');

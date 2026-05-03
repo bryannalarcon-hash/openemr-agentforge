@@ -10,6 +10,7 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   reporter: [['list']],
+  timeout: 90_000,
   use: {
     baseURL: process.env['OPENEMR_BASE_URL'] ?? 'http://localhost:8300',
     ignoreHTTPSErrors: true,

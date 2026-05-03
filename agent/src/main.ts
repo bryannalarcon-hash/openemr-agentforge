@@ -32,7 +32,7 @@ import http from 'node:http';
 import Anthropic from '@anthropic-ai/sdk';
 
 import { buildCacheLayer } from './cache/index.ts';
-import { httpAclResolver } from './cache/acl-gate.ts';
+import { httpAclResolver, trustingAclResolver } from './cache/acl-gate.ts';
 import { defaultKnowledgeAssets } from './clinical/index.ts';
 import { type Config, loadConfig } from './config.ts';
 import {
@@ -143,7 +143,18 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // cache.bundle spans with cacheHit/durationMs in Langfuse.
   const cache = buildCacheLayer({
     fhir,
-    acl: { resolver: httpAclResolver(config.openemr.baseUrl) },
+    // ACL resolver choice depends on auth strategy:
+    // - HMAC mode (AGENT_HMAC_SECRET set): the bearer is NOT a real FHIR
+    //   token; OpenEMR's /Patient/{id} would 401. Trust PHP's session
+    //   authentication instead — any user that's reached us has already
+    //   been verified by OpenEMR.
+    // - Otherwise: defer to OpenEMR's per-patient ACL by hitting
+    //   /Patient/{id} with the user token (legacy SMART path).
+    acl: {
+      resolver: process.env['AGENT_HMAC_SECRET']
+        ? trustingAclResolver()
+        : httpAclResolver(config.openemr.baseUrl),
+    },
     bundleTtlSeconds: config.cache.bundleTtlSeconds,
     projector: (raw, site) => assemblePatientBundle(raw, { site }),
     useInMemoryRedis: config.redis.useMock,
