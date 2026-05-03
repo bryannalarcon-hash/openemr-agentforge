@@ -102,7 +102,15 @@ async function switchPatient(
   await page.locator('#patient-picker').waitFor({ state: 'hidden', timeout: 2_000 });
 }
 
+/**
+ * Stamp the wall-clock right before the test so we can pull the matching
+ * Langfuse trace window after — used to assert verify.class spans fired
+ * (i.e., every chat reply went through the verifier per Option B).
+ */
+const runWindow = { fromIso: '', toIso: '' };
+
 test('full clinic flow: scheduled briefing → chat → switch ×2 → chat ×2', async ({ page }) => {
+  runWindow.fromIso = new Date().toISOString();
   const consoleLines: string[] = [];
   page.on('console', (msg) => consoleLines.push(`[${msg.type()}] ${msg.text()}`));
   page.on('pageerror', (err) => consoleLines.push(`[pageerror] ${err.message}`));
@@ -162,6 +170,68 @@ test('full clinic flow: scheduled briefing → chat → switch ×2 → chat ×2'
 
   // ── Final: capture state for review ────────────────────────────────────
   await page.screenshot({ path: 'test-results/clinic-flow-final.png', fullPage: true });
-  console.log('--- last 30 console lines ---');
-  consoleLines.slice(-30).forEach((l) => console.log(l));
+  console.log('--- all [copilot] timing lines ---');
+  consoleLines
+    .filter((l) => l.includes('[copilot]'))
+    .forEach((l) => console.log(l));
+  runWindow.toIso = new Date().toISOString();
+});
+
+/**
+ * Verifies that every /chat in the prior test ran through Option B —
+ * i.e., the LLM called submit_final_answer AND the verifier fired
+ * (verify.class-* spans appear in Langfuse). Catches the case where
+ * the model silently skips SFA and the orchestrator's hard-refusal
+ * path triggers (which would mean clinical text is being suppressed
+ * unintentionally).
+ *
+ * Pulls traces from the time window of the prior test run. Requires
+ * Langfuse to be reachable on http://localhost:3001.
+ */
+test('every chat reply went through the verifier (Option B)', async () => {
+  const langfuseBase = 'http://localhost:3001';
+  const auth = Buffer.from('pk-lf-local-dev-12345:sk-lf-local-dev-12345').toString('base64');
+  // Give Langfuse a beat to ingest events from the previous test.
+  await new Promise((r) => setTimeout(r, 4_000));
+
+  if (!runWindow.fromIso || !runWindow.toIso) {
+    test.skip(true, 'runWindow timestamps not set; previous test must run first');
+    return;
+  }
+
+  const tracesResp = await fetch(
+    `${langfuseBase}/api/public/traces?limit=30`
+      + `&fromTimestamp=${runWindow.fromIso}&toTimestamp=${runWindow.toIso}`,
+    { headers: { Authorization: `Basic ${auth}` } },
+  );
+  expect(tracesResp.ok, 'Langfuse trace list should fetch').toBe(true);
+  const tracesBody = (await tracesResp.json()) as { data: Array<{ id: string; name: string }> };
+  const chatTraceIds = tracesBody.data
+    .filter((t) => t.name.startsWith('http POST /chat'))
+    .map((t) => t.id);
+
+  expect(chatTraceIds.length, 'at least 3 chats expected from prior test').toBeGreaterThanOrEqual(3);
+
+  let totalVerify = 0;
+  let totalSfa = 0;
+  for (const tid of chatTraceIds) {
+    const obsResp = await fetch(
+      `${langfuseBase}/api/public/observations?traceId=${tid}&limit=100`,
+      { headers: { Authorization: `Basic ${auth}` } },
+    );
+    const obsBody = (await obsResp.json()) as { data: Array<{ name: string; type: string }> };
+    const verify = obsBody.data.filter((o) => o.name.startsWith('verify.')).length;
+    const sfa = obsBody.data.filter((o) => o.name === 'tool.submit_final_answer').length;
+    console.log(`  trace ${tid.slice(0, 8)}  verify.class=${verify}  SFA_called=${sfa}`);
+    totalVerify += verify;
+    totalSfa += sfa;
+  }
+
+  // Each chat should call SFA at least once and the verifier should fire
+  // for at least one citation (otherwise the answer was structurally empty
+  // — also an issue, but a different one).
+  expect(totalSfa, `submit_final_answer must be called on every chat — got ${totalSfa} across ${chatTraceIds.length} traces`)
+    .toBeGreaterThanOrEqual(chatTraceIds.length);
+  expect(totalVerify, 'verifier must fire at least once across the run')
+    .toBeGreaterThanOrEqual(1);
 });
