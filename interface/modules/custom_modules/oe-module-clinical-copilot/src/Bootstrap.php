@@ -153,8 +153,17 @@ class Bootstrap
         ];
 
         // Walk the top-level menu array and append to "Miscellaneous".
+        // Idempotent — if a child with menu_id 'ccp0' already exists, skip.
+        // (Required on Railway where init-sites.sh pre-injects the entry into
+        // standard.json at boot AND this listener also fires.)
         foreach ($menu as $topItem) {
             if (isset($topItem->label) && $topItem->label === 'Miscellaneous') {
+                foreach ($topItem->children ?? [] as $existing) {
+                    if (isset($existing->menu_id) && $existing->menu_id === 'ccp0') {
+                        $event->setMenu($menu);
+                        return $event;
+                    }
+                }
                 $topItem->children[] = $copilotItem;
                 break;
             }
@@ -241,8 +250,18 @@ class Bootstrap
 
         $menu = $event->getMenu();
 
+        // Idempotent — skip if a Langfuse entry (menu_id 'lf0' from
+        // init-sites.sh injection OR 'langfuse0' from a prior listener
+        // run) already lives under Misc.
         foreach ($menu as $topItem) {
             if (isset($topItem->label) && $topItem->label === 'Miscellaneous') {
+                foreach ($topItem->children ?? [] as $existing) {
+                    if (isset($existing->menu_id)
+                        && in_array($existing->menu_id, ['langfuse0', 'lf0'], true)) {
+                        $event->setMenu($menu);
+                        return $event;
+                    }
+                }
                 $topItem->children[] = $langfuseItem;
                 break;
             }
