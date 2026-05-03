@@ -330,6 +330,39 @@ if ($pid > 0) {
     }
 }
 
+// Resolve the FHIR-shaped Appointment UUID for the active patient's
+// nearest upcoming appointment (within ~3h ahead, plus a small grace
+// window for appointments that just started). Without this, panel.js's
+// APPT_ID stays empty and fetchBriefing exits early.
+//
+// The Appointment FHIR id is stored directly on openemr_postcalendar_events
+// in the `uuid` column (FhirAppointmentService SELECTs `uuid AS pc_uuid`).
+$fhirApptId = '';
+if ($pid > 0) {
+    $apptRow = sqlQueryNoLog(
+        "SELECT uuid
+         FROM openemr_postcalendar_events
+         WHERE pc_pid = ?
+           AND uuid IS NOT NULL
+           AND TIMESTAMP(pc_eventDate, pc_startTime) BETWEEN
+                 DATE_SUB(NOW(), INTERVAL 30 MINUTE)
+             AND DATE_ADD(NOW(), INTERVAL 3 HOUR)
+         ORDER BY pc_eventDate, pc_startTime
+         LIMIT 1",
+        [$pid]
+    );
+    if (is_array($apptRow) && !empty($apptRow['uuid'])) {
+        $u = $apptRow['uuid'];
+        if (is_string($u) && strlen($u) === 16) {
+            $hex = bin2hex($u);
+            $fhirApptId = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
+                . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
+        } elseif (is_string($u)) {
+            $fhirApptId = $u;
+        }
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Render panel.html inline with injected globals.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -349,6 +382,7 @@ $injection = "<script>\n"
     . 'window.__COPILOT_PATIENT_ID__ = ' . json_encode((string) $pid) . ";\n"
     . 'window.__COPILOT_FHIR_PATIENT_ID__ = ' . json_encode($fhirPatientId) . ";\n"
     . 'window.__COPILOT_PATIENT_NAME__ = ' . json_encode($patientName) . ";\n"
+    . 'window.__COPILOT_FHIR_APPT_ID__ = ' . json_encode($fhirApptId) . ";\n"
     . 'window.__COPILOT_FHIR_BASE__ = ' . json_encode($fhirBase) . ";\n"
     . "</script>\n";
 

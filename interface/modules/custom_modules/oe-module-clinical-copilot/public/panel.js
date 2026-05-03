@@ -43,7 +43,13 @@ let PATIENT_NAME =
   (typeof window.__COPILOT_PATIENT_NAME__ === 'string') ? window.__COPILOT_PATIENT_NAME__ : '';
 const ISS_URL    = params.get('iss') ?? '';
 const LAUNCH     = params.get('launch') ?? '';
-const APPT_ID    = params.get('apptId') ?? '';
+// Prefer the FHIR Appointment UUID injected by tab.php (resolved server-side
+// from the active patient's nearest appointment within ~3h). Fall back to a
+// URL query string for the SMART-launch path.
+let APPT_ID =
+  (typeof window.__COPILOT_FHIR_APPT_ID__ === 'string' && window.__COPILOT_FHIR_APPT_ID__)
+    ? window.__COPILOT_FHIR_APPT_ID__
+    : (params.get('apptId') ?? '');
 
 /**
  * Base URL of the agent service (MockOrchestratorAPI / S11).
