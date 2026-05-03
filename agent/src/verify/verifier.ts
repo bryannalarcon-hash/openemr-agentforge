@@ -30,7 +30,7 @@ import type {
 } from '../types/verify.ts';
 
 import { verifyClassA } from './class-a.ts';
-import { verifyClassB } from './class-b.ts';
+import { verifyClassBBatch, type ClassBBatchItem } from './class-b.ts';
 import { verifyClassC } from './class-c.ts';
 import { detectClaimClass } from './class-detector.ts';
 import { detectRecommendation } from './recommendation-detector.ts';
@@ -158,40 +158,43 @@ export class DefaultVerifier implements Verifier {
       };
     }
 
-    // Stage 2 — per-citation dispatch. Group up front so Class B can pull
-    // sibling resources together.
+    // Stage 2 — per-citation dispatch. Class A and C run inline (they
+    // don't call out to the judge LLM, so per-citation latency is fine).
+    // Class B citations are collected and run as a SINGLE batched judge
+    // call at the end — for a 10-item list answer this is one LLM round
+    // trip instead of ten.
     const groups = groupByClaim(answer.citations);
-    const perClaim: ClaimVerification[] = [];
+    const perClaim: ClaimVerification[] = new Array(answer.citations.length);
 
-    for (const citation of answer.citations) {
+    // Track Class B citations for batched dispatch. Index records where
+    // to write the verdict back into perClaim once the batch returns.
+    const classBIndices: number[] = [];
+    const classBItems: ClassBBatchItem[] = [];
+
+    for (let i = 0; i < answer.citations.length; i += 1) {
+      const citation = answer.citations[i]!;
       const detectedClass = detectClaimClass(citation, { siblings: answer.citations });
-      let verdict: ClaimVerification;
 
       switch (detectedClass) {
         case 'class-a-direct':
           // eslint-disable-next-line no-await-in-loop -- audit-trail order matters
-          verdict = await this.withVerifierSpan('A', () => verifyClassA({
+          perClaim[i] = await this.withVerifierSpan('A', () => verifyClassA({
             citation,
             fhir: ctx.fhir,
             userToken: ctx.authToken,
           }));
           break;
-        case 'class-b-derived': {
-          const group = groups.get(citation.claim) ?? [citation];
-          // eslint-disable-next-line no-await-in-loop
-          verdict = await this.withVerifierSpan('B', () => verifyClassB({
-            citation,
-            group,
-            fhir: ctx.fhir,
-            userToken: ctx.authToken,
-            judgeLlm: ctx.judgeLlm,
-            ...(this.maxJudgeTokens !== undefined ? { maxJudgeTokens: this.maxJudgeTokens } : {}),
-          }));
+        case 'class-b-derived':
+          // Defer — collected for the batched call below. Order in the
+          // collected list is the natural sibling-grouping order (a
+          // group's first occurrence wins; later occurrences fall under
+          // the same group).
+          classBIndices.push(i);
+          classBItems.push({ citation, group: groups.get(citation.claim) ?? [citation] });
           break;
-        }
         case 'class-c-rule':
           // eslint-disable-next-line no-await-in-loop
-          verdict = await this.withVerifierSpan('C', () => verifyClassC({
+          perClaim[i] = await this.withVerifierSpan('C', () => verifyClassC({
             citation,
             knowledge: ctx.knowledge,
             fhir: ctx.fhir,
@@ -199,8 +202,23 @@ export class DefaultVerifier implements Verifier {
           }));
           break;
       }
+    }
 
-      perClaim.push(verdict);
+    // Run the batched Class B call (if any). One span wraps the whole
+    // batch so Langfuse shows "verify.class-b.batch" with batchSize +
+    // pass-rate attributes; the judge generation it triggers attaches
+    // to the same trace via AsyncLocalStorage.
+    if (classBItems.length > 0) {
+      const verdicts = await this.withClassBBatchSpan(classBItems.length, () => verifyClassBBatch({
+        items: classBItems,
+        fhir: ctx.fhir,
+        userToken: ctx.authToken,
+        judgeLlm: ctx.judgeLlm,
+        ...(this.maxJudgeTokens !== undefined ? { maxJudgeTokens: this.maxJudgeTokens } : {}),
+      }));
+      for (let j = 0; j < classBIndices.length; j += 1) {
+        perClaim[classBIndices[j]!] = verdicts[j]!;
+      }
     }
 
     const failures = perClaim.filter((v) => !v.pass);
@@ -210,6 +228,44 @@ export class DefaultVerifier implements Verifier {
       failures,
       durationMs: this.now() - start,
     };
+  }
+
+  /**
+   * Wrap the batched Class B dispatch in a single span. Reports
+   * batchSize, pass count, and durationMs. The judge LLM call(s) made
+   * inside attach to the trace via AsyncLocalStorage — they appear as
+   * sibling generations in Langfuse, not as descendants of this span.
+   */
+  private async withClassBBatchSpan(
+    batchSize: number,
+    fn: () => Promise<ClaimVerification[]>,
+  ): Promise<ClaimVerification[]> {
+    if (this.tracer === undefined) return fn();
+    const span = this.tracer.startSpan('verify.class-b.batch', {
+      verifierClass: 'B',
+      batchSize,
+    });
+    const startMs = this.now();
+    try {
+      const verdicts = await fn();
+      const passCount = verdicts.filter((v) => v.pass).length;
+      span.setAttribute('durationMs', this.now() - startMs);
+      span.setAttribute('passCount', passCount);
+      span.setAttribute('failCount', verdicts.length - passCount);
+      span.setAttribute('verificationPass', passCount === verdicts.length);
+      if (passCount === verdicts.length) {
+        span.setStatus('ok');
+      } else {
+        span.setStatus('error', `verify-fail:${verdicts.length - passCount}-of-${verdicts.length}`);
+      }
+      return verdicts;
+    } catch (err) {
+      span.setAttribute('durationMs', this.now() - startMs);
+      span.setStatus('error', err instanceof Error ? err.message : 'verify_failed');
+      throw err;
+    } finally {
+      span.end();
+    }
   }
 }
 

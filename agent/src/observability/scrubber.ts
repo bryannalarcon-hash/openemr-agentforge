@@ -39,6 +39,12 @@ export const SAFE_KEYS = new Set<string>([
   'authMethod',      // 'introspect' | 'local-jwt'
   'eventCount',      // # of orchestrator events emitted in a chat turn
   'verifierClass',   // 'A' | 'B' | 'C' — sub-class of verifier
+  // observability gaps closed 2026-05-03 (Class B batching):
+  'batchSize',       // # citations folded into a single Class-B judge call
+  'passCount',       // # of passing claims in a batched verifier dispatch
+  'failCount',       // # of failing claims in a batched verifier dispatch
+  'items',           // # of items in a judge LLM batch (input metadata)
+  'kind',            // 'judge' | 'judge-batch' — judge-call shape marker
 ]);
 
 /**

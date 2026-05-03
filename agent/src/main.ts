@@ -164,8 +164,11 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // 6. KnowledgeAssets (S2 — pure data).
   const knowledge = defaultKnowledgeAssets();
 
-  // 7. Judge LLM (production Haiku).
-  const judgeLlm = new HaikuJudgeLlm({ apiKey: config.anthropic.apiKey });
+  // 7. Judge LLM (production Haiku). Tracer wired so each judge call —
+  // including the batched Class B verifier call — appears in Langfuse as
+  // a generation under the chat trace, with input/output tokens. Without
+  // this, traces silently undercount cost by ~half on list answers.
+  const judgeLlm = new HaikuJudgeLlm({ apiKey: config.anthropic.apiKey, tracer });
 
   // 8. Verifier (S6). Tracer wired so each per-citation A/B/C dispatch
   // gets its own span — Langfuse can show which class is the slow one.

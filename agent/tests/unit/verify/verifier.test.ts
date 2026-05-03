@@ -147,6 +147,76 @@ test('Verifier: dispatches multi-resource same-claim citations to Class B', asyn
   for (const v of result.perClaim) {
     assert.equal(v.class, 'class-b-derived');
   }
-  // Three Class-B verdicts → three judge calls.
-  assert.equal(judge.records.length, 3);
+  // Three Class-B verdicts now share ONE batched judge call (was 3
+  // before — the per-citation loop got refactored to amortize the
+  // judge LLM cost on list answers).
+  assert.equal(judge.records.length, 1, 'expected 1 batched judge call for 3 Class-B citations');
+});
+
+/**
+ * MockFhirClient throws NotFoundError for resources not in the fixture
+ * bundles, but the batching tests use synthetic resource ids. This stub
+ * always returns a minimal Condition-shaped object so fetch succeeds and
+ * the test exercises the batch judge dispatch (not the fetch-failure
+ * fallback).
+ */
+function makeAlwaysOkFhir(): MockFhirClient {
+  const fhir = new MockFhirClient();
+  fhir.fetchResource = async (resourceType: string, id: string) => {
+    return { resourceType, id, code: { coding: [{ display: `display-${id}` }] } } as never;
+  };
+  return fhir;
+}
+
+test('Verifier: list-shaped answer (10 distinct citations) makes ONE judge call', async () => {
+  // The motivating case for batching — Aufderhar's 10-item active problem
+  // list. Before batching this was 10 sequential judge calls (~10s of
+  // serial latency); now one batched call.
+  const judge = new MockJudgeLlm();
+  judge.defaultVerdict = true;
+  const verifier = buildVerifier({ skipRecommendationJudge: true });
+  const citations = Array.from({ length: 10 }, (_, i) => ({
+    resourceType: 'Condition',
+    resourceId: `cond-${i + 1}`,
+    claim: `Problem ${i + 1}`,
+    // Display-field path forces Class B even with distinct claims.
+    field: 'code.coding.0.display',
+  }));
+  const result = await verifier.verify(
+    { answer: 'List of 10 problems', confidence: 'high', citations },
+    makeCtx({ judge, fhir: makeAlwaysOkFhir() }),
+  );
+  assert.equal(result.pass, true);
+  assert.equal(result.perClaim.length, 10);
+  for (const v of result.perClaim) assert.equal(v.class, 'class-b-derived');
+  assert.equal(judge.records.length, 1, 'expected 1 batched judge call for 10 Class-B citations');
+});
+
+test('Verifier: batched Class B distributes per-citation pass/fail correctly', async () => {
+  // Script alternating verdicts; the batched call returns 4 verdicts and
+  // the verifier must place them at the right perClaim indices.
+  const judge = new MockJudgeLlm();
+  judge.scriptNext(true, 'cite 1 ok');
+  judge.scriptNext(false, 'cite 2 hallucinated');
+  judge.scriptNext(true, 'cite 3 ok');
+  judge.scriptNext(false, 'cite 4 wrong patient');
+  const verifier = buildVerifier({ skipRecommendationJudge: true });
+  const citations = [1, 2, 3, 4].map((i) => ({
+    resourceType: 'Condition',
+    resourceId: `cond-${i}`,
+    claim: `Problem ${i}`,
+    field: 'code.text',
+  }));
+  const result = await verifier.verify(
+    { answer: 'four-item list', confidence: 'high', citations },
+    makeCtx({ judge, fhir: makeAlwaysOkFhir() }),
+  );
+  assert.equal(result.pass, false);
+  assert.equal(result.perClaim[0]!.pass, true);
+  assert.equal(result.perClaim[1]!.pass, false);
+  assert.equal(result.perClaim[2]!.pass, true);
+  assert.equal(result.perClaim[3]!.pass, false);
+  assert.equal(result.failures.length, 2);
+  // Single batched call.
+  assert.equal(judge.records.length, 1);
 });

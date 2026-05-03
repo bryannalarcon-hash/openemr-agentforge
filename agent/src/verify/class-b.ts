@@ -42,6 +42,131 @@ export function buildClassBPrompt(claim: string): string {
   ].join('\n');
 }
 
+export interface ClassBBatchItem {
+  /** The citation we'll report the verdict against. */
+  readonly citation: Citation;
+  /**
+   * Sibling citations sharing the same claim (or just `[citation]` for a
+   * single-resource paraphrase). All resources in the group are fetched
+   * and presented to the judge as evidence for that claim.
+   */
+  readonly group: ReadonlyArray<Citation>;
+}
+
+export interface ClassBBatchArgs {
+  readonly items: ReadonlyArray<ClassBBatchItem>;
+  readonly fhir: FhirClient;
+  readonly userToken: string;
+  readonly judgeLlm: JudgeLlm;
+  readonly maxJudgeTokens?: number;
+}
+
+/**
+ * Batched Class-B verification — judges all items in ONE LLM call.
+ *
+ * For a list-shaped answer (10 active problems, 7 allergies, etc.) this
+ * replaces N sequential judge calls with 1 batched call. Each item still
+ * gets its own `ClaimVerification` entry in the returned array (in input
+ * order), so per-citation telemetry and failure reporting are preserved.
+ *
+ * Fetch failures fail just that item (not the whole batch); judge-call
+ * failures fail every item that hasn't been resolved yet — a cascading
+ * failure here means the LLM is down, not that any single claim is bad.
+ */
+export async function verifyClassBBatch(args: ClassBBatchArgs): Promise<ClaimVerification[]> {
+  const { items, fhir, userToken, judgeLlm } = args;
+  const out: ClaimVerification[] = new Array(items.length);
+
+  // Fetch every cited resource. A fetch failure marks just that item as
+  // failed and continues — the rest of the batch can still be judged.
+  const fetched: Array<{ resources: unknown[] | null; error?: string }> = [];
+  for (const item of items) {
+    const resources: unknown[] = [];
+    let failure: string | null = null;
+    for (const c of item.group) {
+      try {
+        // eslint-disable-next-line no-await-in-loop -- audit-trail order matters
+        resources.push(await fhir.fetchResource(c.resourceType, c.resourceId, userToken));
+      } catch (err) {
+        failure = err instanceof Error ? err.message : String(err);
+        break;
+      }
+    }
+    fetched.push(failure === null ? { resources } : { resources: null, error: failure });
+  }
+
+  // Build the batch. Items with fetch failures are pre-resolved and
+  // excluded from the judge call (saves tokens + matches per-item
+  // failure attribution).
+  const judgeItems: Array<{ prompt: string; resources: unknown[] }> = [];
+  const judgeIndexFor: number[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const f = fetched[i]!;
+    const item = items[i]!;
+    if (f.resources === null) {
+      out[i] = {
+        citation: item.citation,
+        class: 'class-b-derived',
+        pass: false,
+        reason: 'fetch_failed',
+        evidence: { error: f.error },
+      };
+      continue;
+    }
+    judgeItems.push({ prompt: buildClassBPrompt(item.citation.claim), resources: f.resources });
+    judgeIndexFor.push(i);
+  }
+
+  if (judgeItems.length === 0) {
+    return out;
+  }
+
+  let batchResult: { verdicts: ReadonlyArray<{ verdict: boolean; reasoning?: string }>; tokensUsed: number };
+  try {
+    const callArgs: { items: typeof judgeItems; maxTokens?: number } = { items: judgeItems };
+    if (args.maxJudgeTokens !== undefined) callArgs.maxTokens = args.maxJudgeTokens;
+    batchResult = await judgeLlm.judgeBatch(callArgs);
+  } catch (err) {
+    // Judge call failed — every item that was awaiting a verdict fails
+    // with the same reason. The verifier surfaces this as an internal
+    // error per-item rather than crashing the whole verification.
+    const reason = err instanceof Error ? err.message : String(err);
+    for (const idx of judgeIndexFor) {
+      out[idx] = {
+        citation: items[idx]!.citation,
+        class: 'class-b-derived',
+        pass: false,
+        reason: 'judge_failed',
+        evidence: { error: reason },
+      };
+    }
+    return out;
+  }
+
+  // Distribute verdicts back to their original positions.
+  for (let j = 0; j < judgeIndexFor.length; j += 1) {
+    const origIdx = judgeIndexFor[j]!;
+    const verdict = batchResult.verdicts[j]!;
+    const item = items[origIdx]!;
+    out[origIdx] = {
+      citation: item.citation,
+      class: 'class-b-derived',
+      pass: verdict.verdict,
+      ...(verdict.verdict ? {} : { reason: verdict.reasoning ?? 'judge_disagreed' }),
+      evidence: {
+        groupSize: item.group.length,
+        ...(verdict.reasoning !== undefined ? { reasoning: verdict.reasoning } : {}),
+        // tokensUsed is the WHOLE batch's spend; surfaced once per verdict
+        // so the per-item evidence carries enough to attribute cost.
+        batchTokensUsed: batchResult.tokensUsed,
+        batchSize: judgeItems.length,
+      },
+    };
+  }
+
+  return out;
+}
+
 export async function verifyClassB(args: ClassBVerifyArgs): Promise<ClaimVerification> {
   const { citation, group, fhir, userToken, judgeLlm } = args;
   const base: ClaimVerification = {

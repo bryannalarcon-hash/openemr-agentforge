@@ -34,6 +34,26 @@ export interface JudgeLlm {
     resources?: unknown[];
     maxTokens?: number;
   }): Promise<{ verdict: boolean; reasoning?: string; tokensUsed: number }>;
+
+  /**
+   * Batched verdict — judges N (claim, resources) pairs in a single LLM
+   * call. Returns one verdict per item, in the same order as `items`.
+   *
+   * Implementations should fall back to N sequential `judge()` calls if
+   * batching is not natively supported (the mock does this via the
+   * default impl). The Haiku implementation packs all items into one
+   * prompt and asks for a JSON array verdict.
+   *
+   * Used by the verifier to amortize Class B over a list answer — a
+   * 10-problem list pays one judge call instead of 10.
+   */
+  judgeBatch(args: {
+    items: ReadonlyArray<{ prompt: string; resources?: unknown[] }>;
+    maxTokens?: number;
+  }): Promise<{
+    verdicts: ReadonlyArray<{ verdict: boolean; reasoning?: string }>;
+    tokensUsed: number;
+  }>;
 }
 
 export interface VerificationContext {

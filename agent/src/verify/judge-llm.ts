@@ -56,4 +56,14 @@ export class HaikuJudgeLlm implements JudgeLlm {
   }): Promise<{ verdict: boolean; reasoning?: string; tokensUsed: number }> {
     return this.delegate.judge(args);
   }
+
+  judgeBatch(args: {
+    items: ReadonlyArray<{ prompt: string; resources?: unknown[] }>;
+    maxTokens?: number;
+  }): Promise<{
+    verdicts: ReadonlyArray<{ verdict: boolean; reasoning?: string }>;
+    tokensUsed: number;
+  }> {
+    return this.delegate.judgeBatch(args);
+  }
 }

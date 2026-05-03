@@ -66,7 +66,16 @@ async function drive(opts: DriveOptions): Promise<{
 }
 
 function buildRegistryWithSubmit(verifier: MockVerifier, extra: ToolHandler[] = []): ToolRegistry {
-    const submit = buildSubmitFinalAnswer({ verifier, judgeLlm: { judge: async () => ({ verdict: true, tokensUsed: 0 }) } });
+    const submit = buildSubmitFinalAnswer({
+        verifier,
+        judgeLlm: {
+            judge: async () => ({ verdict: true, tokensUsed: 0 }),
+            judgeBatch: async ({ items }) => ({
+                verdicts: items.map(() => ({ verdict: true })),
+                tokensUsed: 0,
+            }),
+        },
+    });
     const registry = new MockToolRegistry();
     registry.register(submit);
     for (const h of extra) registry.register(h);
