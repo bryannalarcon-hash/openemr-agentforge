@@ -282,6 +282,15 @@ async function loadInitialPatient() {
         pendingSystemNote = at
           ? `Loaded ${newName} — your next appointment at ${at}`
           : `Loaded ${newName} — your next scheduled appointment`;
+        // Pin this patient as 'current' through the appointment window.
+        // The poller honors this and ignores chart-changes until endsAt.
+        const endsAtIso = String(data.endsAt ?? '');
+        if (endsAtIso) {
+          const endsAtMs = new Date(endsAtIso.replace(' ', 'T') + 'Z').getTime();
+          if (Number.isFinite(endsAtMs) && endsAtMs > Date.now()) {
+            scheduledPin = { fhirId: newId, endsAt: endsAtMs };
+          }
+        }
       }
     }
   } catch {
@@ -318,6 +327,17 @@ let patientSource = '';
 
 /** Set<fhirPatientId> of patients with an appointment in the next hour. */
 let scheduledSoonIds = new Set();
+
+/**
+ * When the panel is mounted to a scheduled patient (loadInitialPatient
+ * → source='scheduled'), pin them as 'current' through the appointment
+ * window. The poller honors this by ignoring chart-active patient
+ * changes until `endsAt` passes — at which point we release the pin and
+ * resume following the chart on the next tick.
+ *
+ *   { fhirId: string, endsAt: number /* epoch ms *\/ }
+ */
+let scheduledPin = null;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 5b. Patient picker — list + search patients the user can access
@@ -654,6 +674,19 @@ function startPatientPoller() {
       }
       const newId = String(data.fhirPatientId ?? '');
       const newName = String(data.name ?? '');
+
+      // If a scheduled patient is pinned through their appointment
+      // window, ignore chart-change pressure until the pin expires.
+      // After endsAt, release the pin and let the chart-follow logic
+      // resume on the NEXT tick.
+      if (scheduledPin !== null) {
+        if (Date.now() < scheduledPin.endsAt && scheduledPin.fhirId === PATIENT_ID) {
+          // Still inside the appointment window — keep pinned.
+          return;
+        }
+        // Expired or no longer the current patient — release.
+        scheduledPin = null;
+      }
 
       // If the user has manually picked a patient via the picker, only
       // surrender control when OpenEMR's chart shows something NEW (not

@@ -64,11 +64,16 @@ $pid      = (int) ($_SESSION['pid'] ?? $GLOBALS['pid'] ?? 0);
  */
 function nextScheduledWithinOneHour(): ?array
 {
+    // Lookback 30 min so an in-progress appointment that started a few
+    // minutes ago still pins the panel (a clinician opening the panel
+    // 10 min into their visit should still see the briefing).
     $row = sqlQueryNoLog(
-        "SELECT pc_pid, pc_eventDate, pc_startTime, uuid
+        "SELECT pc_pid, pc_eventDate, pc_startTime, pc_endTime, pc_duration, uuid
          FROM openemr_postcalendar_events
          WHERE pc_pid IS NOT NULL AND pc_pid != ''
-           AND TIMESTAMP(pc_eventDate, pc_startTime) BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 1 HOUR)
+           AND TIMESTAMP(pc_eventDate, pc_startTime) BETWEEN
+                 DATE_SUB(NOW(), INTERVAL 30 MINUTE)
+             AND DATE_ADD(NOW(), INTERVAL 1 HOUR)
          ORDER BY pc_eventDate ASC, pc_startTime ASC
          LIMIT 1"
     );
@@ -84,9 +89,18 @@ function nextScheduledWithinOneHour(): ?array
     } elseif (is_string($u)) {
         $apptUuid = $u;
     }
+    // endsAt: prefer pc_endTime when populated, else startsAt + pc_duration.
+    $startsTs = strtotime((string) $row['pc_eventDate'] . ' ' . (string) $row['pc_startTime']);
+    $endsTs = $startsTs + 30 * 60; // sane default of 30min
+    if (!empty($row['pc_endTime']) && $row['pc_endTime'] !== $row['pc_startTime']) {
+        $endsTs = strtotime((string) $row['pc_eventDate'] . ' ' . (string) $row['pc_endTime']);
+    } elseif (!empty($row['pc_duration'])) {
+        $endsTs = $startsTs + (int) $row['pc_duration'];
+    }
     return [
         'pid' => (int) $row['pc_pid'],
-        'startsAt' => trim((string) $row['pc_eventDate'] . ' ' . (string) $row['pc_startTime']),
+        'startsAt' => date('Y-m-d H:i:s', $startsTs),
+        'endsAt'   => date('Y-m-d H:i:s', $endsTs),
         'apptUuid' => $apptUuid,
     ];
 }
@@ -243,6 +257,9 @@ if (($_GET['action'] ?? '') === 'initial-patient') {
             $source = 'scheduled';
             $startsAt = $upcoming['startsAt'];
             $apptUuid = $upcoming['apptUuid'] ?? '';
+            if (!empty($upcoming['endsAt'])) {
+                $resolved['endsAt'] = $upcoming['endsAt'];
+            }
         }
     }
     $resolved['source'] = $source;
