@@ -44,22 +44,33 @@ else
     echo "init-sites: marker '$MARKER' present; skipping seed"
 fi
 
-# Optional: wipe the on-drive crypto key files when WIPE_DRIVE_KEYS=1 is set.
-# Use case: a seed-restored DB carries a `keys` table from a different OpenEMR
-# install, and the drive key files in the volume were generated against the
-# image's auto-init keys. The mismatch crashes every globals.php load with
-# "Key in drive is not compatible". Wiping the drive files lets CryptoGen
-# regenerate them encrypted with the current DB keys. Set this var ONCE
-# (then unset before the next restart) — leaving it on means you lose
-# anything previously encrypted with the drive keys on every boot.
-if [ "${WIPE_DRIVE_KEYS:-0}" = "1" ]; then
+# Install pre-baked seed-matching drive keys when SEED_DRIVE_KEYS=1.
+#
+# Why this exists: the seed SQL dump in deploy/seed/openemr-seed.sql.gz
+# carries a `keys` table from the original local install. When we restore
+# that dump into a fresh Railway MySQL, the on-drive crypto keys generated
+# by the openemr container during its first boot DON'T match — every
+# globals.php load then 500s with "Key in drive is not compatible".
+#
+# The fix is to ship the seed's matching drive key files (under
+# deploy/seed/drive-keys/) and overlay them onto the live volume on boot.
+# The Dockerfile copies them to /usr/local/share/openemr-seed-drive-keys/;
+# this script links them into the live methods dir when the var is set.
+#
+# Set SEED_DRIVE_KEYS=1 ONCE on a Railway env that uses the seed dump.
+# Idempotent — overwriting matching files is a no-op.
+if [ "${SEED_DRIVE_KEYS:-0}" = "1" ]; then
     METHODS_DIR="$SITES_DIR/default/documents/logs_and_misc/methods"
-    if [ -d "$METHODS_DIR" ]; then
-        echo "init-sites: WIPE_DRIVE_KEYS=1 — clearing $METHODS_DIR"
-        rm -f "$METHODS_DIR"/* 2>/dev/null || true
+    SEED_KEYS_DIR=/usr/local/share/openemr-seed-drive-keys
+    if [ -d "$SEED_KEYS_DIR" ] && [ -n "$(ls -A "$SEED_KEYS_DIR" 2>/dev/null)" ]; then
+        mkdir -p "$METHODS_DIR"
+        cp -f "$SEED_KEYS_DIR"/* "$METHODS_DIR/"
+        chown -R apache:apache "$METHODS_DIR" 2>/dev/null || true
+        chmod 600 "$METHODS_DIR"/* 2>/dev/null || true
+        echo "init-sites: SEED_DRIVE_KEYS=1 — overlaid seed-matching drive keys into $METHODS_DIR"
         ls -la "$METHODS_DIR" 2>/dev/null || true
     else
-        echo "init-sites: WIPE_DRIVE_KEYS=1 set but $METHODS_DIR doesn't exist (nothing to wipe)"
+        echo "init-sites: SEED_DRIVE_KEYS=1 set but $SEED_KEYS_DIR is missing or empty"
     fi
 fi
 

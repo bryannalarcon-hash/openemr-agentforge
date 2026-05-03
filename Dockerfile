@@ -32,5 +32,12 @@ COPY --chmod=755 deploy/init-sites.sh /usr/local/bin/init-sites.sh
 # Demo-data seeder + repro test (run via `railway shell --service openemr` post-deploy)
 COPY contrib/util/demo /var/www/localhost/htdocs/openemr/contrib/util/demo
 
+# Seed-matching drive crypto keys. The seed SQL dump carries a `keys` table
+# whose values were generated against THESE specific drive key files; without
+# overlaying them, CryptoGen's drive-vs-DB compatibility check fails and
+# every globals.php load 500s. init-sites.sh installs them into the live
+# volume on boot when SEED_DRIVE_KEYS=1 is set on the service.
+COPY deploy/seed/drive-keys /usr/local/share/openemr-seed-drive-keys
+
 ENTRYPOINT ["/usr/local/bin/init-sites.sh"]
 CMD ["./openemr.sh"]
