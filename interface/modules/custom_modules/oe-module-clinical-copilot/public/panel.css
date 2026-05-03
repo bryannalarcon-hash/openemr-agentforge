@@ -471,7 +471,10 @@ body {
  * hover so the click region is unambiguous. */
 .copilot-picker__list li[role="option"] {
   display: grid;
-  grid-template-columns: 1.1rem 1fr auto 0.8rem;
+  /* 5 cols: dot · name · badge (collapses when absent) · meta · arrow.
+   * Was 4 cols → the optional badge pushed `arrow` onto a second grid
+   * row, making the current-patient entry visually take two slots. */
+  grid-template-columns: 1.1rem 1fr auto auto 0.8rem;
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.6rem;
@@ -489,13 +492,17 @@ body {
   transform: translateX(1px);
 }
 .copilot-picker__list li[role="option"]:active { background: #cfe2ff; }
+/* Current patient — high-contrast solid blue. !important so it can't be
+ * undone by other modifiers (e.g. the scheduled-row rule). The child
+ * element colors are forced too to defend against partial overrides. */
 .copilot-picker__list li[aria-selected="true"] {
-  background: #0d6efd;
-  color: #fff;
-  border-color: #0a58ca;
+  background: #0d6efd !important;
+  color: #fff !important;
+  border-color: #0a58ca !important;
 }
-.copilot-picker__list li[aria-selected="true"] .picker-meta { color: #cfe2ff; }
-.copilot-picker__list li[aria-selected="true"] .copilot-picker__arrow { color: #fff; }
+.copilot-picker__list li[aria-selected="true"] .copilot-picker__name { color: #fff !important; }
+.copilot-picker__list li[aria-selected="true"] .picker-meta { color: #cfe2ff !important; }
+.copilot-picker__list li[aria-selected="true"] .copilot-picker__arrow { color: #fff !important; }
 .copilot-picker__list .copilot-picker__name { font-weight: 500; }
 .copilot-picker__list .picker-meta {
   font-size: 0.72rem;

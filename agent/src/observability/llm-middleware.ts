@@ -71,6 +71,9 @@ export function wrapAnthropicMessages(
   tracer: LlmTracer,
 ): (params: AnthropicCreateParams) => Promise<AnthropicMessage> {
   return async (params: AnthropicCreateParams): Promise<AnthropicMessage> => {
+    // Stamp before issuing the call so the generation row in Langfuse shows
+    // real LLM latency (not the ~0ms it'd show using only endTime).
+    const startTime = new Date();
     const response = await messages.create(params);
 
     const usage = response.usage;
@@ -110,6 +113,7 @@ export function wrapAnthropicMessages(
       outputTokens: usage.output_tokens,
       cacheReadTokens: usage.cache_read_input_tokens,
       cacheWriteTokens: usage.cache_creation_input_tokens,
+      startTime,
     });
 
     return response;

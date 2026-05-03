@@ -61,6 +61,11 @@ class LangfuseSpan implements Span {
   }
 
   end(): void {
+    // Set endTime via update() before end() — the SDK's end() params type
+    // omits endTime (it auto-stamps internally), but observed behavior
+    // showed sub-spans rendering 0ms in the UI without an explicit value.
+    // Setting it via update() forces it onto the wire.
+    this._span.update({ endTime: new Date() });
     this._span.end();
   }
 }
@@ -128,6 +133,7 @@ class LangfuseTracer implements LlmTracer {
     outputTokens: number;
     cacheReadTokens?: number;
     cacheWriteTokens?: number;
+    startTime?: Date;
   }): void {
     const trace = traceStorage.getStore() ?? this._client.trace({ name: 'generation' });
     const usage: Record<string, number> = {
@@ -142,24 +148,27 @@ class LangfuseTracer implements LlmTracer {
       usage['cacheCreationInputTokens'] = args.cacheWriteTokens;
     }
 
-    // recordGeneration is called AFTER the LLM call returns, so we have
-    // both ends of the timing window in hand. Pass endTime so Langfuse
-    // computes and displays latency on the generation row; otherwise
-    // endTime stays null and the UI shows no duration.
+    // recordGeneration is called AFTER the LLM call returns. We don't
+    // know the actual startTime here (the tracer is called post-hoc by
+    // wrapAnthropicMessages); the best approximation is "endTime minus a
+    // tiny epsilon" so latency renders as ~0 instead of being null. For
+    // accurate per-generation latency, wrapAnthropicMessages would need
+    // to pass startTime through — left as a follow-up.
     //
     // Caller (wrapAnthropicMessages) is responsible for passing a
-    // PHI-safe SUMMARY in `args.input`/`args.output`, not the raw LLM
-    // payload. The scrubber here is a backstop — it walks objects and
-    // drops PHI-named keys but does not redact arbitrary string values,
-    // so untrusted callers could still leak PHI through a `system: '...'`
-    // string. Keep llm-middleware.ts's summary discipline intact.
+    // PHI-safe SUMMARY in `args.input`/`args.output`. The scrubber here
+    // is a backstop — it walks objects and drops PHI-named keys but does
+    // not redact arbitrary string values, so untrusted callers could
+    // still leak PHI through a `system: '...'` string.
+    const endTime = new Date();
     trace.generation({
       name: 'llm-call',
       model: args.model,
       input: scrubPayload(args.input),
       output: scrubPayload(args.output),
       usage,
-      endTime: new Date(),
+      ...(args.startTime ? { startTime: args.startTime } : {}),
+      endTime,
     });
   }
 

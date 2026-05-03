@@ -26,5 +26,7 @@ export interface LlmTracer extends Tracer {
     outputTokens: number;
     cacheReadTokens?: number;
     cacheWriteTokens?: number;
+    /** Wall-clock when the LLM call started — required for accurate per-generation latency. */
+    startTime?: Date;
   }): void;
 }

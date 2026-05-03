@@ -814,6 +814,12 @@ async function sendMessage(userMessage) {
   // takes a request body (EventSource only supports GET).
   const controller = new AbortController();
 
+  // Lifted out of the try block so the finally branch can append timing
+  // even when an error fires mid-stream (we still know how long the user
+  // waited before things broke).
+  let assistantBubble = null;
+  let accumulated = '';
+
   try {
     const resp = await fetch(`${API_URL}/chat`, {
       method:  'POST',
@@ -837,8 +843,7 @@ async function sendMessage(userMessage) {
       throw new Error(`Chat HTTP ${resp.status}`);
     }
 
-    const assistantBubble = createAssistantBubble();
-    let accumulated = '';
+    assistantBubble = createAssistantBubble();
 
     await consumeSSEStream(resp, (event) => {
       const data = parseSSEEvent(event);
@@ -882,7 +887,6 @@ async function sendMessage(userMessage) {
     });
 
     pushHistory({ role: 'assistant', content: accumulated });
-    appendTurnTiming(assistantBubble.parentElement, submitTs, firstTokenTs);
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       return;
@@ -892,6 +896,16 @@ async function sendMessage(userMessage) {
   } finally {
     showTypingIndicator(false);
     enableInput();
+    // Render the per-turn timing in finally so it shows up on success AND
+    // on stream errors. Wrapped in try so a render failure here doesn't
+    // mask the original error from the user.
+    try {
+      if (assistantBubble && assistantBubble.parentElement) {
+        appendTurnTiming(assistantBubble.parentElement, submitTs, firstTokenTs);
+      }
+    } catch (e) {
+      console.warn('[copilot] failed to render turn timing:', e);
+    }
     scrollToBottom();
   }
 }
