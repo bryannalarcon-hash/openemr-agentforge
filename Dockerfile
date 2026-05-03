@@ -38,8 +38,19 @@ COPY contrib/util/demo /var/www/localhost/htdocs/openemr/contrib/util/demo
 # 404s and the smoke test fails. The seed dump's `modules` table has the row
 # enabling the module; init-sites.sh's volume seed picks up sites/ but NOT
 # this interface/ overlay, so we need an explicit COPY here.
-COPY interface/modules/custom_modules/oe-module-clinical-copilot \
+#
+# `--chown=apache:apache` is critical: openemr.sh tightens permissions to
+# 400/500 owned by `www` for files it knows about, but our COPY'd path is
+# outside its chown set. Without this, apache 403s with "Server unable to
+# read htaccess file, denying access to be safe" (it can't traverse a
+# root-owned dir to look for .htaccess). Mirroring the local dev container's
+# `apache:apache` ownership keeps everything readable.
+COPY --chown=apache:apache interface/modules/custom_modules/oe-module-clinical-copilot \
      /var/www/localhost/htdocs/openemr/interface/modules/custom_modules/oe-module-clinical-copilot
+
+# Ensure the COPY'd module is world-readable/traversable so apache can serve it
+# even if subsequent openemr.sh chown passes touch it.
+RUN chmod -R a+rX /var/www/localhost/htdocs/openemr/interface/modules/custom_modules/oe-module-clinical-copilot
 
 # Seed-matching drive crypto keys. The seed SQL dump carries a `keys` table
 # whose values were generated against THESE specific drive key files; without
