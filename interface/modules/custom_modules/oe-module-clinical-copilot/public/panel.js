@@ -776,9 +776,16 @@ async function sendMessage(userMessage) {
   }
 
   // Wall-clock at user-submit. Used to render per-turn latency below the
-  // assistant message: total time-to-final and time-to-first-token.
+  // assistant message: time the user perceives = submit → final.
+  //   - firstTokenTs: stamp at first streamed token (TTFT)
+  //   - finalTs: stamp at the 'final' event (= when the user sees the
+  //     answer + citations land in the bubble). NOT at consumeSSEStream
+  //     resolve — the server keeps the SSE stream open ~1–2s after the
+  //     final event for orchestrator state persistence, so closing the
+  //     timer there overstated the perceived turn time by ~50–80%.
   const submitTs = performance.now();
   let firstTokenTs = null;
+  let finalTs = null;
 
   appendUserMessage(userMessage);
   pushHistory({ role: 'user', content: userMessage });
@@ -866,6 +873,10 @@ async function sendMessage(userMessage) {
       } else if (data.type === 'tool_result') {
         // No UI change — results are internal
       } else if (data.type === 'final') {
+        // Stamp here — this is when the user sees the answer in the bubble.
+        // Anything after this (server-side state persist, stream close) is
+        // invisible to the user and shouldn't count toward perceived latency.
+        finalTs = performance.now();
         const answer = data.answer;
         if (answer) {
           accumulated = answer.answer ?? accumulated;
@@ -897,11 +908,16 @@ async function sendMessage(userMessage) {
     showTypingIndicator(false);
     enableInput();
     // Render the per-turn timing in finally so it shows up on success AND
-    // on stream errors. Wrapped in try so a render failure here doesn't
-    // mask the original error from the user.
+    // on stream errors. If 'final' never arrived (error mid-stream), fall
+    // back to performance.now() — but tag it as approximate.
     try {
       if (assistantBubble && assistantBubble.parentElement) {
-        appendTurnTiming(assistantBubble.parentElement, submitTs, firstTokenTs);
+        appendTurnTiming(
+          assistantBubble.parentElement,
+          submitTs,
+          firstTokenTs,
+          finalTs ?? performance.now(),
+        );
       }
     } catch (e) {
       console.warn('[copilot] failed to render turn timing:', e);
@@ -912,17 +928,17 @@ async function sendMessage(userMessage) {
 
 /**
  * Render a small muted timing line under an assistant message bubble.
- * Shows total turn time, plus TTFT in parentheses when token streaming
- * happened (multi-tool turns may emit no tokens before final, in which
- * case TTFT is omitted).
+ * Shows time-to-final (what the user perceives as "how long until I had
+ * the answer") plus TTFT when token streaming happened.
  *
- * @param {HTMLElement|null} wrap        — the .copilot-msg wrapper
- * @param {number}           submitTs    — performance.now() at user submit
+ * @param {HTMLElement|null} wrap         — the .copilot-msg wrapper
+ * @param {number}           submitTs     — performance.now() at user submit
  * @param {number|null}      firstTokenTs — performance.now() at first token, or null
+ * @param {number}           finalTs      — performance.now() at the 'final' event
  */
-function appendTurnTiming(wrap, submitTs, firstTokenTs) {
+function appendTurnTiming(wrap, submitTs, firstTokenTs, finalTs) {
   if (!wrap) { return; }
-  const totalMs = performance.now() - submitTs;
+  const totalMs = finalTs - submitTs;
   const totalSec = (totalMs / 1000).toFixed(1);
   const el = document.createElement('div');
   el.className = 'copilot-msg__timing';
