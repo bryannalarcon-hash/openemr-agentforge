@@ -1,58 +1,150 @@
 # Architecture — AgentForge Clinical Co-Pilot
 
-> **Status:** Living document. Updated as architectural decisions are made.
+> **Status:** As-built. Updated 2026-05-03 after end-to-end Railway deployment.
+> Where the planning text and the shipped system diverged, the as-built shape
+> is described in present tense; deferred items are flagged. See §10 for the
+> consolidated planned-vs-built diff.
 > **Owner:** bryannalarcon@gmail.com
-> **Date started:** 2026-04-27
+> **Date started:** 2026-04-27 · **Build-aligned:** 2026-05-03
+> **Live deployment:** OpenEMR `https://openemr-production-2bd3.up.railway.app/`,
+> agent `https://agent-production-23fe.up.railway.app/`, Langfuse
+> `https://langfuse-production-90be.up.railway.app/`.
 
 ---
 
 ## Executive Summary
 
-*(~500 words. Detail in §§1–9 below.)*
+*(~500 words. Detail in §§1–10 below.)*
 
-The Clinical Co-Pilot is a **read-only, multi-turn AI agent** integrated into OpenEMR as a SMART-launched panel embedded in the patient chart, reasoning over patient context with hosted Claude (Anthropic). The agent is a Node.js + TypeScript sidecar service deployed alongside OpenEMR on Railway — operationally and trust-wise inside the same VPC as OpenEMR's MariaDB, Redis, the agent's own conversation-archive Postgres, and a self-hosted Langfuse observability stack. Six services on the canvas, one trust boundary, no PHI leaves it except for the LLM call itself (case-study BAA assumed with Anthropic).
+The Clinical Co-Pilot is a **read-only, multi-turn AI agent** embedded in the
+OpenEMR patient chart as a custom-module panel (`oe-module-clinical-copilot`)
+that talks to a Node.js + TypeScript sidecar reasoning over Anthropic Haiku
+4.5. **Ten services run in production on Railway**: `openemr`, `agent`,
+`MySQL`, `Redis`, `Postgres`, plus the five-service Langfuse v3 stack
+(`langfuse`, `langfuse-worker`, `langfuse-clickhouse`, `langfuse-minio`,
+`langfuse-redis`). Local development reproduces the planning-stage six-service
+shape via `bash deploy/install-local.sh` (~90 s on a warm cache). Anthropic is
+the only PHI egress and is covered by the case-study BAA assumption.
 
-**Three layers with explicit separation.** (1) Orchestration — Anthropic SDK directly, multi-turn tool-use loop terminated by an explicit `submit_final_answer` tool with structured `Citation[]` output, six stop conditions including a repetition guard and `MAX_TOOL_ROUNDS=6`. (2) Tool layer — the actual authorization boundary; every tool accepts the user's OAuth token and forwards it to FHIR; tools never build SQL, never bypass the OAuth token, never issue any HTTP method other than GET (read-only by construction in three independent walls: OAuth scope, HTTP-client allowlist, empty write-tool surface). (3) Data — OpenEMR's FHIR R4 API exclusively. No parallel ORM. FHIR brings auth, audit logging, and grounding-via-resource-ids for free; a fresh ORM would re-implement all three.
+**Three layers, all shipped.** (1) **Orchestration** — Anthropic SDK direct,
+multi-turn tool-use loop terminated by an explicit `submit_final_answer` tool
+with structured `Citation[]` output. The loop enforces *Option B SFA*: every
+reply must arrive through `submit_final_answer`; an `end_turn` without it
+triggers one revision round, then a hard refusal rather than shipping
+unverified prose (commit `6524ec889`, `agent/src/orchestrator/loop-runner.ts`).
+LoopGuard catches repetition and cycles; defensive ceiling at 12 rounds.
+(2) **Tools** — read-only by construction (OAuth `*.read` scopes + HTTP-client
+GET/HEAD allowlist + empty write-tool surface). Authorization gate runs as the
+*first* step of every request. (3) **Data** — FHIR R4 only, system tokens minted
+via SMART Backend Services (JWT-asserted `client_credentials`,
+`agent/src/fhir/`).
 
-**Two-grant OAuth.** SMART `client_credentials` for the pre-warm worker (no clinician at desk yet), `authorization_code` for clinician interactions. The agent never reimplements ACL — the read-time `AclGate.canView` check uses OpenEMR's existing `AclMain::aclCheckCore` before any cache hit is served, which is what makes the cache safe to key per-patient (not per-user) at 10× memory savings.
+**HMAC JWT bridge replaces password-grant for user identity** (commit
+`52d2b59cb`). `tab.php` is already inside an authenticated OpenEMR session, so
+it mints `{iss:openemr, aud:agent, sub:<uuid>, role, exp}` signed with a
+shared `AGENT_HMAC_SECRET`. The agent verifies the HMAC and trusts the `sub`.
+This eliminates the password round-trip the planning doc required and works
+across SSO/LDAP. When HMAC mode is active, the agent skips its per-request
+FHIR ACL probe (`trustingAclResolver`) — PHP's session is already the
+authorization boundary — and falls back to the legacy `Patient/{id}` probe
+when `AGENT_HMAC_SECRET` is unset.
 
-**Two-layer cache, rolling pre-warm.** `bundle:{site}:{patientId}` (FHIR data, 5–10 min TTL, populated by system-token worker) and `summary:{site}:{userId}:{patientId}:{appointmentId}` (rendered briefing prose, populated at T-30min via LLM call). The pre-warm worker runs continuously on 30-second ticks (rolling, not surge-at-shift-start) so load is smooth across the day. Measured cold pipeline on Railway is ~5.7s sequential FHIR + ~1.5s LLM = ~7.5s; warm Layer 2 hit serves the briefing in ≤200ms with zero LLM call at the moment of need. Redis is structural, not polish — without it, both UC-1 (briefing) and multi-turn UX collapse.
+**Verification — three-class dispatcher with batched Class B.** A
+recommendation detector runs first; if any cited claim reads as prescriptive
+("should," "recommend," "consider starting"), every claim auto-fails with
+`prescriptive_language` and the model gets one revision. Surviving citations
+route by class: A (literal field equality), B (LLM judge for paraphrased
+displays + multi-resource derivations + bare/no-field citations — commit
+`60a489cb1` routes display-shaped fields here automatically), C (rule engine
+for max-dose claims). **Class B is batched** — one LLM judge call per chat
+adjudicates every Class B citation in the answer (commit `44a208fbb`),
+collapsing N sequential judge calls into 1 (~10× cost cut on list answers,
+$0.007 → ~$0.0007 per query).
 
-**Verification by structure.** Every claim must carry a FHIR resource id; the `submit_final_answer` tool handler re-fetches each cited resource live before the response renders. Three claim classes (string-equal Class A, semantic-judge Class B, rule-engine Class C). Refusal posture codified as system-prompt invariants: no diagnosis, no treatment recommendation, DDIs explicitly refused (deferred to OpenEMR's existing prescribing tooling), missing-indication preferred over hallucinated indication.
+**Cache + prewarm + SSE.** Two-layer Redis cache (per-patient FHIR bundle,
+per-(user,patient,appt) summary). Rolling prewarm worker scans the next-hour
+appointment window every 30–60 s, pre-rendering briefings out of band. Layer-2
+hits serve the chart-open briefing in ≤200 ms with zero LLM call. SSE
+keep-alive (10 s comments, commit `4c4fe4cae`) prevents the long-chat path
+from dying behind Railway's idle proxy.
 
-**Observability.** Self-hosted Langfuse on Railway captures every trace, generation, and tool call with token counts auto-extracted from Anthropic SDK responses. Anthropic Console as billing reconciliation. PHI in trace data stays in the Railway VPC.
+**Observability.** Langfuse v3 self-hosted (5 services) on Railway with
+headless `LANGFUSE_INIT_*` bootstrap (commit `bdaa5b160`) — no UI signup,
+key material seeded at first boot. Per-trace sample rate
+(`LANGFUSE_SAMPLE_RATE`, default 1.0) for cost control at scale. PHI scrubber
+guards every attribute write; judge LLM calls now record as nested
+generations under the chat trace so cost telemetry is complete.
 
-**Scale.** Case-study target (500-bed / 300 concurrent users → ~50 LLM calls/min) sits comfortably in Anthropic Tier-2 with prompt caching enabled. §7 lays out additive (not rewrite) scaling moves through 100K users: read replicas at 10K, sharded Redis + multi-region at 100K. Per-user cost trends sub-linear from ~$1.50/user/mo to ~$0.50/user/mo as caching and model-mix kick in.
-
-The load-bearing decisions, where mistakes would be costly: per-patient cache keying with read-time ACL gate (alternative: per-user, 10× memory waste), FHIR-only data access (alternative: ORM, two auth models that drift), tool-based loop termination with inline verification (alternative: post-hoc parse, drift between text and citations), rolling pre-warm (alternative: surge, 12× peak load).
+**Tradeoffs taken explicitly:** Haiku 4.5 over Sonnet (3–5× cheaper, sufficient
+for chart-grounded answers per `COSTS.md` measurements); 3–15 s typical chat
+latency over sub-second (verification re-fetches dominate, deemed worth it for
+trust); manual Bootstrap path on Railway (18 documented Known Issues in
+`deploy/RAILWAY.md`); demo-only seed-key drift fixed by shipping seed-matching
+drive keys (commit `7b1a37ca6`) rather than rotating per-deploy. The
+load-bearing decisions where mistakes would still be costly: per-patient cache
+keying with explicit ACL gate, FHIR-only data access, tool-based loop
+termination with inline verification, rolling (not surge) prewarm.
 
 ---
 
 ## 1. System Topology
 
+### 1.1 Live Railway map (as built, 10 services)
+
 ```
 ┌──────────────────────────────────────────────────────────────────┐
 │                         Browser (Clinician)                       │
-│  OpenEMR chart  +  embedded Co-Pilot panel (SMART-launched iframe) │
+│  OpenEMR chart + embedded Co-Pilot panel (custom-module iframe)   │
 └─────────────────┬────────────────────────────┬────────────────────┘
-                  │ session                    │ OAuth2 token
+                  │ session cookie             │ HMAC JWT (15 min)
                   ▼                            ▼
         ┌────────────────────┐      ┌──────────────────────┐
-        │  OpenEMR (PHP)     │◄─────┤  Agent service       │
-        │  - dispatch.php    │ FHIR │  - Anthropic SDK     │
-        │  - oauth2/         │ HTTPS│  - Tool layer        │
-        │  - FHIR routes     │      │  - Verification      │
-        └─────┬───────┬──────┘      └──────┬────────────┬──┘
-              │       │                    │            │
-              ▼       ▼                    ▼            ▼
-        ┌────────┐ ┌────────┐    ┌────────┐ ┌──────────┐ ┌──────────────┐
-        │ MySQL  │ │ CCDA   │    │ Redis  │ │ Langfuse │ │ Anthropic    │
-        │ (DB)   │ │ svc    │    │ (cache)│ │ + PG     │ │ API (Claude) │
-        └────────┘ └────────┘    └────────┘ └──────────┘ └──────────────┘
-                                            (self-hosted observability)
+        │  openemr (PHP)     │      │  agent (Node + TS)   │
+        │  tab.php mints HMAC│ FHIR │  Anthropic SDK       │
+        │  oauth2/registr.   │ HTTPS│  Tool layer          │
+        │  FHIR R4 routes    │◄─────┤  3-class verifier    │
+        └────┬───────────────┘      └──┬─────────┬─────────┘
+             │                         │         │
+             ▼                         ▼         ▼
+        ┌────────┐                ┌────────┐ ┌──────────────┐
+        │ MySQL  │                │ Redis  │ │ Anthropic    │
+        │(plugin)│                │(plugin)│ │ Haiku 4.5    │
+        └────────┘                └────────┘ └──────────────┘
+                                       │
+                                       ▼
+   ┌──────────── Langfuse v3 self-host (5 services) ───────────┐
+   │ langfuse (web) ─ langfuse-worker ─ langfuse-clickhouse    │
+   │       │                                  │                 │
+   │       └──→ Postgres (plugin) ←───────────┘                 │
+   │ langfuse-redis (queue) ─ langfuse-minio (event blobs)      │
+   └────────────────────────────────────────────────────────────┘
 ```
 
-Trust boundary = the box around OpenEMR + Agent + MySQL + Redis + CCDA + Langfuse + Langfuse-Postgres. Anthropic is outside (BAA assumed per case study). Browser is outside (TLS termination at Caddy/Traefik).
+Services in production (`deploy/RAILWAY.md` Progress Log, 2026-05-03):
+
+| Service | Source | Public? | Purpose |
+|---|---|---|---|
+| `openemr` | `Dockerfile` | yes | OpenEMR PHP app + Co-Pilot module |
+| `agent` | `Dockerfile.agent` | yes | Node.js orchestrator + tool layer |
+| `MySQL` | Railway plugin | no | OpenEMR database |
+| `Redis` | Railway plugin | no | Agent cache + conversation state |
+| `Postgres` | Railway plugin | no | Langfuse metadata DB |
+| `langfuse` | Dockerfile (`langfuse/langfuse:latest`) | yes (UI) | Trace API + dashboard |
+| `langfuse-worker` | Dockerfile (`langfuse/langfuse-worker:3`) | no | Async ingestion + scoring |
+| `langfuse-clickhouse` | Dockerfile (`clickhouse-server:24.3-alpine`) | no | Trace + observation columnar store |
+| `langfuse-redis` | Dockerfile (`redis:7-alpine`, `--requirepass` baked) | no | Langfuse queue |
+| `langfuse-minio` | Dockerfile (`minio/minio:latest`, bucket-init baked) | no | Event-blob storage |
+
+Trust boundary = every service above except Anthropic and the browser. Public
+ingress only on `openemr`, `agent`, and the Langfuse `langfuse` UI.
+
+### 1.2 Local-dev topology (planning-stage shape)
+
+`bash deploy/install-local.sh --api-key=...` brings up the original 6-service
+docker-compose (`openemr`, `mysql`, `redis`, `agent`, `langfuse`,
+`langfuse-postgres`) in <90 s on a warm cache. The local stack predates the
+Langfuse v3 split into worker/clickhouse/minio/redis — local Langfuse v2 still
+fits the planning shape and is used for the smoke + eval suites.
 
 ---
 
@@ -60,10 +152,12 @@ Trust boundary = the box around OpenEMR + Agent + MySQL + Redis + CCDA + Langfus
 
 ### Layer 1 — Agent orchestration
 - **Runtime: Node.js + TypeScript.** Matches OpenEMR's existing convention for sidecar microservices (`ccdaservice/` precedent). The repo has zero Python — introducing it would be a net cost (second language to maintain, second container baseline, second skillset for handoff).
-- **Default choice:** Anthropic SDK directly (`@anthropic-ai/sdk`). Native tool use, first-class TypeScript types, one fewer moving part.
-- **LangGraph reserved for:** multi-step verification graph if the verification layer grows beyond a single post-call check. (LangGraph's JS port exists; only adopt if we hit a graph case the SDK can't express cleanly.)
-- **State management:** per-conversation, in-process (or Redis-backed if we go multi-worker).
-- **Multi-turn:** required by the case study; supported natively by the SDK.
+- **Model:** Anthropic **Haiku 4.5** (`claude-haiku-4-5-20251001`) — `agent/src/config.ts:217`. Picked for cost+speed; measured per-turn cost is $0.0136 with batched verifier (`COSTS.md`), 3–5× cheaper than Sonnet would be on the same prompt. Sonnet remains a one-line override (`ANTHROPIC_MODEL` env) if eval shows degraded answer quality.
+- **SDK:** Anthropic SDK directly (`@anthropic-ai/sdk`), wrapped by an observability middleware (`agent/src/observability/llm-middleware.ts`) so every `messages.create` lands as a Langfuse generation with input/output token counts.
+- **LangGraph reserved for:** multi-step verification graph if the verifier grows beyond inline. Not adopted — the three-class dispatcher (§5) fits the SDK loop directly.
+- **Loop shape (Option B SFA — built):** every reply must arrive through `submit_final_answer`. If the model returns `end_turn` without calling it (stop reason #9), the loop injects one revision reminder; a second skip yields a hard refusal rather than shipping unverified raw text (commit `6524ec889`, `agent/src/orchestrator/loop-runner.ts:256-413`). LoopGuard fires on repetition / cycles before the defensive `HARD_CEILING = 12` rounds. The planning text said `MAX_TOOL_ROUNDS=6`; the as-built ceiling is 12 because LoopGuard catches stuck-on-same-tool patterns earlier and clinical questions occasionally need 5–7 legitimate rounds (lab trend → encounter detail → encounter note → med history is already 4).
+- **State:** Redis-keyed per conversation (`conv:{site}:{userId}:{patientId}:{appointmentId}`) so the agent service is horizontally scalable. The conversation-archive Postgres in the planning-stage diagram is **deferred** — for MVP the Redis sliding-window store + Langfuse traces cover the audit-reconstruction need, and adding a third DB to maintain wasn't worth it pre-pilot.
+- **Multi-turn:** ships; SSE-streamed responses with 10 s keep-alive comments (commit `4c4fe4cae`) so long chats survive Railway's idle-proxy timeout.
 
 ### Layer 2 — Tool layer (authorization boundary)
 - Each tool is a function that:
@@ -138,30 +232,140 @@ The tool layer is FHIR-pure, but a few **small clinical-knowledge artifacts** si
 
 ## 3. Authorization Model
 
-### 3.1 OAuth2 + SMART on FHIR scopes
-- Client registration: one-time, via `POST /oauth2/default/registration`. Returns `client_id`/`client_secret`.
-- Grant types in play:
-  - **Authorization code** for clinician-initiated launches (foreground / Stage C). Token is scoped to user + optionally patient. Used during Q&A and verification re-fetches at the moment of the visit.
-  - **Client credentials** for background pre-warming jobs (Stages A and B — Layer 1 fetch, Layer 2 LLM render + verification). Token is scoped to a service identity with `system/*.read` scopes only. Used by the rolling worker any time it needs to fetch FHIR before the clinician is logged in.
-- Scope shape:
-  - `openid fhirUser` — identity (foreground only)
-  - `launch` — SMART launch context (provides patient id when launched from a chart)
-  - `patient/*.read` / `user/*.read` — foreground reads scoped to the launched patient or to the user's panel
-  - **`system/*.read`** — pre-warm reads, including the **schedule data the worker needs to know who the briefing is for**:
-    - `system/Appointment.read` — to learn `(patient_id, practitioner_id, reasonCode, start_time)` per appointment
-    - `system/Practitioner.read` — to learn the assigned clinician's name + specialty (for the §4.9 stage-2 system prompt)
-    - `system/Patient.read`, `system/Condition.read`, `system/MedicationRequest.read`, `system/Observation.read`, `system/Encounter.read`, `system/AllergyIntolerance.read`, `system/DocumentReference.read` — to populate the Layer 1 bundle
-- **How the pre-summarize stage knows the recipient without a user token:** the worker fetches the appointment via `system/Appointment.read`, which returns `practitioner_id`; then fetches `Practitioner` for name + specialty. These two facts (clinician identity + specialty) plus `Appointment.reasonCode` are what condition the system prompt at Layer 2 render time. The user OAuth token is for *authorization* (does this caller have permission to read?); identification of the briefing's recipient comes from the schedule data the system token can read. The model receives a system prompt of the shape *"You are briefing Dr. Wei Chen, Internal Medicine. Today's visit with Mrs. R. is a Diabetes Follow-up scheduled at 9:00 AM..."* — fully personalized hours before Dr. Chen logs in.
+### 3.1 HMAC JWT bridge (production path for user identity)
 
-### 3.2 Why this matters
-- Tokens **inherit** OpenEMR's existing ACL. No parallel auth model.
-- Per-patient launch context means the agent literally cannot retrieve Patient B's data when launched in Patient A's chart — enforced by the FHIR server, not by the agent.
-- Pre-warming jobs use `system/` scopes with their own logged identity, so cache population is auditable.
-- **Read-only by scope:** the agent's client only ever requests `*.read` scopes. Combined with the HTTP-client method allowlist and the empty write-tool surface (§2.2.1), the agent cannot mutate clinical data even if the LLM tries.
+The shipped user-identity path is **not** OAuth password-grant; it's an HMAC
+JWT bridge minted by `tab.php` inside the existing OpenEMR session
+(commit `52d2b59cb`, `agent/src/main.ts:438-485` `buildHmacJwtValidator`).
+
+**Why this replaces password-grant.** PHP server-side code that loads the
+embedded panel is already inside an authenticated OpenEMR session —
+`$_SESSION['authUser']` is the logged-in clinician. PHP can't ship the user's
+plaintext password to mint an OAuth token (and shouldn't), so it instead
+**signs an identity assertion** with a shared secret. The agent verifies the
+HMAC and trusts the `sub` claim because only PHP holds the secret. This
+works across SSO/LDAP/MFA — identity is derived from the active session, not
+from a re-mintable credential. The original password-grant design was an
+earlier iteration that broke as soon as the seed admin account
+diverged from what the panel could replay; HMAC sidesteps the whole class.
+
+**Wire format.** Tab.php signs `{iss:"openemr", aud:"agent", sub:<userUuid>,
+role:<provider|nurse|admin>, exp:<now+15min>}` with HMAC-SHA256 against
+`AGENT_HMAC_SECRET` (the same env var on both services, ≥32 random bytes).
+The agent's `auth.validate` middleware verifies signature, `iss`, `aud`, and
+`exp`, then surfaces `userId = sub` to the rest of the request.
+
+**Auth-strategy fallback ladder** (resolved at startup,
+`agent/src/main.ts:262-274`):
+
+1. `AGENT_HMAC_SECRET` set → **HMAC mode** (production).
+2. `OAUTH_DEV_BYPASS_INTROSPECT=true` → decode-but-don't-verify JWT (legacy
+   local-dev path; back-compat for password-grant tests; slated for removal).
+3. Otherwise → real OpenEMR `/oauth2/{site}/introspect` round-trip.
+
+### 3.2 OAuth2 still in play — for system tokens (SMART Backend Services)
+
+System-token mints (used by the prewarm worker and any agent-side fetch with
+no user context) use **SMART Backend Services**: JWT-asserted
+`client_credentials` grant with the agent's own RS384 key pair
+(`agent/src/fhir/keys.ts`, commit `4081dccb6`). On boot the agent loads or
+generates an EC keypair, exposes the public side at `/.well-known/jwks.json`,
+and signs a `client_assertion` for every token mint. OpenEMR fetches the
+JWKS once and verifies the assertion signature against it. The
+`oauth_clients.jwks` column on the system-flow client points at the agent's
+JWKS endpoint (`AGENT_KEYS_DIR=/tmp/agentforge-keys` because
+`/etc/agentforge/keys` is non-writable by the node user — Known Issue #2 in
+`deploy/RAILWAY.md`'s SMART Backend Services unblock list).
+
+System scopes remain as planned: `system/Appointment.read`,
+`system/Practitioner.read`, plus the patient-resource family
+(`system/Patient.read`, `system/Condition.read`,
+`system/MedicationRequest.read`, `system/Observation.read`,
+`system/Encounter.read`, `system/AllergyIntolerance.read`,
+`system/DocumentReference.read`).
+
+### 3.3 ACL trust modes — HMAC bypasses the FHIR re-probe
+
+The original §2.2.2 read-time ACL gate has two as-built resolvers
+(`agent/src/cache/acl-gate.ts`, commit `b5abbc5a3`):
+
+- **`trustingAclResolver`** (active when `AGENT_HMAC_SECRET` is set): the
+  HMAC bearer is **not** a real FHIR token; OpenEMR's `/Patient/{id}` would
+  401 it. PHP's session is the authorization boundary that already vetted the
+  caller — the agent trusts the JWT identity and proceeds.
+- **`httpAclResolver`** (active otherwise, legacy SMART path): probe
+  `GET /Patient/{patientId}` with the user's bearer; success = ACL pass.
+
+The trade-off is explicit: HMAC mode collapses the per-request ACL probe to
+a JWT verify (~1 ms vs ~10 ms FHIR roundtrip) but moves the trust to
+"PHP got the right user." Mitigation: the JWT carries a 15-min `exp`, the
+secret rotates per-deploy, and tab.php is server-side code in the same
+trust boundary as the FHIR server. For multi-tenant or external-client
+scenarios, the legacy `httpAclResolver` path remains wired and is selected
+by simply unsetting `AGENT_HMAC_SECRET`.
+
+### 3.4 Why this still inherits OpenEMR's ACL
+
+- For **system tokens** (prewarm), `system/*.read` scopes hit the FHIR layer
+  and FHIR enforces the same ACL as any other client — the JWKS-based
+  client-credentials path is just the spec'd way to authenticate the caller.
+- For **user-context calls** in HMAC mode, the agent uses the system token
+  to fetch FHIR (`agent/src/orchestrator/`, commit `7ea246f91`) — the user
+  identity is the audit trail, the system identity is the authentication.
+  This matches how the prewarm path already worked: the system token reads,
+  the user identity is the attribution dimension.
+- **Read-only by scope** still holds: the agent's clients only request
+  `*.read`. Combined with the HTTP-client method allowlist and the empty
+  write-tool surface (§2.2.1), the agent cannot mutate clinical data.
+
+### 3.5 What the planning doc described (preserved for context)
+
+The original §3.1 specified two-grant OAuth: SMART `authorization_code` for
+clinician interactions, `client_credentials` for the prewarm worker. The
+prewarm half shipped (now JWT-asserted, see §3.2). The clinician-foreground
+half got replaced by the HMAC bridge after we hit two real problems with
+authorization_code in an embedded-panel context: (a) the SMART consent dialog
+fired on every chart open (UX-hostile), (b) the `initiate_login_uri` baked
+into the seed dump pointed at `localhost:8300` and survived OAuth-redirect
+rewrites (Known Issue #13 in `deploy/RAILWAY.md`). HMAC sidesteps both —
+no consent dance, no seed-baked URLs.
 
 ---
 
 ## 4. Caching & Context Strategy
+
+### 4.0 As-built notes (read first)
+
+The §4 design shipped largely as planned, with a few production refinements
+worth flagging up-front before the detailed sub-sections:
+
+- **SSE keep-alive on `/chat`** (commit `4c4fe4cae`,
+  `agent/src/http/routes/chat.ts:176-200`). The chat endpoint emits a
+  `: keepalive <iso>\n\n` comment every 10 s when no real event has fired.
+  Without this, Railway's edge proxy drops the connection at ~60 s of
+  silence and clinicians see the spinner spin forever during a slow
+  multi-tool turn.
+- **Per-trace Langfuse sample rate** (commit `a75dfdd16`,
+  `agent/src/observability/tracer.ts:40-53`). `LANGFUSE_SAMPLE_RATE` (0..1,
+  default 1.0) flips a uniform-random coin per top-level trace. Sampled-out
+  traces still execute identically — only the Langfuse upload is skipped —
+  so request behavior never changes with sampling. Set to 0.10–0.25 once
+  ClickHouse storage becomes the bottleneck (per-tier guidance in §7).
+- **Prewarm window expanded to 3 h, with cache invalidation endpoint**
+  (commit `96cc6f211`, `agent/src/http/routes/invalidate.ts`). The
+  planning text said T-30 min for Layer 2 prewarm; production widened the
+  candidate window so the rolling worker has time to absorb scheduling
+  noise without missing a render. `/invalidate/:patientId` lets OpenEMR
+  write hooks drop a stale entry mid-window.
+- **Briefing path actually reads Layer 2** (commit `2250471df`). An
+  embarrassing earlier bug had prewarm writing summaries that the briefing
+  request ignored — every "warm" briefing was actually re-rendering. The
+  fix wired `summaryCache.get` into the briefing handler.
+- **Conversation-archive Postgres deferred.** The planning doc's §4.14
+  long-term archive lives in Postgres; for MVP that table doesn't exist
+  yet — Redis sliding-window state + Langfuse traces cover the
+  audit-reconstruction need until a real customer requires the 6-year
+  store.
 
 ### 4.1 Critical distinction: cache size ≠ LLM context size
 These are two separate budgets and must be reasoned about independently.
@@ -860,26 +1064,61 @@ Each request becomes a single trace tree with the full timing/error/cost picture
 - **Archived conversation transcripts** — stay in their own Postgres (§4.14), encrypted, 6-year retention. Langfuse's Postgres trace store is configured for 30-day retention by default; not designed for multi-year forensic retention.
 - **Bill of record** — Anthropic Console. Langfuse computes cost from token counts × pricing tables; Console is what was actually billed. They should match; if they diverge, Console wins.
 
-#### Deployment on Railway
+#### Deployment on Railway (as-built — 5 Langfuse services, not 2)
 
-Two Railway services to add (one-time setup, ~30 min):
+Langfuse v3 split the planning-stage two-service shape into a five-service
+stack (commit `bdaa5b160`). What ships in production:
 
-1. **`langfuse-postgres`** — Railway Postgres plugin. Backs Langfuse's trace store. ~512 MB volume sufficient for MVP scale; scales up later.
-2. **`langfuse`** — custom service from the `langfuse/langfuse:latest` Docker image. Connects to the Postgres above via `DATABASE_URL` (auto-injected by Railway's plugin reference). Exposed only on the project's internal network — no public ingress. Internal hostname: `langfuse.railway.internal`.
+1. **`langfuse`** (web) — `langfuse/langfuse:latest`, public UI.
+2. **`langfuse-worker`** — `langfuse/langfuse-worker:3`, async ingestion +
+   scoring; internal-only.
+3. **`langfuse-clickhouse`** — `clickhouse-server:24.3-alpine`, columnar
+   trace + observation storage; 5 GB volume on `/var/lib/clickhouse`.
+4. **`langfuse-redis`** — Dockerfile-built `redis:7-alpine` with
+   `--requirepass` baked into `CMD` (Railway's start-command override
+   doesn't reach upstream-image entrypoints — Known Issue #16 in
+   `deploy/RAILWAY.md`); 1 GB volume on `/data`.
+5. **`langfuse-minio`** — Dockerfile-built `minio/minio:latest` with
+   bucket-init baked into `CMD` (Known Issue #17); 5 GB volume on `/data`.
 
-Updated service topology now has 6 services on the project canvas: `openemr`, `mysql`, `redis`, `agent`, `langfuse`, `langfuse-postgres`. The agent reaches Langfuse over the internal network at `http://langfuse.railway.internal`. Same trust boundary as the rest.
+Plus the existing **`Postgres` plugin** (shared with any future agent-side
+metadata; langfuse v3 added its own tables alongside whatever was there).
 
-#### Operational details
+**Headless bootstrap** (commit `bdaa5b160`, deprecates the old "create
+keys via UI" step). Setting `LANGFUSE_INIT_USER_EMAIL`,
+`LANGFUSE_INIT_USER_PASSWORD`, `LANGFUSE_INIT_USER_NAME`,
+`LANGFUSE_INIT_ORG_ID`, `LANGFUSE_INIT_ORG_NAME`,
+`LANGFUSE_INIT_PROJECT_ID`, `LANGFUSE_INIT_PROJECT_NAME`,
+`LANGFUSE_INIT_PROJECT_PUBLIC_KEY`, and
+`LANGFUSE_INIT_PROJECT_SECRET_KEY` on the `langfuse` web service before
+first boot creates the org / project / API key in one shot — no UI signup,
+no manual key-copy step. The PK/SK can be any opaque string
+(`pk-lf-<hex>` / `sk-lf-<hex>`); they're immediately valid against
+`/api/public/...` and get wired into the agent on the same deploy.
 
-- **Cost:** Langfuse software is free (open-source MIT license). The Railway cost is the two new services — roughly +$5–10/mo on Hobby plan for `langfuse` (small container) + `langfuse-postgres` (small DB).
-- **Retention:** configured server-side via Langfuse's `RETENTION_DAYS` env var. Default 30 days for MVP; tunable.
-- **Sampling:** none for MVP (every request fully traced). At scale, sample at 10–25% if Postgres pressure shows up.
-- **Secrets:** Langfuse `LANGFUSE_SECRET_KEY` and `LANGFUSE_PUBLIC_KEY` injected as Railway env vars on the agent service only. Never on `openemr` or in any image. Langfuse server-side has its own `NEXTAUTH_SECRET` and `SALT` env vars (random 32-byte strings, generated once at deploy time, kept in Railway's secret store).
-- **Access control:** Langfuse's web UI is exposed on a Railway-generated domain with HTTP basic auth or Cloudflare Access in front. Trace data contains PHI; UI access must be authenticated.
-- **Failure mode:** if Langfuse is unreachable (e.g., Postgres restart), the SDK buffers events in-memory and retries; agent operations are not blocked on Langfuse availability. If Langfuse is down for an extended period, the buffer overflows and trace events are dropped — observability degrades gracefully without breaking the agent.
-- **Backups:** Railway Postgres plugin includes daily snapshots; same posture as the OpenEMR MariaDB.
+Agent reaches Langfuse over the internal network at
+`http://langfuse.railway.internal:3000`. Trust boundary unchanged.
 
-**Pre-deployment items moved to §6.2** to avoid duplication. See §6.2 "Langfuse + Postgres side" for the checklist.
+#### Operational details (as-built)
+
+- **Sampling:** ships configurable via `LANGFUSE_SAMPLE_RATE` (default 1.0;
+  per-trace coin flip — sampled-out traces still execute, only upload skipped).
+- **Cost shown in trace `totalCost`:** ~$0.018 per chat trace for a typical
+  list query (see `COSTS.md` for the per-component breakdown).
+- **Judge LLM as nested generation** (commit `44a208fbb`). The verifier
+  judge calls were initially missing from Langfuse — they ran inside the
+  verifier without the SDK wrapping, so cost telemetry undercounted by ~half
+  on list answers. Fix: pass the wrapped Anthropic client into
+  `HaikuJudgeLlm` (see `agent/src/main.ts:172`) so judge calls record as
+  generations under the parent chat trace.
+- **PHI scrubber:** every attribute write passes through
+  `agent/src/observability/scrubber.ts` (allowlisted keys; raw payloads
+  serialized through `scrubPayload`). PHI never lands in trace attrs.
+- **Retention:** `RETENTION_DAYS=30` env var on `langfuse` web; tunable.
+- **Failure mode:** SDK buffers in-memory and retries; if Langfuse is down,
+  the agent keeps serving requests, observability degrades silently.
+
+**Pre-deployment items moved to §6.2.**
 
 ---
 
@@ -935,6 +1174,39 @@ In the agent service repo:
 ### 5.1 Requirement
 
 Every clinical claim must be traceable to a specific source in the patient's record (case study, page 3). Domain constraints (clinical rules, dosage thresholds, interaction flags) must be enforceable. The verification layer is what makes the agent's output trustworthy enough to put in front of a licensed clinician.
+
+### 5.1a As-built dispatcher (read first)
+
+The verifier ships as a three-stage dispatcher in
+`agent/src/verify/verifier.ts`:
+
+1. **Recommendation detector** runs first
+   (`agent/src/verify/recommendation-detector.ts`). If any cited claim reads
+   as prescriptive ("should," "recommend," "consider starting," "advise"),
+   **every** claim in the answer auto-fails with reason
+   `prescriptive_language` and the orchestrator gets one revision opportunity
+   to re-phrase observationally. This is the system-prompt invariant from
+   §5.4a backstopped at the verifier layer.
+2. **Class detection** (`agent/src/verify/class-detector.ts`) routes each
+   surviving citation: literal field equality → A; paraphrased display +
+   multi-resource derivations + bare/no-field citations → B; max-dose claims
+   → C. Commit `60a489cb1` was the load-bearing fix here — Class A was
+   silently rejecting paraphrased displays ("Type 2 diabetes" vs the SNOMED
+   display "Diabetes mellitus type 2") as `field_mismatch`, so list answers
+   dropped item-by-item. The detector now routes display-shaped fields and
+   bare citations to Class B by default.
+3. **Class B is batched** (commit `44a208fbb`,
+   `agent/src/verify/class-b.ts`). All Class B citations in one chat reply
+   collapse into a single judge LLM call (`judgeBatch`), wrapped by a
+   `verify.class-b.batch` Langfuse span carrying `batchSize`, `passCount`,
+   `failCount`, `durationMs`. Per-turn judge fan-out dropped from ~3–5
+   sequential calls to ~1.34 batched calls (`COSTS.md`); the verifier-side
+   spend on list answers fell from ~$0.007 to ~$0.0007 per query.
+
+Spans emitted per chat trace: `verify.class-a` (one per Class A citation),
+`verify.class-b.batch` (one per chat with the whole batch), `verify.class-c`
+(one per dose-rule check). The dispatcher tag lets the dashboard show which
+class is the slow one.
 
 ### 5.2 Mechanism — inline via `submit_final_answer`
 
@@ -1043,20 +1315,44 @@ Verification adds FHIR calls per submitted answer. For a typical 4-citation brie
 
 ## 6. Deployment Topology
 
-### 6.1 Target: Railway
-**Decision: Railway** as the deployment platform. Rationale: managed HTTPS, automatic domains, plugin databases (MySQL + Redis), secret management UI, log streaming, fast redeploys. The cost premium over a raw VM is single digits per month and the time savings are material for a one-week MVP.
+### 6.1 Target: Railway (as built — 10 services)
 
-**Service layout on Railway:**
-| Service | Type | Notes |
-|---|---|---|
-| `openemr` | Custom Dockerfile | Built from `openemr/openemr:latest` base + the `deploy/init-sites.sh` volume seed (per `DEPLOYMENT.md`). Strip XDebug, Selenium, phpMyAdmin, mailpit, openldap — those are dev-only. |
-| `mysql` | Railway plugin | Managed; backups enabled. |
-| `redis` | Railway plugin | Managed; ephemeral cache (no persistence needed). |
-| `agent` | Custom Dockerfile | Node.js + TypeScript service running the LLM orchestration + tool layer. |
-| `langfuse` | Custom service from `langfuse/langfuse:latest` | Self-hosted observability dashboard + trace API. Internal-only; UI exposed via Railway domain + auth. |
-| `langfuse-postgres` | Railway Postgres plugin | Backs Langfuse's trace store. Daily snapshots. |
+**Decision: Railway** as the deployment platform. Rationale: managed HTTPS,
+automatic domains, plugin databases, secret management UI, log streaming,
+fast redeploys. The cost premium over a raw VM is single digits per month.
 
-All six linked on Railway's internal network. Public ingress only on `openemr` (and on `agent` if the UI panel calls it cross-origin; on `langfuse` if you want the dashboard reachable from outside the VPC).
+**Live service layout on Railway** (project
+`agentforge-clinical-copilot`, id `3f2a4da2-f7b8-47ee-b5ff-8f8c2c5b53bd`,
+from `deploy/RAILWAY.md` Progress Log 2026-05-03 — see §1.1 for the full
+table):
+
+| Service | Source | Public? | Notes |
+|---|---|---|---|
+| `openemr` | `Dockerfile` | yes | Built from `openemr/openemr:latest` base + `deploy/init-sites.sh` volume seed. Co-Pilot module shipped in image (commit `2110d075d`). |
+| `agent` | `Dockerfile.agent` | yes | Node.js + TypeScript orchestrator + tool layer. |
+| `MySQL` | Railway plugin | no | OpenEMR DB. Plugin lands as `MySQL` (capitalized) — Known Issue #2. |
+| `Redis` | Railway plugin | no | Cache + conversation state. |
+| `Postgres` | Railway plugin | no | Langfuse metadata DB. |
+| `langfuse` (web) | Dockerfile | yes (UI) | `langfuse/langfuse:latest`, headless-bootstrap via `LANGFUSE_INIT_*`. |
+| `langfuse-worker` | Dockerfile | no | `langfuse/langfuse-worker:3`. |
+| `langfuse-clickhouse` | Dockerfile | no | Trace + observation columnar store, 5 GB volume. |
+| `langfuse-redis` | Dockerfile | no | Queue, `--requirepass` baked into CMD, 1 GB volume. |
+| `langfuse-minio` | Dockerfile | no | Event blobs, bucket-init baked into CMD, 5 GB volume. |
+
+All linked on Railway's internal network. Public ingress only on `openemr`,
+`agent`, and `langfuse` (web UI). The Langfuse v3 stack image-services use
+Dockerfile-build sources (not raw `Docker Image` source) because Railway's
+start-command override doesn't reach upstream-image entrypoints — see
+`deploy/RAILWAY.md` Known Issue #16 for the full diagnosis and
+`deploy/langfuse-railway/<service>/Dockerfile` for the per-service
+overrides.
+
+**Walkthrough + 18 Known Issues live in `deploy/RAILWAY.md`** — the doc is
+the canonical record of the deploy iteration (image env-name mismatches,
+plugin capitalization quirks, `.railwayignore` over-matching, SMART
+`initiate_login_uri` localhost baking, `mod_active=0` in seed, three
+`OEGlobalsBag` method gaps in our fork vs the deployed image, MinIO bucket
+bootstrap, drive-key crypto blocker, etc.). Read it before any redeploy.
 
 ### 6.2 Pre-deployment checklist
 
@@ -1078,12 +1374,14 @@ All six linked on Railway's internal network. Public ingress only on `openemr` (
 - [ ] Anthropic API key as a Railway secret on the `agent` service only — never on `openemr` or in any image.
 - [ ] OAuth client registered on OpenEMR (`POST /oauth2/default/registration`) + enabled (`UPDATE oauth_clients SET is_enabled=1`); `client_id` + `client_secret` stored as Railway secrets on the `agent` service.
 
-**Langfuse + Postgres side (new, per §4.15):**
-- [ ] `langfuse-postgres` Railway plugin added; `DATABASE_URL` linked to `langfuse` service.
-- [ ] `langfuse` service deployed from `langfuse/langfuse:latest`; env vars `NEXTAUTH_SECRET`, `SALT`, `DATABASE_URL`, `RETENTION_DAYS=30` set.
-- [ ] No public ingress on `langfuse-postgres` (internal only); UI on `langfuse` either internal-only OR public + Langfuse's built-in user auth.
-- [ ] First-run admin account created on Langfuse UI; tester clinician account added for the demo video.
-- [ ] Agent service env vars `LANGFUSE_SECRET_KEY`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_BASE_URL=http://langfuse.railway.internal` set; verified the agent emits a test trace.
+**Langfuse v3 stack (5 services — per §4.15 as-built):**
+- [ ] Postgres plugin in place; `DATABASE_URL` referenced by `langfuse` web.
+- [ ] `langfuse-clickhouse`, `langfuse-redis`, `langfuse-minio` deployed from per-service Dockerfiles under `deploy/langfuse-railway/` (each `FROM`s the upstream image and bakes the right `CMD` with `ENTRYPOINT []` to clear the upstream entrypoint — Known Issue #16).
+- [ ] `langfuse-minio` bucket-init baked into CMD (creates `langfuse` and `langfuse-media` buckets — Known Issue #17).
+- [ ] `langfuse-worker` deployed from `langfuse/langfuse-worker:3`.
+- [ ] `langfuse` web deployed from `langfuse/langfuse:latest` with env vars `NEXTAUTH_SECRET`, `SALT`, `DATABASE_URL`, `RETENTION_DAYS=30`, plus the headless `LANGFUSE_INIT_*` set (creates org/project/user/PK-SK on first boot — Known Issue #19).
+- [ ] No public ingress on `Postgres`, `langfuse-clickhouse`, `langfuse-redis`, `langfuse-minio`, `langfuse-worker` (internal only). Public on `langfuse` web for dashboard.
+- [ ] Agent env vars `LANGFUSE_SECRET_KEY`, `LANGFUSE_PUBLIC_KEY` (the headless PK/SK), `LANGFUSE_BASE_URL=http://langfuse.railway.internal:3000`, `LANGFUSE_SAMPLE_RATE=1.0` set; agent startup logs show `tracing=true` and a test trace lands in `/api/public/traces` within ~30 s.
 
 ### 6.3 Why not Vercel / serverless
 OpenEMR is stateful, long-running PHP + MySQL with a persistent filesystem. Vercel's edge/serverless model is wrong shape. The agent service alone *could* run on serverless, but co-locating it with OpenEMR on Railway is simpler and avoids a second platform to manage.
@@ -1234,4 +1532,53 @@ Eval ground truth is **deterministic** because Synthea data is deterministic —
 - CI integration approach decided (npm script + GH Actions + Langfuse).
 - Per-UC case-count budget set (~60 cases for MVP).
 - Pass/fail criteria defined per dimension (citation verifiability binary; latency budget per UC; refusal correctness via regex + judge LLM; missing-data handling via deliberately-incomplete synthetic patients).
+
+---
+
+## 10. As-built diff — what shipped vs what was planned
+
+A short consolidation of the planning-stage shape vs the live deployment, so
+case-study evaluators can see where reality forced changes and why. Detail
+inline in the relevant sections; this is the index.
+
+| # | Planned | Built | Why the diff |
+|---|---|---|---|
+| 1 | Two-grant OAuth (auth-code + client-credentials) for both user and system tokens | **HMAC JWT bridge** for user identity (`tab.php` mints, agent verifies) + **SMART Backend Services** (JWT-asserted client_credentials with JWKS) for system tokens | Auth-code consent dialog fired on every chart open and the seed-baked `initiate_login_uri=localhost:8300` survived OAuth-redirect rewrites (`deploy/RAILWAY.md` Known Issue #13). HMAC works across SSO/LDAP without a re-mintable credential. SMART Backend Services is the spec'd answer for system tokens; OpenEMR's introspect requires the JWKS path anyway (Known Issue #6 in the SMART unblock list). Commit `52d2b59cb` (HMAC), `4081dccb6` (Backend Services). |
+| 2 | `MAX_TOOL_ROUNDS = 6` | `HARD_CEILING = 12` defensively, with LoopGuard catching repetition/cycles before that | Clinical lookups occasionally need 5–7 legitimate rounds (lab trend → encounter detail → encounter note → med history is already 4). LoopGuard (`agent/src/orchestrator/loop-runner.ts`) catches stuck-on-same-tool patterns earlier; the higher numeric ceiling is just the runaway backstop. |
+| 3 | Sonnet default for orchestration | **Haiku 4.5 default** for orchestrator and verifier judge | Measured per-turn cost is $0.0136 with batched verifier (`COSTS.md`) — 3–5× cheaper than Sonnet on the same prompt. Eval doesn't show degradation on chart-grounded answers; Sonnet is a one-line `ANTHROPIC_MODEL` flip if it ever does. |
+| 4 | Class B verified per-citation (one judge call each) | **Class B batched** — one judge LLM call per chat reply adjudicates every Class B citation | Per-turn judge fan-out dropped from ~3–5 sequential calls to ~1.34 batched calls; verifier-side spend on list answers fell from ~$0.007 to ~$0.0007 per query. Commit `44a208fbb`. |
+| 5 | Class A handled paraphrased displays | **Display-shape paraphrases route to Class B** automatically | Class A was silently rejecting "Type 2 diabetes" vs SNOMED display "Diabetes mellitus type 2" as `field_mismatch`, so list answers dropped item-by-item. Class detector now routes display-shaped fields and bare/no-field citations to B by default. Commit `60a489cb1`. |
+| 6 | "Tool description" prescriptive check | **Recommendation detector** as the verifier's first stage; if any cited claim reads as prescriptive, all claims auto-fail with `prescriptive_language` and the model gets one revision | Backstops the system-prompt invariant at the verifier layer rather than trusting the prompt alone. `agent/src/verify/recommendation-detector.ts`. |
+| 7 | Conversation-archive Postgres (6-year encrypted store) | **Deferred** — Redis sliding-window state + Langfuse traces only | Adding a third DB to maintain pre-pilot wasn't worth it; for MVP the Redis state and Langfuse trace store cover the audit-reconstruction need. Re-adds when a real customer requires the 6-year retention. |
+| 8 | Two Langfuse services (`langfuse` + `langfuse-postgres`) | **Five Langfuse services** (web, worker, clickhouse, redis, minio) + the existing `Postgres` plugin | Langfuse v3 split the monolith. The local docker-compose still uses the planning shape (Langfuse v2); Railway uses v3 because the headless `LANGFUSE_INIT_*` bootstrap requires it (eliminates the manual UI-signup step). Commit `bdaa5b160`. |
+| 9 | Cache + tracing wiring "just works" | **SSE keep-alive** (10 s comments) added to `/chat`; **per-trace `LANGFUSE_SAMPLE_RATE`** added; **judge calls recorded as nested generations** | Discovered late: chats died at ~60 s on Railway's idle-proxy timeout (commit `4c4fe4cae`); Langfuse undercounted cost ~50% on list answers because judge calls weren't wrapped (commit `44a208fbb`); sampling needed for cost control at scale (commit `a75dfdd16`). |
+| 10 | Local-only seed restore on first deploy | **Seed-matching drive crypto keys shipped in image** (commit `7b1a37ca6`) | The seed dump's `keys` table didn't match the keys generated by the openemr image on first boot, so every page returned 500 with "Key in drive is not compatible with key in database" (`deploy/RAILWAY.md` Known Issue #15). Baking the seed's drive keys into the image overlay fixes the round-trip. |
+| 11 | Module auto-registers via OpenEMR's MenuEvent dispatcher | **`init-sites.sh` patches `standard.json` + `chart_review.json` directly** at boot | `MenuEvent::MENU_UPDATE` dispatcher requires `OEGlobalsBag::getKernel()`, which our fork has but the deployed `openemr/openemr:latest` base image doesn't (Known Issue #16). Direct JSON patching is idempotent and works against any image vintage. |
+| 12 | Six services on the project canvas | **Ten** | See #8. |
+
+---
+
+## 11. Why a conversational agent (not a dashboard or chart view)
+
+The case study explicitly invites a critique of shape: a "Co-Pilot" could
+have been a structured dashboard, a smart chart-summary widget, or a
+conversational interface. We picked conversational, deliberately, for each
+user-facing capability. The defense per capability:
+
+| Capability | Why a chat surface beats a dashboard / chart view |
+|---|---|
+| **Pre-visit briefing (UC-1)** | A dashboard shows fields; a briefing answers *"what should this 90-second visit be about?"* — synthesis across the schedule + chart, conditioned on reason-for-visit and specialty. The output is prose, not numbers, and the prose changes per visit. A dashboard would show the same fields every time and the clinician would still have to do the synthesis. |
+| **Med ↔ problem reconciliation (UC-2)** | Reconciliation is *"is the active med list consistent with the active problem list, and where it isn't, what's the trail?"* — fundamentally an explanatory question whose answer cites multiple resources. A side-by-side table can flag mismatches but can't explain them; a chat with citations can. |
+| **Med provenance (UC-3)** | "What was the indication for the gabapentin?" is a free-form question whose answer lives in encounter notes (`DocumentReference`), not structured fields. A chart view shows the prescription; the chat traces the prescribing chain back to the encounter note that justifies it. |
+| **Lab-trend Q&A (UC-4)** | "How has her A1C trended?" is a closed-form question with infinite phrasings ("trending up?" "stable?" "compared to last year?"). A trend graph shows numbers; the chat answers the actual question, in the actual phrasing, and cites the Observation IDs. The user can ask follow-ups ("when did the rise start?") that no fixed dashboard widget can pre-answer. |
+| **Refill safety pre-check (UC-5)** | "Is anything new since the last refill that should change the refill?" requires reading recent encounters + new diagnoses + new allergies, comparing against the medication's monitoring requirements. A dashboard that surfaced *every* recent change would drown the clinician; the chat surfaces only what's relevant to *this* med, and only when asked. |
+| **Refusal as a feature** | Dashboards never refuse — they show whatever's in the field. A chat agent can say *"I do not perform drug-interaction checking; use your prescribing tool's interaction module"* (UC-1's DDI guardrail) or *"No indication recorded"* (UC-3's missing-indication test) — both are correct behaviors that a dashboard cannot express. |
+| **Multi-turn follow-up** | The 90-second-between-rooms scenario is question-shaped, not view-shaped: *"refresh me on this patient"* → *"what was the indication for the gabapentin?"* → *"any recent A1Cs?"* — three different shapes of question, in 60 seconds, against the same chart. A chat handles this; a dashboard would require three different screens. |
+
+**What the chat is not.** It is not a generic medical-knowledge bot; it
+refuses to opine outside the chart (§5.4a invariants). It is not a
+prescribing tool; it has no write surface (§2.2.1). It is not a
+diagnostician; it surfaces evidence and defers clinical judgment. The
+shape is "fast-reading research assistant who knows this patient" — and
+that role is conversational by nature.
 
