@@ -484,6 +484,24 @@ $queryString = '?pid=' . rawurlencode((string) $pid)
     . '&iss=' . rawurlencode($fhirBase)
     . '&launch=' . rawurlencode('copilot-' . $pid);
 
+// Derive the clinician's job role from username convention. Used by the
+// agent to tailor the briefing's abstraction level (provider vs nurse vs
+// admin). Maps to one of: 'physician', 'nurse_practitioner',
+// 'registered_nurse', 'licensed_practical_nurse', 'admin'.
+$clinicianRole = 'physician'; // safest default for unknown authorized users
+$uname = strtolower((string) ($_SESSION['authUser'] ?? ''));
+if (str_starts_with($uname, 'np_')) {
+    $clinicianRole = 'nurse_practitioner';
+} elseif (str_starts_with($uname, 'rn_')) {
+    $clinicianRole = 'registered_nurse';
+} elseif (str_starts_with($uname, 'lpn_')) {
+    $clinicianRole = 'licensed_practical_nurse';
+} elseif (str_starts_with($uname, 'fd_') || str_starts_with($uname, 'billing_') || $uname === 'admin') {
+    $clinicianRole = 'admin';
+} elseif (str_starts_with($uname, 'dr_')) {
+    $clinicianRole = 'physician';
+}
+
 // Inject globals as a <script> right after <head>. panel.js prefers them
 // over the URL-derived defaults.
 $injection = "<script>\n"
@@ -495,6 +513,7 @@ $injection = "<script>\n"
     . 'window.__COPILOT_FHIR_PATIENT_ID__ = ' . json_encode($fhirPatientId) . ";\n"
     . 'window.__COPILOT_PATIENT_NAME__ = ' . json_encode($patientName) . ";\n"
     . 'window.__COPILOT_FHIR_APPT_ID__ = ' . json_encode($fhirApptId) . ";\n"
+    . 'window.__COPILOT_CLINICIAN_ROLE__ = ' . json_encode($clinicianRole) . ";\n"
     . 'window.__COPILOT_FHIR_BASE__ = ' . json_encode($fhirBase) . ";\n"
     . "</script>\n";
 

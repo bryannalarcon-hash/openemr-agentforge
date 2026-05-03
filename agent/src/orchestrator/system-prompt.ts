@@ -94,6 +94,18 @@ export interface SystemPromptInputs {
    */
   readonly practitionerName?: string | null;
   /**
+   * Briefing-only: clinician's job role. Drives the abstraction level of
+   * the summary — physicians get diagnostic-grade reasoning context;
+   * nurses get orders / meds / vitals without diagnostic framing; admins
+   * get demographics + appointment context only.
+   *
+   * Accepted values: 'physician' | 'nurse_practitioner' | 'registered_nurse'
+   *                | 'licensed_practical_nurse' | 'admin' | undefined
+   * undefined falls back to the physician-grade default (safest for any
+   * authorized clinical user when role can't be resolved).
+   */
+  readonly clinicianRole?: string | null;
+  /**
    * The summary card injected as patient context. Built by
    * `buildSummaryCard(bundle)` from `context-builder.ts`.
    */
@@ -126,6 +138,50 @@ const TOOLING_GUIDANCE_BRIEFING = [
   '- Keep it tight — clinicians read this in seconds, not minutes.',
   '- If something the clinician would expect to see is missing from the chart, say so explicitly rather than fabricate.',
 ].join('\n');
+
+/**
+ * Per-role briefing focus. Appended after the generic briefing workflow
+ * so the LLM tailors abstraction level + emphasis. Unknown role → no
+ * extra block (model uses the generic guidance only).
+ */
+function renderRoleGuidance(role: string | null | undefined): string | null {
+  if (!role) return null;
+  const normalized = role.toLowerCase().replace(/-/g, '_');
+  switch (normalized) {
+    case 'physician':
+    case 'nurse_practitioner':
+      return [
+        '',
+        'Audience focus (provider — physician or NP):',
+        '- Lead with the reason for visit and any active diagnoses that may shape the encounter.',
+        '- Surface lab trends, imaging findings, and medication-condition relationships.',
+        '- Note absent-but-expected items (overdue screenings, missing baseline labs for the active problems).',
+        '- Reasoning-grade abstraction is appropriate; the reader will make the diagnostic call.',
+      ].join('\n');
+    case 'registered_nurse':
+    case 'licensed_practical_nurse':
+      return [
+        '',
+        'Audience focus (nurse):',
+        '- Lead with allergies, active medications (with last administration time when known), and current vitals.',
+        '- Surface in-progress orders + tasks the nurse needs to act on this visit.',
+        '- Skip diagnostic reasoning — that is the provider\'s call.',
+        '- Flag safety-relevant items: fall risk, isolation precautions, anticoagulants, recent vitals out of range.',
+      ].join('\n');
+    case 'admin':
+    case 'front_desk':
+    case 'billing':
+      return [
+        '',
+        'Audience focus (administrative):',
+        '- Surface only demographics, appointment context, insurance/billing status, and intake-form completion.',
+        '- Do NOT surface clinical detail (problems, medications, lab values, allergies). Replace with: "(clinical detail not shown for this role)".',
+        '- This summary is for check-in / scheduling support, not clinical work.',
+      ].join('\n');
+    default:
+      return null;
+  }
+}
 
 function renderInvariants(): string {
   return REFUSAL_INVARIANTS.map((inv) => `- ${inv.text}`).join('\n');
@@ -165,6 +221,10 @@ export function buildSystemPrompt(input: SystemPromptInputs): string {
 
   if (input.mode === 'briefing') {
     sections.push(TOOLING_GUIDANCE_BRIEFING);
+    const roleGuidance = renderRoleGuidance(input.clinicianRole ?? null);
+    if (roleGuidance) {
+      sections.push(roleGuidance);
+    }
     const apptLine = renderAppointmentLine(
       input.appointmentReason ?? null,
       input.appointmentReasonText ?? null,

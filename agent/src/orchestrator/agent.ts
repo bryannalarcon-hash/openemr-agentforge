@@ -113,6 +113,7 @@ interface BriefingArgs {
   readonly siteId: SiteId;
   readonly appointmentId: AppointmentId;
   readonly userToken?: string;
+  readonly clinicianRole?: string;
 }
 
 function nowDefault(): Date {
@@ -319,6 +320,7 @@ export class DefaultOrchestrator implements Orchestrator {
         appointmentReasonText: apptCtx?.reasonText ?? null,
         practitionerSpecialty: apptCtx?.practitionerSpecialty ?? null,
         practitionerName: apptCtx?.practitionerName ?? null,
+        clinicianRole: args.clinicianRole ?? null,
         ...(this.opts.model !== undefined ? { model: this.opts.model } : {}),
         ...(this.opts.maxTokens !== undefined ? { maxTokens: this.opts.maxTokens } : {}),
       },

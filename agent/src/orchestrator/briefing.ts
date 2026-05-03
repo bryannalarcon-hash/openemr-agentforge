@@ -59,6 +59,11 @@ export interface BriefingInputs {
   readonly appointmentReasonText?: string | null;
   readonly practitionerSpecialty?: string | null;
   readonly practitionerName?: string | null;
+  /**
+   * Clinician's job role — drives the briefing's abstraction level.
+   * See SystemPromptInputs.clinicianRole for accepted values.
+   */
+  readonly clinicianRole?: string | null;
   readonly model?: string;
   readonly maxTokens?: number;
 }
@@ -182,6 +187,7 @@ export async function renderBriefing(
     appointmentReasonText: input.appointmentReasonText ?? null,
     practitionerSpecialty: input.practitionerSpecialty ?? null,
     practitionerName: input.practitionerName ?? null,
+    clinicianRole: input.clinicianRole ?? null,
   });
 
   const params: AnthropicCreateParams = {

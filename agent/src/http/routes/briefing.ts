@@ -40,12 +40,14 @@ export function buildBriefingRoutes(deps: BriefingRoutesDeps): Router {
         const site = makeSiteId(req.header('X-Site-Id') ?? deps.defaultSiteId);
         const token = req.locals?.token;
 
+        const role = req.header('X-Clinician-Role')?.trim().toLowerCase();
         const answer = await deps.orchestrator.briefing({
           userId: principal.userId,
           patientId: pid,
           siteId: site,
           appointmentId: apptId,
           ...(token !== undefined ? { userToken: token } : {}),
+          ...(role ? { clinicianRole: role } : {}),
         });
         res.status(200).json(answer);
       } catch (err) {

@@ -877,10 +877,16 @@ async function fetchBriefing() {
     const token = getToken();
     const url   = `${API_URL}/briefing/${encodeURIComponent(PATIENT_ID)}/${encodeURIComponent(APPT_ID)}`;
 
+    // Forward the clinician's job role so the agent can tailor the
+    // briefing's abstraction level (provider vs nurse vs admin). Falls
+    // back to physician when tab.php couldn't derive one.
+    const role = (typeof window.__COPILOT_CLINICIAN_ROLE__ === 'string'
+      && window.__COPILOT_CLINICIAN_ROLE__) || 'physician';
     const resp = await fetch(url, {
       headers: {
         Authorization: `Bearer ${token ?? ''}`,
         'X-Site-Id': 'default',
+        'X-Clinician-Role': role,
       },
     });
 

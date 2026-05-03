@@ -40,5 +40,7 @@ export interface Orchestrator {
     siteId: SiteId;
     appointmentId: AppointmentId;
     userToken?: string;
+    /** Job role for prompt tailoring; optional. See SystemPromptInputs.clinicianRole. */
+    clinicianRole?: string;
   }): Promise<FinalAnswer>;
 }
