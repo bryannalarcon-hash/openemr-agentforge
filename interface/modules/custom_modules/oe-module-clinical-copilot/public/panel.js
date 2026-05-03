@@ -541,6 +541,10 @@ function switchToPatient(fhirId, name) {
   // Mark this as a user override so the chart poller leaves it alone
   // until OpenEMR's session shows a NEW chart open.
   userPickerOverride = true;
+  // Manual switches don't carry an appointment context — clear the prior
+  // patient's APPT_ID so the briefing path bails cleanly. Otherwise we'd
+  // re-fetch the OLD appointment's briefing under the NEW patient.
+  APPT_ID = '';
   updatePatientHeader();
   appendSystemNote(`Asking about ${name || fhirId} now`);
   // Close the picker
@@ -549,6 +553,13 @@ function switchToPatient(fhirId, name) {
   if (toggle && panel) {
     panel.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
+  }
+  // Hide the prior patient's briefing — it's stale now. fetchBriefing()
+  // would skip on missing APPT_ID anyway; without this the prior briefing
+  // would linger on screen attributing facts to a different patient.
+  const briefingSection = document.getElementById('briefing-section');
+  if (briefingSection) {
+    briefingSection.hidden = true;
   }
 }
 

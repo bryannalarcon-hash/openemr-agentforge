@@ -138,6 +138,10 @@ body {
   font-size: 12px;
   color: #6c757d;
 }
+/* `display: flex` above wins over the [hidden] attribute's UA `display: none`,
+   so toggling `spinner.hidden = true` from JS leaves the spinner visible.
+   Same workaround as `.copilot-input-bar__hint[hidden]` (line ~578). */
+.copilot-briefing__spinner[hidden] { display: none !important; }
 
 /* ── Divider ──────────────────────────────────────────────────────────────── */
 .copilot-divider {
