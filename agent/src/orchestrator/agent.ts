@@ -194,10 +194,23 @@ export class DefaultOrchestrator implements Orchestrator {
         state.messages.push(userMsg);
 
         // 3. Load the patient bundle.
+        //
+        // When the agent is gated by HMAC auth (AGENT_HMAC_SECRET set),
+        // args.userToken is an HMAC JWT signed by tab.php — meaningful
+        // ONLY at the agent. OpenEMR's FHIR endpoint doesn't recognize
+        // it (returns 401). For FHIR fetches we substitute the agent's
+        // own SMART Backend Services system token so the upstream call
+        // succeeds. The userId in args (extracted from the HMAC JWT's
+        // sub) still drives ACL + cache keys + audit log attribution.
+        let fhirToken = args.userToken;
+        if (process.env['AGENT_HMAC_SECRET']) {
+          const sys = await self.deps.tokens.getSystemToken();
+          fhirToken = sys.access_token;
+        }
         const bundle = await self.deps.contextLoader.load({
           site: args.siteId,
           userId: args.userId,
-          userToken: args.userToken,
+          userToken: fhirToken,
           patientId: args.patientId,
         });
 
@@ -223,13 +236,16 @@ export class DefaultOrchestrator implements Orchestrator {
           ...(args.appointmentId !== undefined ? { appointmentId: args.appointmentId } : {}),
           siteId: args.siteId,
           bundle,
-          authToken: args.userToken,
+          // Same swap as the bundle load above: tools also call FHIR
+          // (e.g. verifier re-fetches), so they need a token OpenEMR
+          // accepts. fhirToken is the system token in HMAC mode.
+          authToken: fhirToken,
           fhir: self.deps.fhir,
           knowledge: self.deps.knowledge,
         });
 
         let userToken: UserAuthToken = {
-          access_token: args.userToken,
+          access_token: fhirToken,
           // Synthesized envelope — the orchestrator does not own token
           // metadata in this code path; the real refresh path in the HTTP
           // layer (S11) will pass through a richer object.

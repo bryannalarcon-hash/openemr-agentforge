@@ -89,11 +89,16 @@ export class DefaultVerifier implements Verifier {
   /**
    * Wrap a per-class verifier dispatch in a span so Langfuse shows A/B/C
    * breakdowns. Span name is `verify.class-a` / `class-b` / `class-c`.
+   *
+   * The span also records the verdict (`verificationPass`: bool) so the
+   * Langfuse UI can filter on `verificationPass:false` to surface
+   * unverifiable claims at a glance — and sets statusMessage='verify-fail'
+   * on failures so the span visually flags red in the trace waterfall.
    */
-  private async withVerifierSpan<T>(
+  private async withVerifierSpan(
     verifierClass: 'A' | 'B' | 'C',
-    fn: () => Promise<T>,
-  ): Promise<T> {
+    fn: () => Promise<ClaimVerification>,
+  ): Promise<ClaimVerification> {
     if (this.tracer === undefined) return fn();
     const span = this.tracer.startSpan(`verify.class-${verifierClass.toLowerCase()}`, {
       verifierClass,
@@ -102,9 +107,19 @@ export class DefaultVerifier implements Verifier {
     try {
       const result = await fn();
       span.setAttribute('durationMs', this.now() - start);
-      span.setStatus('ok');
+      span.setAttribute('verificationPass', result.pass);
+      // Surface failures as orange in the Langfuse waterfall (not red,
+      // because a class-A failure is a verifier rejecting an unverifiable
+      // claim — that's the verifier doing its job, not an internal error).
+      if (result.pass) {
+        span.setStatus('ok');
+      } else {
+        span.setStatus('error', `verify-fail:${result.reason ?? 'unknown'}`);
+      }
       return result;
     } catch (err) {
+      // Real internal error — verifier itself crashed, not a claim being
+      // rejected. Distinct from a normal verify-fail.
       span.setAttribute('durationMs', this.now() - start);
       span.setStatus('error', err instanceof Error ? err.message : 'verify_failed');
       throw err;

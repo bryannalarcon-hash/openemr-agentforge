@@ -57,3 +57,4 @@ tools/smoke-e2e/
 # Local installer-generated secrets + Langfuse runtime env
 deploy/.local-secrets.env
 deploy/langfuse/.env
+DEPLOYMENT_PLAN.md

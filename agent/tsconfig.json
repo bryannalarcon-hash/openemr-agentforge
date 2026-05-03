@@ -31,5 +31,5 @@
     }
   },
   "include": ["src/**/*.ts", "src/**/*.json", "tests/**/*.ts"],
-  "exclude": ["dist", "node_modules"]
+  "exclude": ["dist", "node_modules", "tests/smoke/**"]
 }
