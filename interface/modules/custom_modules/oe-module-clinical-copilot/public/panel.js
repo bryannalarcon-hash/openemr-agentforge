@@ -893,7 +893,14 @@ async function sendMessage(userMessage) {
           }
         }
       } else if (data.type === 'stop') {
-        // Normal stop — nothing extra needed
+        // Some chat paths terminate with `stop` instead of `final` (e.g.
+        // an early refusal, max-tokens cap, or a tool-only turn that
+        // never emits a final answer). Stamp finalTs here too so the
+        // timing displayed under the bubble reflects the perceived end
+        // of the response in those cases.
+        if (finalTs === null) {
+          finalTs = performance.now();
+        }
       }
     });
 
