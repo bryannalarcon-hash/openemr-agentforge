@@ -223,33 +223,6 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* ── Citations ────────────────────────────────────────────────────────────── */
-.copilot-citations {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.copilot-citation {
-  font-size: 11px;
-}
-
-.copilot-citation__link,
-.copilot-inline-ref {
-  color: #1A6A6E;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.copilot-citation__link:hover,
-.copilot-inline-ref:hover {
-  color: #0d4b4e;
-  text-decoration: none;
-}
-
 /* ── Input bar ────────────────────────────────────────────────────────────── */
 /* Extra bottom padding keeps the textarea + send button clear of the
  * OpenEMR shell's footer (the "OpenEMR x.y dev" strip lives just below

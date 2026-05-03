@@ -899,10 +899,8 @@ async function fetchBriefing() {
 
     // data is a FinalAnswer: { answer, citations, confidence }
     briefingBody.innerHTML = renderMarkdownLike(data.answer ?? '');
-    if (Array.isArray(data.citations) && data.citations.length > 0) {
-      briefingBody.appendChild(renderCitations(data.citations));
-    }
-    activateCitations(briefingBody);
+    // Citation links suppressed per user preference. Verifier audit
+    // trail unchanged — only the bubble-rendered links are dropped.
 
     // Expose TTFT for Cypress assertions
     window.__copilotBriefingTTFT__ = ttft;
@@ -1048,10 +1046,9 @@ async function sendMessage(userMessage) {
         if (answer) {
           accumulated = answer.answer ?? accumulated;
           assistantBubble.innerHTML = renderMarkdownLike(accumulated);
-          if (Array.isArray(answer.citations) && answer.citations.length > 0) {
-            assistantBubble.appendChild(renderCitations(answer.citations));
-          }
-          activateCitations(assistantBubble);
+          // Citation links suppressed per user preference. The verifier
+          // still re-fetches every cited resource (audit trail intact);
+          // we just don't render them as clickable links in the bubble.
           // Store conversationId if returned (not in this mock but future-proof)
           // Server may echo back the conversationId; we mint client-side
           // so this is informational only.
@@ -1189,94 +1186,7 @@ function parseSSEEvent(raw) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 8. Citation rendering
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Build a <ul> of citation links for a FinalAnswer.citations array.
- * Clicking a citation opens the OpenEMR resource detail view.
- *
- * @param {Array<{resourceType: string, resourceId: string, claim: string}>} citations
- * @returns {HTMLElement}
- */
-function renderCitations(citations) {
-  const list = document.createElement('ul');
-  list.className = 'copilot-citations';
-  list.setAttribute('aria-label', 'Citations');
-
-  for (const c of citations) {
-    const item = document.createElement('li');
-    item.className = 'copilot-citation';
-
-    const link = document.createElement('a');
-    link.className = 'copilot-citation__link';
-    link.href = buildResourceUrl(c.resourceType, c.resourceId);
-    link.target = '_parent';  // Open in the parent OpenEMR frame
-    link.rel = 'noopener';
-    link.dataset.resourceType = c.resourceType;
-    link.dataset.resourceId   = c.resourceId;
-    link.textContent = c.claim ?? `${c.resourceType}/${c.resourceId}`;
-    link.title = `View ${c.resourceType}/${c.resourceId} in OpenEMR`;
-
-    item.appendChild(link);
-    list.appendChild(item);
-  }
-
-  return list;
-}
-
-/**
- * Build an OpenEMR resource detail URL for a given FHIR resource type + id.
- * Maps common resource types to OpenEMR's encounter/patient file URLs.
- *
- * @param {string} resourceType
- * @param {string} resourceId
- * @returns {string}
- */
-function buildResourceUrl(resourceType, resourceId) {
-  // The iframe is sandboxed; links open in _parent (the patient chart frame).
-  // URL patterns match OpenEMR's interface/patient_file structure.
-  const base = `${window.parent.location.origin}`;
-
-  const map = {
-    Condition:        `/interface/patient_file/encounter/encounter_top.php?set_encounter=`,
-    Observation:      `/interface/patient_file/encounter/encounter_top.php?set_encounter=`,
-    MedicationRequest: `/interface/patient_file/summary/demographics.php`,
-    AllergyIntolerance: `/interface/patient_file/summary/demographics.php`,
-    Procedure:        `/interface/patient_file/encounter/encounter_top.php?set_encounter=`,
-    DiagnosticReport: `/interface/patient_file/encounter/encounter_top.php?set_encounter=`,
-    Immunization:     `/interface/patient_file/summary/demographics.php`,
-  };
-
-  const path = map[resourceType]
-    ?? `/interface/patient_file/summary/demographics.php`;
-
-  // For types that map to encounter detail, append the pid + resource id as a
-  // best-effort navigation target.  A full FHIR→OpenEMR id resolution would
-  // require a server lookup (out of scope for MVP).
-  return `${base}${path}?pid=${encodeURIComponent(PATIENT_ID)}&resourceId=${encodeURIComponent(resourceId)}&resourceType=${encodeURIComponent(resourceType)}`;
-}
-
-/**
- * Walk all citation links within an element and set up click tracking.
- * @param {HTMLElement} container
- */
-function activateCitations(container) {
-  const links = container.querySelectorAll('.copilot-citation__link');
-  for (const link of links) {
-    link.addEventListener('click', (e) => {
-      // Expose for Cypress assertions
-      window.__copilotLastCitationClick__ = {
-        resourceType: link.dataset.resourceType,
-        resourceId:   link.dataset.resourceId,
-        href:         link.href,
-      };
-    });
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 9. DOM helpers
+// 8. DOM helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -1451,7 +1361,8 @@ function messagesContainer() {
 
 /**
  * Convert basic markdown-like syntax to HTML.
- * Handles: **bold**, *italic*, `code`, citation refs [ref: Resource/id].
+ * Handles: **bold**, *italic*, `code`. Inline citation refs of the form
+ * [ref: Resource/id] are stripped (links suppressed per user preference).
  * Does NOT use a full markdown parser to avoid a build step.
  *
  * @param {string} text
@@ -1461,18 +1372,11 @@ function renderMarkdownLike(text) {
   // 1. Escape first to prevent injection
   let html = escapeHtml(text);
 
-  // 2. Citation refs: [ref: ResourceType/id] → citation link
-  html = html.replace(
-    /\[ref:\s*([A-Za-z]+)\/([^\]]+)\]/g,
-    (_, rType, rId) =>
-      `<a class="copilot-citation__link copilot-inline-ref" `
-      + `href="${escapeAttr(buildResourceUrl(rType, rId))}" `
-      + `target="_parent" rel="noopener" `
-      + `data-resource-type="${escapeAttr(rType)}" `
-      + `data-resource-id="${escapeAttr(rId)}" `
-      + `title="View ${escapeAttr(rType)}/${escapeAttr(rId)}">`
-      + `[${escapeHtml(rType)}/${escapeHtml(rId)}]</a>`
-  );
+  // 2. Strip inline citation refs entirely. The agent occasionally emits
+  //    "...as documented [ref: Condition/abc-123]." — we drop those
+  //    bracketed refs (and any leading whitespace) so the prose reads
+  //    cleanly without trailing link tokens.
+  html = html.replace(/\s*\[ref:\s*[A-Za-z]+\/[^\]]+\]/g, '');
 
   // 3. **bold**
   html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
@@ -1501,15 +1405,6 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-/**
- * Escape a string for safe use in an HTML attribute value.
- * @param {string} str
- * @returns {string}
- */
-function escapeAttr(str) {
-  return str.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
