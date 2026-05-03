@@ -395,22 +395,41 @@ $agentApiUrl = $_ENV['COPILOT_API_URL'] ?? getenv('COPILOT_API_URL') ?: 'http://
 $hmacSecret  = $_ENV['AGENT_HMAC_SECRET'] ?? getenv('AGENT_HMAC_SECRET') ?: '';
 
 /**
- * Look up the user's UUID from $_SESSION['authUserID'] (the row id) and
- * format it as a FHIR-shape UUID string. Falls back to the username when
- * UUID isn't available.
+ * Look up the user's UUID using OpenEMR's wrapped Symfony session
+ * (NOT $_SESSION['authUserID'] — auth values are stored under the
+ * `OpenEMR` namespace and accessed via SessionWrapperFactory).
+ *
+ * Returns the FHIR-shape UUID string for the active user. Falls back to
+ * the username when UUID isn't available, then the empty string when
+ * the session has no authenticated user (caller must handle that case).
  */
 function resolveUserUuid(): string
 {
+    $session = \OpenEMR\Common\Session\SessionWrapperFactory::getInstance()->getActiveSession();
+    $authUserID = (int) ($session->get('authUserID') ?? 0);
+    if ($authUserID === 0) {
+        return '';
+    }
     $userRow = sqlQueryNoLog(
         'SELECT uuid FROM users WHERE id = ? LIMIT 1',
-        [(int) ($_SESSION['authUserID'] ?? 0)]
+        [$authUserID]
     );
     if (is_array($userRow) && !empty($userRow['uuid']) && is_string($userRow['uuid']) && strlen($userRow['uuid']) === 16) {
         $hex = bin2hex($userRow['uuid']);
         return substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
             . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
     }
-    return (string) ($_SESSION['authUser'] ?? '');
+    return (string) ($session->get('authUser') ?? '');
+}
+
+/**
+ * Read the active OpenEMR username from the wrapped session.
+ * Returns empty string when no user is authenticated.
+ */
+function resolveAuthUsername(): string
+{
+    $session = \OpenEMR\Common\Session\SessionWrapperFactory::getInstance()->getActiveSession();
+    return strtolower((string) ($session->get('authUser') ?? ''));
 }
 
 /**
@@ -513,7 +532,7 @@ $queryString = '?pid=' . rawurlencode((string) $pid)
 // admin). Maps to one of: 'physician', 'nurse_practitioner',
 // 'registered_nurse', 'licensed_practical_nurse', 'admin'.
 $clinicianRole = 'physician'; // safest default for unknown authorized users
-$uname = strtolower((string) ($_SESSION['authUser'] ?? ''));
+$uname = resolveAuthUsername();
 if (str_starts_with($uname, 'np_')) {
     $clinicianRole = 'nurse_practitioner';
 } elseif (str_starts_with($uname, 'rn_')) {
@@ -526,9 +545,14 @@ if (str_starts_with($uname, 'np_')) {
     $clinicianRole = 'physician';
 }
 
-// Mint the HMAC identity JWT now that we know the user + role.
-if ($hmacSecret !== '') {
-    $accessToken = mintAgentToken($hmacSecret, resolveUserUuid(), $clinicianRole);
+// Mint the HMAC identity JWT now that we know the user + role. Skip
+// the mint when no authenticated session exists (resolveUserUuid
+// returns empty) — the panel's getToken() will then surface the
+// "session not established" toast rather than minting a sub-less JWT
+// the agent would 401 anyway.
+$resolvedUid = resolveUserUuid();
+if ($hmacSecret !== '' && $resolvedUid !== '') {
+    $accessToken = mintAgentToken($hmacSecret, $resolvedUid, $clinicianRole);
 }
 
 // Inject globals as a <script> right after <head>. panel.js prefers them

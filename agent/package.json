@@ -28,10 +28,12 @@
     "eval:orchestrator": "node --experimental-strip-types --no-warnings tests/eval/orchestrator/runner.ts",
     "eval:trace-shape": "node --experimental-strip-types --no-warnings tests/eval/trace-shape/runner.ts",
     "eval:e2e": "node --experimental-strip-types --no-warnings tests/eval/e2e/runner.ts",
-    "eval:all": "npm run eval:types && npm run eval:demo && npm run eval:knowledge && npm run eval:cache && npm run eval:verify && npm run eval:observability && npm run eval:tools && npm run eval:fhir && npm run eval:http && npm run eval:prewarm && npm run eval:orchestrator && npm run eval:trace-shape && npm run eval:e2e"
+    "eval:all": "npm run eval:types && npm run eval:demo && npm run eval:knowledge && npm run eval:cache && npm run eval:verify && npm run eval:observability && npm run eval:tools && npm run eval:fhir && npm run eval:http && npm run eval:prewarm && npm run eval:orchestrator && npm run eval:trace-shape && npm run eval:e2e",
+    "smoke:panel": "playwright test --config tests/smoke/playwright.config.ts"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.91.1",
+    "@playwright/test": "^1.59.1",
     "@types/express": "^4.17.21",
     "@types/ioredis-mock": "^8.2.7",
     "@types/node": "^20.11.0",
