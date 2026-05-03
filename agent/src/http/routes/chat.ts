@@ -116,6 +116,11 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
     req.on('close', onClose);
     res.on('close', onClose);
 
+    // Tracks wall-time of the last bytes written to the response (real
+     // event OR keep-alive comment). Drives the keep-alive interval below
+     // so we only emit a heartbeat when the socket has actually been idle.
+    let lastWriteAt = Date.now();
+
     const writeEvent = (event: OrchestratorEvent): boolean => {
       const ok = res.write(`data: ${JSON.stringify(event)}\n\n`);
       // Express types `Response.flush` on compression-enabled responses;
@@ -123,6 +128,7 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
       const maybeFlush = (res as unknown as { flush?: () => void }).flush;
       if (typeof maybeFlush === 'function') maybeFlush.call(res);
       eventCount++;
+      lastWriteAt = Date.now();
       if (!firstEventWritten) {
         firstEventWritten = true;
         requestSpan?.setAttribute('ttftMs', Date.now() - requestStartedAt);
@@ -167,6 +173,32 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
     res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering when fronted.
     res.flushHeaders();
 
+    // SSE keep-alive: emit a comment line every 10s if no real event has
+    // been written. Without this, multi-LLM-round chats (LLM call + 6s
+    // verifier + revision LLM call) go 10+s with no socket activity, and
+    // intermediaries (browser fetch, OS, any tunneling proxy) treat the
+    // connection as idle and close it. The client-disconnect path then
+    // settles the http span ~145ms after the first SFA, while the
+    // orchestrator continues running for several more seconds — producing
+    // the http_dur << trace_latency mismatch (e.g. 12.6s vs 17.0s).
+    //
+    // Comment lines (`:` prefix) are spec'd to be ignored by SSE parsers,
+    // so this is invisible to panel.js but keeps the socket warm.
+    const keepAlive = setInterval(() => {
+      if (res.writableEnded) return;
+      if (Date.now() - lastWriteAt < 10_000) return;
+      try {
+        res.write(`: keepalive ${new Date().toISOString()}\n\n`);
+        const maybeFlush = (res as unknown as { flush?: () => void }).flush;
+        if (typeof maybeFlush === 'function') maybeFlush.call(res);
+        lastWriteAt = Date.now();
+      } catch {
+        /* socket gone — interval will be cleared in finally */
+      }
+    }, 5_000);
+    // Don't keep the Node event loop alive solely for the heartbeat.
+    keepAlive.unref();
+
     try {
       if (firstEvent !== undefined) {
         writeEvent(firstEvent);
@@ -185,6 +217,7 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
     } catch (err) {
       writeEvent({ type: 'stop', reason: describeError(err) });
     } finally {
+      clearInterval(keepAlive);
       req.off('close', onClose);
       res.off('close', onClose);
       // ALWAYS call iterator.return() on exit. The orchestrator generator

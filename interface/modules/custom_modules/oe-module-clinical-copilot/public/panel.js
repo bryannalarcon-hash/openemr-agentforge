@@ -1000,12 +1000,24 @@ async function sendMessage(userMessage) {
       const data = parseSSEEvent(event);
       if (!data) { return; }
 
+      // Stamp TTFT on the FIRST event of any type. Matches the agent's
+      // server-side ttftMs definition (chat.ts:writeEvent stamps on the
+      // first event written regardless of type). Previously this only
+      // fired on `token` events — meaning a turn that opens with
+      // "I'll retrieve..." + a tool_call (text → tool_call → tool_result
+      // → token) would record TTFT as the SECOND text token after the
+      // tool round-trip, vastly overstating "time until the agent
+      // responded." Clinical-meaningful TTFT is "time until the agent
+      // visibly reacts," which is the first event regardless of type.
+      if (firstTokenTs === null) {
+        firstTokenTs = performance.now();
+      }
+
       if (data.type === 'token') {
         // First text chunk → swap from "Thinking…" to "Writing…" so the
-        // user knows the answer is composing. Stamp TTFT here.
+        // user knows the answer is composing.
         if (!accumulated) {
           showTypingIndicator(true, 'Writing the answer…');
-          firstTokenTs = performance.now();
         }
         accumulated += data.text ?? '';
         assistantBubble.innerHTML = renderMarkdownLike(accumulated);

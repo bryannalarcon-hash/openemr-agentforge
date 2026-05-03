@@ -66,7 +66,7 @@ test('briefing loads end-to-end via the panel', async ({ page }) => {
   if (toasts.length > 0) console.log('Toasts surfaced:', toasts);
 
   console.log('--- last 30 console lines ---');
-  consoleLines.slice(-30).forEach((l) => console.log(l));
+  consoleLines.filter((l) => l.includes('[copilot]')).forEach((l) => console.log(l));
 
   expect(briefingText.length, 'briefing should have rendered text').toBeGreaterThan(20);
   expect(briefingText.toLowerCase()).not.toContain('unavailable');
@@ -127,7 +127,7 @@ test('chat returns a non-empty answer', async ({ page }) => {
   console.log('Reply length:', replyText.length);
   console.log('Reply (first 300):', replyText.slice(0, 300));
   console.log('--- last 30 console lines ---');
-  consoleLines.slice(-30).forEach((l) => console.log(l));
+  consoleLines.filter((l) => l.includes('[copilot]')).forEach((l) => console.log(l));
 
   expect(replyText.length, 'chat REPLY (post-greeting) should have non-empty text')
     .toBeGreaterThan(20);
