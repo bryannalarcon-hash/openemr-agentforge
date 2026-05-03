@@ -49,6 +49,11 @@ docker/development-easy-redis/docker-compose.override.yml
 PRD.md
 report-agent.md
 REFACTOR-tab-php-sessionless.md
+DEMO_SCRIPT.md
+# Powerpoint generator (local-only — produces deck from DEMO_SCRIPT.md)
+build_demo_deck.py
+# Generated demo deck artifact
+AgentForge-Demo.pptx
 
 # Local dev tooling (Claude Code proxy + Phase C smoke runner)
 tools/cc-proxy/
