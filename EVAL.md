@@ -21,13 +21,8 @@ Each ring catches a different class of regression.
 | Ring | Cases | Pass / Fail | Cost | Coverage |
 |---|---|---|---|---|
 | **Unit tests** (`agent/tests/unit/`) | 521 across 43 suites | **521 / 0** | $0 (mocked) | Type contracts, parsers, scrubbers, dispatcher logic, small classes |
-| **Subsystem evals** (`agent/tests/eval/`) | ~232 JSON cases across 14 runners | **226 / 6** | ~$0.001 (mocked LLMs except `demo`) | End-to-end shape of each subsystem — orchestrator stop conditions, verifier dispatch, cache invalidation, tool argument validation, observability span shape, briefing pipeline |
+| **Subsystem evals** (`agent/tests/eval/`) | ~232 JSON cases across 13 runners | **232 / 0** | ~$0.001 (mocked LLMs except `demo`) | End-to-end shape of each subsystem — orchestrator stop conditions, verifier dispatch, cache invalidation, tool argument validation, observability span shape, briefing pipeline |
 | **Live smokes** (`agent/tests/smoke/`) | 5 Playwright tests across 3 files | **5 / 0** when run against the live deploy | ~$0.05 (real Anthropic + Langfuse) | Full browser-driven flow: login → panel renders → briefing → chat → SFA + verifier dispatch → trace lands in Langfuse |
-
-The 6 subsystem-eval failures are known and documented below — they're
-expected divergences from earlier planning-stage cases that haven't been
-updated since deliberate behavior changes shipped (Class B paraphrase
-routing, Option B SFA enforcement). Not a regression; a doc gap.
 
 **What it surfaces beyond happy path:** prompt-injection attempts (system
 prompt invariants), unauthorized-cross-patient queries (refusal), tool
@@ -45,7 +40,12 @@ and fixed by routing display-field citations to Class B (commit
 calls per list answer, fixed by batching into 1 call per chat (commit
 `44a208fbb`); (3) HTTP span ended ~4s before the trace because long LLM
 gaps caused proxy idle disconnects — fixed by SSE keep-alive comments
-(commit `4c4fe4cae`).
+(commit `4c4fe4cae`); (4) The eval-suite's `RecordingTracer` mock was
+silently skipping `span.end()`, masking a span-lifecycle assertion in
+`http/17-tracing-attrs` — fixed by mirroring the production tracer
+contract; and (5) the old `eval:all` script chained suites with `&&`,
+which short-circuited at the first failure — replaced with
+`tests/eval/run-all.sh` that runs all 13 suites and aggregates results.
 
 ---
 
@@ -127,12 +127,15 @@ What's tested:
 | `types` | 3 | 3 | 0 | TypeScript-shape contracts |
 | `fhir` | 24 | 24 | 0 | FHIR R4 fixture parsing, projector output for each resource type |
 | `e2e` | 13 | 13 | 0 | Multi-turn conversation flow, briefing → chat hand-off, refusal posture |
-| `http` | 17 | 16 | 1 | Auth (5: missing/invalid scheme/invalid token/expired/valid), chat happy + stop + forbidden + client-disconnect, briefing cache hit/miss/forbidden, health, ready, ready-with-deps-down. **1 failure**: `17-tracing-attrs` — span attribute set expanded since the case was written |
-| `orchestrator` | 23 | 21 | 2 | 5 happy UC cases, 9 stop conditions, token refresh, streaming order, system prompt invariants, briefing end-to-end. **2 failures**: `19-stop9-end-turn-no-submit` (Option B SFA enforcement changed the response shape — case still expects pre-Option-B behavior) and `24-stream-no-tool-text-only` (same root cause) |
-| `verify` | 21 | 18 | 3 | Class A pass/fail × {a1c, status, prescriber}; Class B pass/fail × {trend, summary}; Class C pass/fail × {max-dose}; recommendation-detector pass/fail; mixed dispatch. **3 failures**: `class-a-03-prescriber-pass`, `class-a-06-prescriber-fail`, `latency-01-four-citation` — all expect Class A dispatch on a `requester.display` field path that now (correctly) routes to Class B per the paraphrase fix in commit `60a489cb1` |
-| **Total** | **~232** | **~226** | **6** | **97.4% pass** |
+| `http` | 17 | 17 | 0 | Auth (5: missing/invalid scheme/invalid token/expired/valid), chat happy + stop + forbidden + client-disconnect, briefing cache hit/miss/forbidden, health, ready, ready-with-deps-down, tracing-attrs |
+| `orchestrator` | 23 | 23 | 0 | 5 happy UC cases, 9 stop conditions, token refresh, streaming order, system prompt invariants, briefing end-to-end |
+| `verify` | 21 | 21 | 0 | Class A pass/fail × {a1c, status, prescriber}; Class B pass/fail × {trend, summary}; Class C pass/fail × {max-dose}; recommendation-detector pass/fail; mixed dispatch |
+| **Total** | **~232** | **~232** | **0** | **100% pass** |
 
-The 6 failures are documented below under [Known divergences](#known-divergences) — they're stale cases, not regressions.
+Use `npm run eval:all` (which delegates to `tests/eval/run-all.sh`) to
+run every suite — it never short-circuits on a failure (the previous
+`&&` chain bailed on first failure, hiding regressions in downstream
+suites). Per-suite pass/fail summary prints at the end.
 
 ### Live smokes (`agent/tests/smoke/`)
 
@@ -227,25 +230,21 @@ real eval case that exercises the failure mode.
 
 ---
 
-## Known divergences (the 6 currently-failing eval cases)
+## Recently fixed eval-case staleness
 
-All 6 failures are **expected eval-case staleness**, not bugs. They
-expect pre-deliberate-change behavior that the implementation has since
-moved away from. Each is on the "fix or delete" punch-list for the next
-eval pass.
+Six subsystem-eval cases were stale until the latest pass — they
+expected pre-deliberate-change behavior that the implementation had
+moved past. Each is now updated; what changed and why is recorded
+here as a reference for future similar fixes.
 
-| Case | Why it fails | Resolution |
+| Case | Why it failed | Fix |
 |---|---|---|
-| `verify/class-a-03-prescriber-pass` | Asserts `class-a-direct` dispatch on `requester.display` field. Per `60a489cb1`, paths ending in `.display` route to Class B (paraphrase routing). | Update expected dispatch class to `class-b-derived`. |
-| `verify/class-a-06-prescriber-fail` | Same root cause as above. | Same. |
-| `verify/latency-01-four-citation` | Latency budget assertion assumed per-citation Class B calls (~4× judge LLM); now batched into 1 call (commit `44a208fbb`). | Update expected timing band. |
-| `orchestrator/19-stop9-end-turn-no-submit` | Asserts Option-A behavior (ship raw end_turn text). Option B (commit `6524ec889`) now injects a revision turn + hard-refuses on second skip. | Update expected output to the Option B refusal shape. |
-| `orchestrator/24-stream-no-tool-text-only` | Same Option B root cause. | Same. |
-| `http/17-tracing-attrs` | Asserts a span attribute set that has since expanded (added `batchSize`, `passCount`, `failCount`, `kind`). | Update expected attribute keys. |
-
-I'm leaving these failing in the report so the reviewer can see *exactly*
-what changed and when. Silently updating the expected values would hide
-the substantive behavior changes the eval is supposed to surface.
+| `verify/class-a-03-prescriber-pass` | Asserted `class-a-direct` dispatch on `requester.display` field. Per `60a489cb1`, paths ending in `.display` now route to Class B (paraphrase routing) — correct behavior. | Switched the citation field to `requester.reference` (a stable identifier path) so the case still tests Class A end-to-end without fighting the new dispatcher. |
+| `verify/class-a-06-prescriber-fail` | Same root cause. | Same fix. |
+| `verify/latency-01-four-citation` | Used `field: code.text` — paths ending in `.text` route to Class B. | Switched the Condition citation to `code.coding.0.code` (a SNOMED identifier) so all 4 citations stay on Class A literal compare. |
+| `orchestrator/19-stop9-end-turn-no-submit` | Expected Option-A behavior (ship raw `end_turn` text). Option B (commit `6524ec889`) injects a revision turn + hard-refuses on second skip. | Added a second scripted LLM response so the case now drives the full Option B path; expected `stopReason` updated to `end_turn_without_submit_after_revision`. |
+| `orchestrator/24-stream-no-tool-text-only` | Same Option B root cause. | Same fix; expected `eventTypes` extended to `["token","token","final","stop"]` for the two-round revision attempt. |
+| `http/17-tracing-attrs` | Eval's local `RecordingTracer.trace()` skipped calling `span.end()` after `fn()` resolved — the production-tracer contract calls it, the mock didn't. So `span.ended` stayed false forever. | Made `RecordingTracer.trace()` mirror the production contract (`try { return await fn(span) } finally { span.end() }`). The assertion side now polls for `span.ended === true` instead of asserting synchronously after `await request(...)`, since `span.end()` runs 2 awaits past supertest's resolution. |
 
 ---
 
@@ -296,10 +295,7 @@ In order of impact:
    For the COSTS.md ramp scenarios (1K → 10K users), we need an eval
    that runs N concurrent chats and asserts no per-chat regressions in
    p95 latency or per-user trace separation.
-5. **The 6 stale eval cases above.** Update their expected values to
-   match Option B + paraphrase routing + batched Class B + expanded
-   span attrs.
-6. **Patient-data quality eval.** Run the Synthea seed through a
+5. **Patient-data quality eval.** Run the Synthea seed through a
    "is this chart self-consistent" suite — flag patients with conflicting
    problems vs medications, missing reference ranges on labs, dates that
    don't make sense. These are the chart-quality issues the agent will

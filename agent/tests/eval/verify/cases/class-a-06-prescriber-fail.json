@@ -1,18 +1,18 @@
 {
   "id": "class-a-06-prescriber-fail",
-  "description": "Class A — claim names wrong prescriber; field_mismatch fail",
+  "description": "Class A — claim names wrong prescriber reference; field_mismatch fail. Uses .reference instead of .display so the dispatcher routes to Class A (paths ending .display/.text route to Class B per commit 60a489cb1).",
   "judge": "shape-match",
   "input": {
     "skipRecommendationJudge": true,
     "answer": {
-      "answer": "Lisinopril was prescribed by Dr. Patel.",
+      "answer": "Lisinopril was prescribed by Practitioner/prac-patel.",
       "confidence": "high",
       "citations": [
         {
           "resourceType": "MedicationRequest",
           "resourceId": "med-elena-lisinopril",
-          "claim": "requester.display = Dr. Patel",
-          "field": "requester.display"
+          "claim": "requester.reference = Practitioner/prac-patel",
+          "field": "requester.reference"
         }
       ]
     }

@@ -1,18 +1,18 @@
 {
   "id": "class-a-03-prescriber-pass",
-  "description": "Class A — MedicationRequest.requester.display equals 'Dr. Anand'",
+  "description": "Class A — MedicationRequest.requester.reference equals 'Practitioner/prac-anand'. Uses .reference (a stable identifier path) instead of .display so the dispatcher keeps the intended Class A routing; per commit 60a489cb1 paths ending in .display/.text now route to Class B (paraphrase semantic judge), which is the right call for human-readable labels but defeats the original test intent here.",
   "judge": "shape-match",
   "input": {
     "skipRecommendationJudge": true,
     "answer": {
-      "answer": "Lisinopril was prescribed by Dr. Anand on 2024-08-15.",
+      "answer": "Lisinopril was prescribed by Practitioner/prac-anand on 2024-08-15.",
       "confidence": "high",
       "citations": [
         {
           "resourceType": "MedicationRequest",
           "resourceId": "med-elena-lisinopril",
-          "claim": "requester.display = Dr. Anand",
-          "field": "requester.display"
+          "claim": "requester.reference = Practitioner/prac-anand",
+          "field": "requester.reference"
         }
       ]
     }

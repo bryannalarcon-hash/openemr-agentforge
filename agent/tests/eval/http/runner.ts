@@ -84,7 +84,17 @@ class RecordingTracer implements Tracer {
     };
   }
   async trace<T>(name: string, fn: (span: Span) => Promise<T>): Promise<T> {
-    return fn(this.startSpan(name, {}));
+    // Mirror the production Tracer contract: span.end() is called when fn()
+    // resolves (or throws). Without this, span.ended stays false forever and
+    // the tracing-attrs assertion (which expects the production middleware to
+    // end the span on res.on('finish')) trips.
+    const span = this.startSpan(name, {});
+    try {
+      const result = await fn(span);
+      return result;
+    } finally {
+      span.end();
+    }
   }
 }
 
@@ -361,6 +371,15 @@ async function scenarioTracingAttrs(c: BaseCase): Promise<void> {
     .get(`/briefing/${c.patientId ?? 'patient-elena-rivera'}/${c.appointmentId ?? 'appt-1'}`)
     .set('Authorization', 'Bearer good');
   expect(res.status === 200, `setup expected 200 briefing, got ${res.status}`);
+  // Wait for the tracing middleware's `res.on('finish')` → trace fn
+  // resolution → `span.end()` chain to settle. supertest resolves once
+  // the response body is fully read, but `span.end()` happens 2 awaits
+  // past that (Promise resolves → fn returns → finally runs). Poll for
+  // ended=true rather than relying on a fixed sleep.
+  for (let i = 0; i < 50; i += 1) {
+    if (tracer.spans[0]?.ended === true) break;
+    await new Promise((r) => setImmediate(r));
+  }
   expect(tracer.spans.length === 1, `expected exactly 1 span, got ${tracer.spans.length}`);
   const span = tracer.spans[0]!;
   const expected = c.expectSpanAttributes ?? {};

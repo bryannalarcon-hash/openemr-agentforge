@@ -1,6 +1,6 @@
 {
   "id": "19-stop9-end-turn-no-submit",
-  "description": "Stop #9: stop_reason=end_turn without submit_final_answer -> end_turn_without_submit + low-confidence final.",
+  "description": "Stop #9: end_turn without submit_final_answer. Per Option B (commit 6524ec889), the orchestrator now injects a revision-prompt and re-runs ONE more LLM round. If the second round ALSO end_turns without SFA, it emits a final with confidence=low and a refusals entry, then a stop with reason end_turn_without_submit_after_revision. Two scripted responses are required: the first triggers the revision injection, the second triggers the hard refusal.",
   "judge": "custom",
   "input": {
     "kind": "loop",
@@ -8,12 +8,16 @@
       {
         "content": [{ "type": "text", "text": "I think the answer is 42." }],
         "stop_reason": "end_turn"
+      },
+      {
+        "content": [{ "type": "text", "text": "Still no SFA in the revision round." }],
+        "stop_reason": "end_turn"
       }
     ]
   },
   "expected": {
     "lastEventType": "stop",
-    "stopReason": "end_turn_without_submit",
+    "stopReason": "end_turn_without_submit_after_revision",
     "finalAnswer": { "confidence": "low" }
   }
 }

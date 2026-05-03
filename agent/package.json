@@ -2,7 +2,7 @@
   "name": "@agent/core",
   "version": "0.0.0",
   "private": true,
-  "description": "AgentForge Clinical Co-Pilot — agent service (S0 shared types & fixtures).",
+  "description": "AgentForge Clinical Co-Pilot \u2014 agent service (S0 shared types & fixtures).",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
@@ -28,7 +28,7 @@
     "eval:orchestrator": "node --experimental-strip-types --no-warnings tests/eval/orchestrator/runner.ts",
     "eval:trace-shape": "node --experimental-strip-types --no-warnings tests/eval/trace-shape/runner.ts",
     "eval:e2e": "node --experimental-strip-types --no-warnings tests/eval/e2e/runner.ts",
-    "eval:all": "npm run eval:types && npm run eval:demo && npm run eval:knowledge && npm run eval:cache && npm run eval:verify && npm run eval:observability && npm run eval:tools && npm run eval:fhir && npm run eval:http && npm run eval:prewarm && npm run eval:orchestrator && npm run eval:trace-shape && npm run eval:e2e",
+    "eval:all": "bash tests/eval/run-all.sh",
     "smoke:panel": "playwright test --config tests/smoke/playwright.config.ts"
   },
   "devDependencies": {

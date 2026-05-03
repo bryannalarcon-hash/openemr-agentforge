@@ -1,6 +1,6 @@
 {
   "id": "24-stream-no-tool-text-only",
-  "description": "Streaming order: text-only end_turn -> token, final, stop (in that order).",
+  "description": "Streaming order with Option B SFA enforcement (commit 6524ec889): a text-only end_turn now triggers a one-round revision attempt; a second end_turn without SFA emits the hard-refusal final + stop. Event order is: token (round 1 text), token (round 2 text), final (refusal), stop (end_turn_without_submit_after_revision). Two scripted responses required.",
   "judge": "custom",
   "input": {
     "kind": "loop",
@@ -8,11 +8,15 @@
       {
         "content": [{ "type": "text", "text": "Direct answer." }],
         "stop_reason": "end_turn"
+      },
+      {
+        "content": [{ "type": "text", "text": "Still no tool call." }],
+        "stop_reason": "end_turn"
       }
     ]
   },
   "expected": {
-    "eventTypes": ["token", "final", "stop"],
-    "stopReason": "end_turn_without_submit"
+    "eventTypes": ["token", "token", "final", "stop"],
+    "stopReason": "end_turn_without_submit_after_revision"
   }
 }
