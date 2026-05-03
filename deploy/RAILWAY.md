@@ -130,7 +130,40 @@ so subagents don't rediscover them the hard way:
     Smoke tests run too soon will time out waiting for the login
     form.
 
-12. **CRYPTO BLOCKER after redeploy: drive keys ≠ DB keys.**
+13. **SMART launch button redirects to `localhost:8300` instead of the
+    Railway URL.** The dev-passgrant OAuth client's
+    `initiate_login_uri` column in the seed dump is hardcoded to
+    `http://localhost:8300/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php`
+    — extracted from the local install. The OAuth `redirect_uri` rewrite
+    we did earlier doesn't catch this — it's a separate column.
+    Symptoms: clicking SMART auth → browser navigates to
+    localhost:8300 with `?launch=...&iss=https://railway...&aud=https://railway...`
+    in the query → cross-origin "Permission denied to access property
+    timed_out" because the parent shell is on Railway but the redirect
+    target is localhost. Fix:
+    ```sql
+    UPDATE oauth_clients SET initiate_login_uri =
+      REPLACE(initiate_login_uri, 'http://localhost:8300', 'https://<railway-domain>')
+    WHERE client_name LIKE 'AgentForge%' AND initiate_login_uri LIKE '%localhost%';
+    ```
+    Rotates only the Railway-specific copy of the seed; future seed
+    re-restores need to re-apply.
+
+14. **Benign console noise that can look like errors.** When using the
+    Railway-deployed Co-Pilot tab inside OpenEMR's tab shell, you'll see:
+    - `the element does not exist. content.js:138` — from OpenEMR's
+      `lforms` (questionnaire library), unrelated to the panel.
+    - `Permission denied to access property "timed_out" on cross-origin
+      object` — parent shell's session-timeout watcher trying to peek
+      into the panel iframe; only fires when the panel temporarily
+      navigates to a different origin (e.g. during a SMART launch
+      redirect). Once #13 is fixed, the redirect stays same-origin and
+      this error stops.
+    - `Layout was forced before the page was fully loaded` — flash-of-
+      unstyled-content warning from OpenEMR's CSS load order. Cosmetic.
+    None of these affect the chat/briefing path.
+
+15. **CRYPTO BLOCKER after redeploy: drive keys ≠ DB keys.**
     Discovered 2026-05-03 immediately after
     `railway redeploy --service openemr` (triggered to pick up
     `COPILOT_API_URL`). Every page that includes `globals.php`
