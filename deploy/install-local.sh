@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # deploy/install-local.sh — One-shot local installer for AgentForge Clinical Co-Pilot
 #
+# LOCAL-DEV ONLY. This script boots the agent via `nohup ... &` and writes
+# config to /etc/agentforge/copilot.env. It is NOT used in any deployed
+# environment — Railway / production deployments build from Dockerfile.agent
+# and inject env vars through the platform's secret management. If you need
+# a process supervisor (restart-on-crash, log rotation), deploy via the
+# Railway path documented in deploy/RAILWAY.md instead.
+#
 # Usage:
 #   bash deploy/install-local.sh --api-key=sk-ant-...
 #   bash deploy/install-local.sh --api-key=sk-ant-... --without-langfuse
@@ -520,6 +527,7 @@ REDIS_URL=redis://127.0.0.1:6379
 AGENT_KEYS_DIR=/etc/agentforge/keys
 NODE_ENV=production
 PORT=3000
+LANGFUSE_SAMPLE_RATE=1.0
 EOF
 
     if [[ "${WITHOUT_LANGFUSE}" == "false" ]]; then
