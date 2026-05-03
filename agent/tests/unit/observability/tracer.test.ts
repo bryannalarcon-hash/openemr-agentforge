@@ -206,4 +206,49 @@ describe('buildTracer', () => {
     });
     assert.equal(result, 'smoke-ok');
   });
+
+  it('sample rate 0.0 → fn still runs but Langfuse SDK is bypassed', async () => {
+    // The fn must execute (request semantics unchanged) even when the
+    // trace is sampled out. We verify by capturing a side effect and
+    // confirming startSpan / setAttribute calls inside the fn don't
+    // throw despite no real Langfuse trace existing.
+    const tracer = buildTracer({
+      LANGFUSE_BASE_URL: 'http://localhost:9999',
+      LANGFUSE_PUBLIC_KEY: 'pk-test',
+      LANGFUSE_SECRET_KEY: 'sk-test',
+      LANGFUSE_SAMPLE_RATE: 0.0,
+    });
+    let ranFn = false;
+    let nestedSpanRan = false;
+    const result = await tracer.trace('sampled-out', async (span) => {
+      ranFn = true;
+      // These should be NoOps but must not throw.
+      span.setAttribute('patientId', 'pid-x');
+      span.setStatus('ok');
+      const inner = tracer.startSpan('nested', { route: '/x' });
+      inner.setAttribute('toolName', 'foo');
+      inner.end();
+      tracer.recordGeneration({
+        model: 'haiku', input: {}, output: {}, inputTokens: 1, outputTokens: 1,
+      });
+      nestedSpanRan = true;
+      return 'sampled-out-ok';
+    });
+    assert.equal(ranFn, true, 'fn must run even when sampled out');
+    assert.equal(nestedSpanRan, true, 'nested span / setAttribute / recordGeneration must not throw');
+    assert.equal(result, 'sampled-out-ok');
+  });
+
+  it('sample rate 1.0 → every trace runs through the SDK path', async () => {
+    // Symmetric counterpart — at 1.0 the SDK path is exercised; we just
+    // check it doesn't throw and returns the fn's value.
+    const tracer = buildTracer({
+      LANGFUSE_BASE_URL: 'http://localhost:9999',
+      LANGFUSE_PUBLIC_KEY: 'pk-test',
+      LANGFUSE_SECRET_KEY: 'sk-test',
+      LANGFUSE_SAMPLE_RATE: 1.0,
+    });
+    const result = await tracer.trace('always-on', async () => 'always-ok');
+    assert.equal(result, 'always-ok');
+  });
 });

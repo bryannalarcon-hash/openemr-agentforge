@@ -24,6 +24,15 @@ import { scrubAttrs, scrubPayload } from './scrubber.ts';
  */
 const traceStorage = new AsyncLocalStorage<LangfuseTraceClient>();
 
+/**
+ * Sentinel placed in `traceStorage` when the current trace was sampled
+ * OUT. Any nested startSpan / recordGeneration call that sees this
+ * value short-circuits to a NoOp instead of reaching the Langfuse SDK.
+ * Defined as a typed object — it's stored under the same TypeScript
+ * type as a real LangfuseTraceClient via a cast at the run() site.
+ */
+const NOOP_TRACE_MARKER = Object.freeze({ __noOpTrace: true as const });
+
 // ---------------------------------------------------------------------------
 // Environment config shape
 // ---------------------------------------------------------------------------
@@ -32,6 +41,15 @@ export interface ObservabilityEnv {
   LANGFUSE_BASE_URL?: string | undefined;
   LANGFUSE_PUBLIC_KEY?: string | undefined;
   LANGFUSE_SECRET_KEY?: string | undefined;
+  /**
+   * Per-trace sample rate, 0..1. 1.0 (default) keeps every trace.
+   * Below 1.0, each call to `trace()` flips a uniform-random coin —
+   * sampled-out traces run with NoOp spans, so the request still
+   * works and per-request work is unchanged; only the Langfuse
+   * upload is skipped. Set lower in environments where Langfuse
+   * ingest cost / ClickHouse storage is the bottleneck.
+   */
+  LANGFUSE_SAMPLE_RATE?: number | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -80,13 +98,35 @@ class LangfuseSpan implements Span {
  */
 class LangfuseTracer implements LlmTracer {
   private readonly _client: Langfuse;
+  /**
+   * Per-trace sample probability, 0..1. 1.0 keeps every trace.
+   * Sampled-OUT traces still execute the inner fn (request semantics
+   * unchanged) but use NoOp spans so nothing reaches the Langfuse SDK
+   * — saves both the network call and the per-event ClickHouse insert.
+   * Sampling decision is made once per `trace()` call so a trace
+   * either appears in full or not at all (never half-sampled).
+   */
+  private readonly _sampleRate: number;
 
-  constructor(client: Langfuse) {
+  constructor(client: Langfuse, sampleRate = 1.0) {
     this._client = client;
+    this._sampleRate = sampleRate;
+  }
+
+  /** True if this trace should be sent to Langfuse. */
+  private _shouldSample(): boolean {
+    if (this._sampleRate >= 1.0) return true;
+    if (this._sampleRate <= 0.0) return false;
+    return Math.random() < this._sampleRate;
   }
 
   startSpan(name: string, attrs: Record<string, unknown> = {}): Span {
-    const trace = this._getOrCreateTrace(name);
+    // If we're inside a sampled-OUT trace, the AsyncLocalStorage holds
+    // a NoOpTrace marker — return a NoOp span so nothing reaches the
+    // SDK. Otherwise use the real Langfuse trace.
+    const fromContext = traceStorage.getStore();
+    if ((fromContext as unknown) === NOOP_TRACE_MARKER) return new NoOpSpan();
+    const trace = fromContext ?? this._client.trace({ name });
     const scrubbed = scrubAttrs(attrs);
     const lfSpan = trace.span({
       name,
@@ -96,6 +136,15 @@ class LangfuseTracer implements LlmTracer {
   }
 
   async trace<T>(name: string, fn: (span: Span) => Promise<T>): Promise<T> {
+    if (!this._shouldSample()) {
+      // Sampled out — run with a NoOp span and skip the Langfuse SDK
+      // entirely. AsyncLocalStorage holds a sentinel so nested
+      // startSpan / recordGeneration calls also no-op.
+      return traceStorage.run(
+        NOOP_TRACE_MARKER as unknown as LangfuseTraceClient,
+        () => fn(new NoOpSpan()),
+      );
+    }
     const trace = this._client.trace({ name });
     const startTime = Date.now();
     const lfSpan = trace.span({ name });
@@ -135,7 +184,9 @@ class LangfuseTracer implements LlmTracer {
     cacheWriteTokens?: number;
     startTime?: Date;
   }): void {
-    const trace = traceStorage.getStore() ?? this._client.trace({ name: 'generation' });
+    const fromContext = traceStorage.getStore();
+    if ((fromContext as unknown) === NOOP_TRACE_MARKER) return; // sampled out — skip
+    const trace = fromContext ?? this._client.trace({ name: 'generation' });
     const usage: Record<string, number> = {
       input: args.inputTokens,
       output: args.outputTokens,
@@ -197,7 +248,7 @@ class LangfuseTracer implements LlmTracer {
 
   private _getOrCreateTrace(name: string): LangfuseTraceClient {
     const fromContext = traceStorage.getStore();
-    if (fromContext !== undefined) return fromContext;
+    if (fromContext !== undefined && (fromContext as unknown) !== NOOP_TRACE_MARKER) return fromContext;
     return this._client.trace({ name });
   }
 }
@@ -258,7 +309,8 @@ export function buildTracer(env: ObservabilityEnv): LlmTracer {
     flushInterval: 0,
   });
 
-  return new LangfuseTracer(client);
+  const sampleRate = env.LANGFUSE_SAMPLE_RATE ?? 1.0;
+  return new LangfuseTracer(client, sampleRate);
 }
 
 export type { Tracer, LlmTracer, Span };

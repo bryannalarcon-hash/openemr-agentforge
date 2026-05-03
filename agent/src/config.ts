@@ -57,6 +57,12 @@ export interface Config {
     readonly baseUrl: string | undefined;
     readonly publicKey: string | undefined;
     readonly secretKey: string | undefined;
+    /**
+     * Per-trace sample rate, 0..1. 1.0 keeps every trace; 0.15 keeps
+     * ~15% (uniform random per trace). Default 1.0 — set lower in
+     * environments where Langfuse ingest cost is the bottleneck.
+     */
+    readonly sampleRate: number;
   };
   readonly server: {
     readonly port: number;
@@ -185,6 +191,14 @@ export function loadConfig(options: LoadConfigOptions = {}): Config {
   const langfuseBaseUrl = readOptional(env, 'LANGFUSE_BASE_URL');
   const langfusePublicKey = readOptional(env, 'LANGFUSE_PUBLIC_KEY');
   const langfuseSecretKey = readOptional(env, 'LANGFUSE_SECRET_KEY');
+  const langfuseSampleRateRaw = readOptional(env, 'LANGFUSE_SAMPLE_RATE') ?? '1.0';
+  const langfuseSampleRate = (() => {
+    const n = Number.parseFloat(langfuseSampleRateRaw);
+    if (!Number.isFinite(n) || n < 0 || n > 1) {
+      throw new ConfigError(`LANGFUSE_SAMPLE_RATE must be a number in [0, 1], got: ${langfuseSampleRateRaw}`);
+    }
+    return n;
+  })();
 
   const port = readInt(env, 'PORT', 3000);
   const siteRaw = readString(env, 'SITE_ID', 'default', false, allowMissing);
@@ -214,6 +228,7 @@ export function loadConfig(options: LoadConfigOptions = {}): Config {
       baseUrl: langfuseBaseUrl,
       publicKey: langfusePublicKey,
       secretKey: langfuseSecretKey,
+      sampleRate: langfuseSampleRate,
     },
     server: { port, siteId: site },
     prewarm: { enabled: prewarmEnabled, tickIntervalMs: prewarmTickMs },

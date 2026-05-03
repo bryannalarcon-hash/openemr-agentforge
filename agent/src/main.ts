@@ -93,6 +93,7 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     LANGFUSE_BASE_URL: config.langfuse.baseUrl,
     LANGFUSE_PUBLIC_KEY: config.langfuse.publicKey,
     LANGFUSE_SECRET_KEY: config.langfuse.secretKey,
+    LANGFUSE_SAMPLE_RATE: config.langfuse.sampleRate,
   });
 
   // 2. Anthropic SDK + observability middleware.
