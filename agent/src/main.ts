@@ -223,29 +223,41 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // 12. HTTP server deps (do not call buildServer here so the smoke test
   // can assert the dep shape without spinning Express up).
   //
-  // Local-dev escape hatch: OpenEMR's /oauth2/{site}/introspect requires
-  // client_assertion JWT auth (per ONC SMART spec) — the simpler form-based
-  // client_secret_post we use elsewhere returns active:false even for valid
-  // tokens. With OAUTH_DEV_BYPASS_INTROSPECT=true the agent decodes the JWT
-  // locally (verifies iss + exp, NOT signature) instead of calling introspect.
-  // Acceptable on a developer's loopback box; do NOT enable in production.
+  // Auth strategy resolution (highest priority first):
+  //
+  //  1. AGENT_HMAC_SECRET set → trust JWTs minted by tab.php (or any
+  //     PHP-side OpenEMR helper) using HMAC-SHA256 with the shared
+  //     secret. This is the production path: tab.php is already
+  //     server-side authenticated to OpenEMR's session and knows who
+  //     the user is — it signs `{sub, role, iss:"openemr", aud:"agent",
+  //     exp}` and the agent verifies the signature. No OAuth password
+  //     grant, no FHIR token round-trip. Works for any user, any
+  //     password, SSO, LDAP — identity is derived from the active
+  //     OpenEMR session, not from a re-mintable credential.
+  //
+  //  2. OAUTH_DEV_BYPASS_INTROSPECT=true → legacy local-dev path:
+  //     decode but don't verify the JWT. Kept for back-compat with the
+  //     password-grant flow tests still depend on. Slated for removal
+  //     once tab.php fully migrates to HMAC.
+  //
+  //  3. Otherwise → real OpenEMR introspect endpoint (slow + finicky;
+  //     OpenEMR's introspect requires client_assertion JWT for
+  //     client_credentials clients, so this only works for
+  //     conventionally-registered confidential clients).
+  const hmacSecret = process.env['AGENT_HMAC_SECRET'];
   const useLocalJwt = process.env['OAUTH_DEV_BYPASS_INTROSPECT'] === 'true';
-  const innerValidator = useLocalJwt
-    ? buildLocalJwtValidator({ expectedIssuer: deriveIssuerFromIntrospectUrl(config.openemr.introspectUrl) })
-    : buildIntrospectingValidator({
-      introspectUrl: config.openemr.introspectUrl,
-      clientId: config.oauth.clientId,
-      clientSecret: config.oauth.clientSecret,
-    });
-  // Wrap in a span so auth latency shows up in Langfuse. The introspect
-  // path can be slow (extra HTTP round-trip to OpenEMR); the local-jwt
-  // path is fast (in-process decode). Both go through this span so we can
-  // compare them with one filter (authMethod).
-  const validateToken = wrapValidatorWithTracing(
-    innerValidator,
-    tracer,
-    useLocalJwt ? 'local-jwt' : 'introspect',
-  );
+  const innerValidator = hmacSecret !== undefined && hmacSecret.length > 0
+    ? buildHmacJwtValidator({ secret: hmacSecret, expectedAudience: 'agent' })
+    : useLocalJwt
+      ? buildLocalJwtValidator({ expectedIssuer: deriveIssuerFromIntrospectUrl(config.openemr.introspectUrl) })
+      : buildIntrospectingValidator({
+        introspectUrl: config.openemr.introspectUrl,
+        clientId: config.oauth.clientId,
+        clientSecret: config.oauth.clientSecret,
+      });
+  const authMethod: 'introspect' | 'local-jwt' | 'hmac' =
+    hmacSecret ? 'hmac' : useLocalJwt ? 'local-jwt' : 'introspect';
+  const validateToken = wrapValidatorWithTracing(innerValidator, tracer, authMethod);
   // CORS: comma-separated origins from env, or `*` for permissive dev.
   const corsOriginsEnv = process.env['CORS_ORIGINS'];
   const corsOrigins = corsOriginsEnv
@@ -358,7 +370,7 @@ function deriveIssuerFromIntrospectUrl(introspectUrl: string): string {
 export function wrapValidatorWithTracing(
   inner: ValidateToken,
   tracer: import('./types/observability.ts').Tracer,
-  authMethod: 'introspect' | 'local-jwt',
+  authMethod: 'introspect' | 'local-jwt' | 'hmac',
 ): ValidateToken {
   return async (bearer: string) => {
     const span = tracer.startSpan('auth.validate', { authMethod });
@@ -384,6 +396,79 @@ export function wrapValidatorWithTracing(
  * loopback box where the trust boundary is the local machine; rejects in any
  * production-ish setting (issuer mismatch, expired, malformed).
  */
+/**
+ * Verify a JWT minted by tab.php (or any OpenEMR-side helper) using
+ * HMAC-SHA256 with a secret shared between PHP and the agent.
+ *
+ * Trust model: the PHP server-side code is already running inside an
+ * authenticated OpenEMR session — `$_SESSION['authUser']` is the logged-in
+ * clinician. Since PHP can't ship the user's plaintext password to mint
+ * an OAuth token (and shouldn't), it just signs an identity assertion
+ * with the shared secret. The agent verifies the HMAC and trusts the
+ * `sub` claim because only PHP holds the secret.
+ *
+ * Required env: AGENT_HMAC_SECRET (≥32 chars random).
+ *
+ * Required JWT claims:
+ *   iss   = "openemr"
+ *   aud   = "agent"
+ *   sub   = <OpenEMR user UUID>
+ *   exp   = <now + 15min recommended>
+ *
+ * Optional: `patient` (string), `role` (string) — passed through to the
+ * resolved principal where supported.
+ *
+ * Rejects on: bad signature, missing/wrong iss/aud, expired, no sub.
+ */
+export function buildHmacJwtValidator(args: {
+  readonly secret: string;
+  readonly expectedAudience: string;
+}): ValidateToken {
+  const expectedIss = 'openemr';
+  return async (bearer: string): Promise<{ userId: string; patientId?: string }> => {
+    const parts = bearer.split('.');
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+      throw new Error('HMAC JWT: malformed');
+    }
+    // Verify signature first — anything else is untrusted until proven.
+    const { createHmac, timingSafeEqual } = await import('node:crypto');
+    const signingInput = `${parts[0]}.${parts[1]}`;
+    const expectedSig = createHmac('sha256', args.secret).update(signingInput).digest();
+    let providedSig: Buffer;
+    try {
+      providedSig = Buffer.from(parts[2], 'base64url');
+    } catch {
+      throw new Error('HMAC JWT: signature not base64url');
+    }
+    if (providedSig.length !== expectedSig.length
+        || !timingSafeEqual(providedSig, expectedSig)) {
+      throw new Error('HMAC JWT: signature mismatch');
+    }
+
+    // Decode payload — safe now that signature has been verified.
+    let payload: Record<string, unknown>;
+    try {
+      const json = Buffer.from(parts[1], 'base64url').toString('utf8');
+      const parsed = JSON.parse(json);
+      if (typeof parsed !== 'object' || parsed === null) throw new Error('payload not object');
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      throw new Error('HMAC JWT: payload undecodable');
+    }
+
+    if (payload['iss'] !== expectedIss) throw new Error('HMAC JWT: iss mismatch');
+    if (payload['aud'] !== args.expectedAudience) throw new Error('HMAC JWT: aud mismatch');
+    const exp = typeof payload['exp'] === 'number' ? payload['exp'] : 0;
+    if (exp === 0 || exp * 1000 < Date.now()) throw new Error('HMAC JWT: expired or no exp');
+
+    const sub = typeof payload['sub'] === 'string' ? payload['sub'] : '';
+    if (sub.length === 0) throw new Error('HMAC JWT: missing sub');
+
+    const patient = typeof payload['patient'] === 'string' ? payload['patient'] : undefined;
+    return patient !== undefined ? { userId: sub, patientId: patient } : { userId: sub };
+  };
+}
+
 export function buildLocalJwtValidator(args: {
   readonly expectedIssuer: string;
 }): ValidateToken {

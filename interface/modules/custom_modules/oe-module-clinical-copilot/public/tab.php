@@ -360,12 +360,23 @@ if (($_GET['action'] ?? '') === 'scheduled-soon') {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Local-dev token mint via password grant.
+// Identity token for the agent — HMAC-signed JWT.
 //
-// Reads OAUTH_CLIENT_ID + OAUTH_CLIENT_SECRET from /etc/agentforge/copilot.env
-// (mounted into the container) OR from $_ENV/$_SERVER. Falls back to *no
-// token* (panel.js will then fall through to the SMART dance if the env vars
-// aren't set — production behavior).
+// The previous implementation called OpenEMR's OAuth password-grant
+// endpoint with a hardcoded password ('pass'), which broke the moment a
+// user had any other password. Brittle by design: PHP doesn't have the
+// user's plaintext password (and shouldn't) once they're logged in.
+//
+// Replacement: tab.php is already running inside an authenticated
+// OpenEMR session — `$_SESSION['authUser']` is the verified clinician.
+// We mint a small JWT signed with HMAC-SHA256 using a secret shared
+// with the agent (AGENT_HMAC_SECRET). The agent verifies the signature
+// and trusts the `sub` claim because only PHP holds the secret.
+//
+// The JWT carries identity only — NOT a FHIR token. When the agent
+// needs to fetch FHIR (cold-cache /chat path), it uses its own SMART
+// Backend Services system token. The user's identity from this JWT is
+// for ACL gates, cache keys, audit logs.
 // ─────────────────────────────────────────────────────────────────────────────
 $envFile = '/etc/agentforge/copilot.env';
 if (file_exists($envFile) && is_readable($envFile)) {
@@ -380,46 +391,59 @@ if (file_exists($envFile) && is_readable($envFile)) {
     }
 }
 
-$clientId     = $_ENV['OAUTH_CLIENT_ID']     ?? getenv('OAUTH_CLIENT_ID')     ?: '';
-$clientSecret = $_ENV['OAUTH_CLIENT_SECRET'] ?? getenv('OAUTH_CLIENT_SECRET') ?: '';
-$agentApiUrl  = $_ENV['COPILOT_API_URL']     ?? getenv('COPILOT_API_URL')     ?: 'http://localhost:3000';
+$agentApiUrl = $_ENV['COPILOT_API_URL'] ?? getenv('COPILOT_API_URL') ?: 'http://localhost:3000';
+$hmacSecret  = $_ENV['AGENT_HMAC_SECRET'] ?? getenv('AGENT_HMAC_SECRET') ?: '';
+
+/**
+ * Look up the user's UUID from $_SESSION['authUserID'] (the row id) and
+ * format it as a FHIR-shape UUID string. Falls back to the username when
+ * UUID isn't available.
+ */
+function resolveUserUuid(): string
+{
+    $userRow = sqlQueryNoLog(
+        'SELECT uuid FROM users WHERE id = ? LIMIT 1',
+        [(int) ($_SESSION['authUserID'] ?? 0)]
+    );
+    if (is_array($userRow) && !empty($userRow['uuid']) && is_string($userRow['uuid']) && strlen($userRow['uuid']) === 16) {
+        $hex = bin2hex($userRow['uuid']);
+        return substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-'
+            . substr($hex, 12, 4) . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
+    }
+    return (string) ($_SESSION['authUser'] ?? '');
+}
+
+/**
+ * Mint a base64url string per RFC 7515 — JWT URL-safe base64, no padding.
+ */
+function b64url(string $bytes): string
+{
+    return rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
+}
+
+/**
+ * Build an HMAC-SHA256-signed JWT containing the active user's identity.
+ * The agent's `buildHmacJwtValidator` verifies the signature with the
+ * same secret and trusts the `sub` claim.
+ */
+function mintAgentToken(string $secret, string $sub, string $clinicianRole): string
+{
+    $headerJson = json_encode(['alg' => 'HS256', 'typ' => 'JWT'], JSON_UNESCAPED_SLASHES);
+    $payload = [
+        'iss'  => 'openemr',
+        'aud'  => 'agent',
+        'sub'  => $sub,
+        'role' => $clinicianRole,
+        'iat'  => time(),
+        'exp'  => time() + 15 * 60,
+    ];
+    $payloadJson = json_encode($payload, JSON_UNESCAPED_SLASHES);
+    $signingInput = b64url($headerJson) . '.' . b64url($payloadJson);
+    $signature = hash_hmac('sha256', $signingInput, $secret, true);
+    return $signingInput . '.' . b64url($signature);
+}
 
 $accessToken = '';
-if ($clientId && $clientSecret) {
-    // Default: container reaches itself at https://localhost:443. Override
-    // via OAUTH_TOKEN_URL in copilot.env if running outside Docker.
-    $tokenUrl = $_ENV['OAUTH_TOKEN_URL'] ?? getenv('OAUTH_TOKEN_URL') ?: 'https://localhost:443/oauth2/default/token';
-    $userName = $_SESSION['authUser'] ?? 'admin';
-    $body = http_build_query([
-        'grant_type'    => 'password',
-        'client_id'     => $clientId,
-        'client_secret' => $clientSecret,
-        'user_role'     => 'users',
-        'username'      => $userName,
-        'password'      => $_ENV['OE_PASS'] ?? getenv('OE_PASS') ?? 'pass',
-        'scope'         => 'openid fhirUser offline_access user/Patient.read user/Condition.read user/MedicationRequest.read user/Observation.read user/AllergyIntolerance.read user/Encounter.read user/Practitioner.read user/Appointment.read user/DocumentReference.read',
-    ]);
-    $ctx = stream_context_create([
-        'http' => [
-            'method'  => 'POST',
-            'header'  => "Content-Type: application/x-www-form-urlencoded\r\n",
-            'content' => $body,
-            'ignore_errors' => true,
-            'timeout' => 10,
-        ],
-        'ssl' => [
-            'verify_peer'      => false,
-            'verify_peer_name' => false,
-        ],
-    ]);
-    $resp = @file_get_contents($tokenUrl, false, $ctx);
-    if ($resp !== false) {
-        $json = json_decode($resp, true);
-        if (is_array($json) && isset($json['access_token'])) {
-            $accessToken = (string) $json['access_token'];
-        }
-    }
-}
 
 // Resolve the FHIR-shaped UUID + display name for the active patient (if any).
 $fhirPatientId = '';
@@ -500,6 +524,11 @@ if (str_starts_with($uname, 'np_')) {
     $clinicianRole = 'admin';
 } elseif (str_starts_with($uname, 'dr_')) {
     $clinicianRole = 'physician';
+}
+
+// Mint the HMAC identity JWT now that we know the user + role.
+if ($hmacSecret !== '') {
+    $accessToken = mintAgentToken($hmacSecret, resolveUserUuid(), $clinicianRole);
 }
 
 // Inject globals as a <script> right after <head>. panel.js prefers them
