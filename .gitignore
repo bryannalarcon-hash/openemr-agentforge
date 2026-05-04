@@ -68,3 +68,8 @@ tools/smoke-e2e/
 deploy/.local-secrets.env
 deploy/langfuse/.env
 DEPLOYMENT_PLAN.md
+
+# Week 1 README preserved locally for reference; Week 2 will get its own README
+README-week1.md
+# Week 2 architecture defense scratch — local-only, do not commit
+W2_ARCH_DEFENSE.md
