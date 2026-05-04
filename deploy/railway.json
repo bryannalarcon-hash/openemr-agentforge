@@ -87,7 +87,7 @@
         "LANGFUSE_SECRET_KEY": "${{LANGFUSE_SECRET_KEY}}",
         "LANGFUSE_PUBLIC_KEY": "${{LANGFUSE_PUBLIC_KEY}}",
         "LANGFUSE_BASE_URL": "http://langfuse.railway.internal:3000",
-        "LANGFUSE_SAMPLE_RATE": "1.0"
+        "LANGFUSE_SAMPLE_RATE": "0.05"
       },
       "_comment": "Agent Node.js service. Built from Dockerfile.agent. ANTHROPIC_API_KEY is scoped ONLY to this service — never set it on openemr or langfuse. OPENEMR_BASE_URL must be the full FHIR base (https + /apis/default/fhir suffix) — the agent derives token / introspect URLs from it. AGENT_HMAC_SECRET is shared with the openemr service so the OpenEMR-minted JWT can be verified here. LANGFUSE_SAMPLE_RATE: set <1.0 to throttle Langfuse ingest cost (e.g. 0.15 = 15% sampled)."
     },

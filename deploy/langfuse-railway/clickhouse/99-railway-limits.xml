@@ -1,0 +1,49 @@
+<?xml version="1.0"?>
+<!--
+  Railway-side ClickHouse memory + concurrency caps.
+
+  ClickHouse auto-sizes its caches against /proc/meminfo, which inside a
+  Railway container reports the host node's RAM (~386 GB), NOT the cgroup
+  ceiling (8 GB). Without these overrides ClickHouse:
+    * sets max_server_memory_usage to 90% of 386 GB = 346 GB
+    * pre-sizes uncompressed_cache_size to 8.6 GB (already > container limit)
+    * pre-sizes mark_cache_size to 5.4 GB
+  and steadily climbs toward an OOM-kill at the 8 GB cgroup ceiling.
+
+  System log table TTLs are NOT set here — when an `engine` is already
+  configured for a system table (as ClickHouse does internally), specifying
+  a separate `<ttl>` element in config.d is a parse-time fatal:
+    "Code: 36. If 'engine' is specified for system table, TTL parameters
+     should be specified directly inside 'engine' and 'ttl' setting doesn't
+     make sense."
+  Apply TTLs at runtime instead, e.g.:
+    ALTER TABLE system.asynchronous_metric_log MODIFY TTL event_date + INTERVAL 7 DAY DELETE;
+  Or rely on the periodic TRUNCATE that ships in the agent's prewarm path.
+
+  Tunable: bump the caps if Langfuse trace ingestion grows enough that
+  query latency becomes an issue. Today the actual Langfuse trace tables
+  (default.observations, default.traces) are <1 MB combined, so 256 MB
+  caches are wildly more than needed.
+-->
+<clickhouse>
+  <!-- Memory ceiling: hard cap at 3 GB so we stay well under 8 GB cgroup. -->
+  <max_server_memory_usage>3221225472</max_server_memory_usage>
+  <max_server_memory_usage_to_ram_ratio>0</max_server_memory_usage_to_ram_ratio>
+
+  <!-- Caches: 256 MB each is plenty for the current trace volume. -->
+  <mark_cache_size>268435456</mark_cache_size>
+  <uncompressed_cache_size>268435456</uncompressed_cache_size>
+  <compiled_expression_cache_size>67108864</compiled_expression_cache_size>
+
+  <!-- Single-replica demo; 50 concurrent queries is generous. -->
+  <max_concurrent_queries>50</max_concurrent_queries>
+
+  <!-- Per-query memory cap: prevents one query from spiking past the server cap. -->
+  <profiles>
+    <default>
+      <max_memory_usage>2147483648</max_memory_usage>
+      <max_bytes_before_external_group_by>1073741824</max_bytes_before_external_group_by>
+      <max_bytes_before_external_sort>1073741824</max_bytes_before_external_sort>
+    </default>
+  </profiles>
+</clickhouse>
