@@ -147,13 +147,49 @@ try {
 
     $docId = (int) $stored['doc_id'];
 
-    // Insert pending_extraction row. sqlInsert returns the new id directly.
-    $pendingId = (int) sqlInsert(
+    // Ensure the pending_extraction table exists. The DDL lives in
+    // agent/scripts/sql/pending-extraction-init.sql for ops to apply
+    // explicitly; this CREATE TABLE IF NOT EXISTS is the self-healing
+    // path so no manual migration is required for local dev.
+    //
+    // Idempotent + cheap (MySQL/MariaDB short-circuit when the table
+    // exists). We use sqlStatementThrowException so any DDL failure is
+    // catchable rather than printed as HTML to stdout via OpenEMR's
+    // default error output.
+    sqlStatementThrowException(
+        'CREATE TABLE IF NOT EXISTS pending_extraction ('
+        . ' id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,'
+        . ' document_id VARCHAR(64) NOT NULL,'
+        . ' patient_id INT UNSIGNED NOT NULL,'
+        . " doc_type ENUM('lab_pdf','intake_form','medication_list') NOT NULL,"
+        . " status ENUM('pending','accepted_db','accepted_session','denied') NOT NULL DEFAULT 'pending',"
+        . ' extraction_json LONGTEXT NULL,'
+        . ' edited_json LONGTEXT NULL,'
+        . ' conversation_id VARCHAR(64) NULL,'
+        . ' reviewer_id INT UNSIGNED NULL,'
+        . ' reviewed_at DATETIME NULL,'
+        . ' created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,'
+        . ' updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,'
+        . ' UNIQUE KEY uniq_pending_document (document_id),'
+        . ' KEY idx_pending_patient (patient_id),'
+        . ' KEY idx_pending_status (status)'
+        . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci',
+    );
+
+    // Insert pending_extraction row. sqlStatementThrowException + a
+    // separate fetch of LAST_INSERT_ID() so SQL failures throw cleanly
+    // into our outer try/catch instead of printing HTML and returning false.
+    sqlStatementThrowException(
         'INSERT INTO pending_extraction '
         . '  (document_id, patient_id, doc_type, status, conversation_id) '
         . 'VALUES (?, ?, ?, ?, ?)',
         [(string) $docId, (int) $patientId, $docType, 'pending', $conversationId],
     );
+    $lastIdRow = sqlQuery('SELECT LAST_INSERT_ID() AS id');
+    $pendingId = (int) ($lastIdRow['id'] ?? 0);
+    if ($pendingId <= 0) {
+        w2_respond(500, ['status' => 'error', 'error' => 'pending_row_insert_failed']);
+    }
 
     $reviewUrl = ($GLOBALS['webroot'] ?? '')
         . '/interface/modules/custom_modules/oe-module-clinical-copilot/public/review.php?id='
