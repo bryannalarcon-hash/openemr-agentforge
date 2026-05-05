@@ -94,51 +94,41 @@ function emptyTemplateFor(docType) {
 function flattenExtraction(docType, data) {
     const rows = [];
     if (!data || typeof data !== 'object') return rows;
+    // Per-test confidence flows to EVERY field of that test (per user
+    // request: "The percentage confidence continues to be next to each
+    // schema field"). Each test row has one extraction_confidence; we
+    // attach it to all of that test's flattened sub-fields.
     if (docType === 'lab_pdf' && Array.isArray(data.fields)) {
         data.fields.forEach((f, i) => {
-            rows.push({
-                path: `fields.${i}.test_name`,
-                label: `[${i + 1}] test_name`,
-                value: f.test_name ?? '',
-                citation: f.citation,
-                confidence: f.extraction_confidence,
-            });
-            rows.push({ path: `fields.${i}.value`, label: 'value', value: String(f.value ?? '') });
-            rows.push({ path: `fields.${i}.unit`, label: 'unit', value: f.unit ?? '' });
-            rows.push({
-                path: `fields.${i}.abnormal_flag`,
-                label: 'abnormal_flag',
-                value: f.abnormal_flag ?? '',
-            });
-            rows.push({
-                path: `fields.${i}.collection_date`,
-                label: 'collection_date',
-                value: f.collection_date ?? '',
-            });
+            const c = f.citation;
+            const conf = f.extraction_confidence;
+            rows.push({ path: `fields.${i}.test_name`, label: `[${i + 1}] test_name`, value: f.test_name ?? '', citation: c, confidence: conf });
+            rows.push({ path: `fields.${i}.value`, label: 'value', value: String(f.value ?? ''), citation: c, confidence: conf });
+            rows.push({ path: `fields.${i}.unit`, label: 'unit', value: f.unit ?? '', citation: c, confidence: conf });
+            rows.push({ path: `fields.${i}.abnormal_flag`, label: 'abnormal_flag', value: f.abnormal_flag ?? '', citation: c, confidence: conf });
+            rows.push({ path: `fields.${i}.collection_date`, label: 'collection_date', value: f.collection_date ?? '', citation: c, confidence: conf });
         });
     } else if (docType === 'intake_form') {
-        rows.push({ path: 'demographics.name', label: 'name', value: data.demographics?.name ?? '', citation: data.citation, confidence: data.extraction_confidence });
-        rows.push({ path: 'demographics.dob', label: 'dob', value: data.demographics?.dob ?? '' });
-        rows.push({ path: 'demographics.sex', label: 'sex', value: data.demographics?.sex ?? '' });
-        rows.push({ path: 'chief_concern', label: 'chief_concern', value: data.chief_concern ?? '' });
+        const c = data.citation;
+        const conf = data.extraction_confidence;
+        rows.push({ path: 'demographics.name', label: 'name', value: data.demographics?.name ?? '', citation: c, confidence: conf });
+        rows.push({ path: 'demographics.dob', label: 'dob', value: data.demographics?.dob ?? '', citation: c, confidence: conf });
+        rows.push({ path: 'demographics.sex', label: 'sex', value: data.demographics?.sex ?? '', citation: c, confidence: conf });
+        rows.push({ path: 'chief_concern', label: 'chief_concern', value: data.chief_concern ?? '', citation: c, confidence: conf });
         (data.current_medications || []).forEach((m, i) => {
-            rows.push({ path: `current_medications.${i}.name`, label: `med[${i + 1}] name`, value: m.name ?? '' });
+            rows.push({ path: `current_medications.${i}.name`, label: `med[${i + 1}] name`, value: m.name ?? '', citation: c, confidence: conf });
         });
         (data.allergies || []).forEach((a, i) => {
-            rows.push({ path: `allergies.${i}.substance`, label: `allergy[${i + 1}] substance`, value: a.substance ?? '' });
+            rows.push({ path: `allergies.${i}.substance`, label: `allergy[${i + 1}] substance`, value: a.substance ?? '', citation: c, confidence: conf });
         });
-        rows.push({ path: 'family_history', label: 'family_history', value: data.family_history ?? '' });
+        rows.push({ path: 'family_history', label: 'family_history', value: data.family_history ?? '', citation: c, confidence: conf });
     } else if (docType === 'medication_list' && Array.isArray(data.medications)) {
         data.medications.forEach((m, i) => {
-            rows.push({
-                path: `medications.${i}.name`,
-                label: `[${i + 1}] name`,
-                value: m.name ?? '',
-                citation: m.citation,
-                confidence: m.extraction_confidence,
-            });
-            rows.push({ path: `medications.${i}.dose`, label: 'dose', value: m.dose ?? '' });
-            rows.push({ path: `medications.${i}.frequency`, label: 'frequency', value: m.frequency ?? '' });
+            const c = m.citation;
+            const conf = m.extraction_confidence;
+            rows.push({ path: `medications.${i}.name`, label: `[${i + 1}] name`, value: m.name ?? '', citation: c, confidence: conf });
+            rows.push({ path: `medications.${i}.dose`, label: 'dose', value: m.dose ?? '', citation: c, confidence: conf });
+            rows.push({ path: `medications.${i}.frequency`, label: 'frequency', value: m.frequency ?? '', citation: c, confidence: conf });
         });
     }
     return rows;
@@ -222,6 +212,52 @@ function highlightBbox(citation) {
             frame.src = (boot.document_url || '') + '#page=' + page;
         }
     }
+}
+
+/** Render per-citation bbox overlays inside the left pane.
+ *  Coordinates assume letter-size PDF page (612×792 pt). The visual
+ *  overlay layer is sibling to the iframe at top:0/left:0/100% × 100%,
+ *  so each .bbox-overlay is absolutely positioned by percentage of the
+ *  pane's area. Approximate visual alignment is acceptable for v1; a
+ *  proper pdf.js canvas integration is staged as TODO. */
+function renderBboxOverlays(left, extraction, docType) {
+    if (!extraction || typeof extraction !== 'object') return;
+    const layer = document.createElement('div');
+    layer.className = 'bbox-overlay-layer';
+    layer.setAttribute('aria-hidden', 'true');
+    const PAGE_W = 612;
+    const PAGE_H = 792;
+    const seen = [];
+    const collect = (cit, label) => {
+        if (!cit || !Array.isArray(cit.bbox) || cit.bbox.length < 4) return;
+        const [x0, y0, x1, y1] = cit.bbox;
+        const w = Math.max(1, x1 - x0);
+        const h = Math.max(1, y1 - y0);
+        // Skip "covers the whole page" bboxes (would just paint the
+        // overlay layer end-to-end and visually replicate bug #7's
+        // "pink box across the entire pdf" symptom).
+        if (w / PAGE_W > 0.9 && h / PAGE_H > 0.9) return;
+        seen.push({ x0, y0, w, h, label });
+    };
+    if (docType === 'lab_pdf' && Array.isArray(extraction.fields)) {
+        extraction.fields.forEach((f, i) => collect(f.citation, f.test_name || `field ${i + 1}`));
+    } else if (docType === 'medication_list' && Array.isArray(extraction.medications)) {
+        extraction.medications.forEach((m, i) => collect(m.citation, m.name || `med ${i + 1}`));
+    } else if (docType === 'intake_form') {
+        collect(extraction.citation, 'intake');
+    }
+    if (seen.length === 0) return;
+    seen.forEach(({ x0, y0, w, h, label }) => {
+        const ov = document.createElement('div');
+        ov.className = 'bbox-overlay';
+        ov.style.left = `${(x0 / PAGE_W) * 100}%`;
+        ov.style.top = `${(y0 / PAGE_H) * 100}%`;
+        ov.style.width = `${(w / PAGE_W) * 100}%`;
+        ov.style.height = `${(h / PAGE_H) * 100}%`;
+        ov.title = label;
+        layer.appendChild(ov);
+    });
+    left.appendChild(layer);
 }
 
 function render() {
@@ -379,6 +415,12 @@ function render() {
 
         right.appendChild(actions);
     }
+
+    // Render per-citation bbox overlays on the left pane. Uses the
+    // working extraction (post-edit), so when the user clicks "+ Add
+    // another test" the bbox layer re-renders on next render() pass.
+    // For Wave 1 we render once per render() invocation.
+    renderBboxOverlays(left, data, boot.doc_type);
 
     root.replaceChildren(left, right);
 }

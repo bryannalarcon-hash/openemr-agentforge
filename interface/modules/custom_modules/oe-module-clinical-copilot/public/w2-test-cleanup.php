@@ -119,6 +119,22 @@ try {
         $urls[] = (string) $row['url'];
     }
 
+    // Capture the pending_extraction.patient_id values keyed by document_id
+    // for these docs so tests can assert wire-truth state without parsing
+    // multipart bodies (Playwright's postDataBuffer drops bytes for file
+    // uploads in some contexts; round-tripping through the DB is reliable).
+    $patientIdsByDocId = [];
+    if (!empty($docIds)) {
+        $placeholders = implode(',', array_fill(0, count($docIds), '?'));
+        $peRows = sqlStatementThrowException(
+            "SELECT document_id, patient_id FROM pending_extraction WHERE document_id IN ({$placeholders})",
+            array_map('strval', $docIds),
+        );
+        while ($peRow = sqlFetchArray($peRows)) {
+            $patientIdsByDocId[(string) $peRow['document_id']] = (int) $peRow['patient_id'];
+        }
+    }
+
     $pendingDeleted = 0;
     $documentsDeleted = 0;
     $catLinkDeleted = 0;
@@ -187,6 +203,7 @@ try {
             'files' => $filesDeleted,
         ],
         'matched_doc_ids' => $docIds,
+        'patient_ids_by_doc_id' => $patientIdsByDocId,
     ]);
 } catch (\Throwable $e) {
     w2_cleanup_respond(500, [

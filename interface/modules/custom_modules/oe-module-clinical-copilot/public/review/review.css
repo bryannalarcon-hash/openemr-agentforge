@@ -125,3 +125,23 @@
     width: 100%;
 }
 #w2-review-root .add-row:hover { background: #eef5fc; }
+
+/* W2 bug #7 — per-citation bbox overlays on the left pane. The layer
+ * sits on top of the iframe (pointer-events: none so iframe stays
+ * interactive). Each .bbox-overlay highlights one extracted field's
+ * bounding box. Uses BLUE (not pink — the symptom we're moving away
+ * from); semi-transparent fill + solid border for visual prominence.
+ */
+#w2-review-root .pane.left { position: relative; }
+#w2-review-root .bbox-overlay-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+#w2-review-root .bbox-overlay {
+    position: absolute;
+    border: 2px solid rgba(26, 109, 191, 0.85);
+    background: rgba(26, 109, 191, 0.10);
+    border-radius: 2px;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6) inset;
+}

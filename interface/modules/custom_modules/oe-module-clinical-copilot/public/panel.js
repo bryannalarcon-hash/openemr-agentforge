@@ -67,6 +67,18 @@ const API_URL = (typeof window.__COPILOT_API_URL__ === 'string' && window.__COPI
 //    (re-injected by tab.php on every load via window.__COPILOT_TOKEN__).
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Live integer pid (OpenEMR's `$pid`) for the currently-pinned patient.
+ *  tab.php injects the value at page load via __COPILOT_PATIENT_ID__,
+ *  but if no patient is in the session at that moment (common — chen
+ *  has no pinned chart at load; the appointment-resolver fills it in
+ *  async), the injected value is "0". loadInitialPatient + the chart
+ *  poller + the picker all keep this var current. The upload form
+ *  must read this (NOT PATIENT_ID, which is the FHIR UUID) so
+ *  upload.php's (int)$patient_id doesn't yield 0. */
+let INT_PID = (typeof window.__COPILOT_PATIENT_ID__ === 'string' && /^\d+$/.test(window.__COPILOT_PATIENT_ID__))
+  ? window.__COPILOT_PATIENT_ID__
+  : '';
+
 /** Map<patientId, conversationId> — in-memory only. */
 const conversationsByPatient = new Map();
 
@@ -250,6 +262,11 @@ async function loadInitialPatient() {
     if (newId) {
       PATIENT_ID = newId;
       PATIENT_NAME = newName;
+      // Keep INT_PID in sync — used by the upload form so upload.php's
+      // (int)$patient_id receives a real pid (not 0 from a UUID cast).
+      if (data.pid !== undefined && data.pid !== null) {
+        INT_PID = String(Number(data.pid) || '');
+      }
       // If the server resolved an Appointment UUID alongside the patient,
       // adopt it so the briefing fetch fires even when no chart was open
       // at panel-load (we walk into the panel and the upcoming-appt
@@ -699,6 +716,9 @@ async function advanceToNextScheduled(afterPid) {
   if (!newId) return false;
   PATIENT_ID = newId;
   PATIENT_NAME = String(data.name ?? '');
+  if (data.pid !== undefined && data.pid !== null) {
+    INT_PID = String(Number(data.pid) || '');
+  }
   patientSource = String(data.source ?? 'upcoming');
   if (data.apptUuid) APPT_ID = String(data.apptUuid);
   const startsAtMs = parseLocalTimestamp(String(data.startsAt ?? ''));
@@ -799,6 +819,7 @@ function startPatientPoller() {
           userPickerOverride = false;
           PATIENT_ID = newId;
           PATIENT_NAME = newName;
+          if (data.pid !== undefined && data.pid !== null) INT_PID = String(Number(data.pid) || '');
           lastChartFhirId = newId;
           updatePatientHeader();
           appendSystemNote(`Now following chart: ${newName || newId}`);
@@ -811,6 +832,7 @@ function startPatientPoller() {
         const switching = PATIENT_ID && newId;
         PATIENT_ID = newId;
         PATIENT_NAME = newName;
+        if (data.pid !== undefined && data.pid !== null) INT_PID = String(Number(data.pid) || '');
         updatePatientHeader();
         if (switching) {
           appendSystemNote(`Following chart: ${newName || newId}`);
@@ -1669,6 +1691,19 @@ Object.defineProperty(window, '__W2_DEBUG_PATIENT_NAME', {
   configurable: true,
   get() { return PATIENT_NAME; },
 });
+Object.defineProperty(window, '__W2_DEBUG_INT_PID', {
+  configurable: true,
+  get() { return INT_PID; },
+});
+// Expose a stable pointer at w2's modal openers so Playwright tests can
+// drive the modal directly when seeding pending_extraction.extraction_json
+// (the seeded path skips the upload→panel-event chain that normally calls
+// these). Production code paths don't reference these — they call
+// w2.openReviewModal directly via the closure.
+window.__W2_TEST = {
+  get openReviewModal() { return w2.openReviewModal; },
+  get closeModal() { return w2.closeModal; },
+};
 
 w2.uploadFile = async function uploadFile(file) {
   if (!file) return;
@@ -1678,13 +1713,19 @@ w2.uploadFile = async function uploadFile(file) {
   if (lower.includes('intake')) docType = 'intake_form';
   else if (lower.includes('med') || lower.includes('rx')) docType = 'medication_list';
 
-  // PATIENT_ID is a module-scoped `let` (line 38) — NOT on window. Use the
-  // bare identifier so we read the live value (it gets reassigned when
-  // the panel switches patients).
+  // patient_id on the form MUST be the OpenEMR integer pid, NOT the
+  // FHIR UUID. upload.php does `(int) $patientId` which coerces a UUID
+  // to 0 → pending_extraction.patient_id = 0 →
+  // controller.php?document&retrieve&patient_id=0 returns empty body.
+  // Read the live INT_PID (kept in sync by loadInitialPatient + the
+  // chart poller + the picker — see top of panel.js).
   const fd = new FormData();
   fd.append('file', file);
-  fd.append('patient_id', String(PATIENT_ID || ''));
+  fd.append('patient_id', INT_PID);
   fd.append('doc_type', docType);
+  // Local alias so subsequent log lines can reference both forms of the
+  // patient id without redoing the lookup.
+  const intPid = INT_PID;
   // Use the active conversation id if the user has chatted; otherwise
   // mint a fresh one (and remember it under PATIENT_ID) so the
   // Accept-for-Conversation button is enabled in the review modal even
@@ -1700,7 +1741,7 @@ w2.uploadFile = async function uploadFile(file) {
   }
   if (convId) fd.append('conversation_id', convId);
 
-  if (!PATIENT_ID) {
+  if (!intPid && !PATIENT_ID) {
     showErrorToast('Upload failed: no patient pinned. Pin a patient in the panel first.');
     setStatus('idle', '');
     return;

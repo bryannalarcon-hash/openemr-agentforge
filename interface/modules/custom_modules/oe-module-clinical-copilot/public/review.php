@@ -80,6 +80,12 @@ if (!$row) {
 $webRoot = (string) ($GLOBALS['webroot'] ?? '');
 $publicPath = $webRoot . '/interface/modules/custom_modules/oe-module-clinical-copilot/public';
 
+// Cache-bust review.js / review.css with the file's mtime so a code
+// update doesn't get masked by the browser's stale cache. Mirrors
+// tab.php's pattern for panel.js / panel.css.
+$reviewJsMtime  = (string) (@filemtime(__DIR__ . '/review/review.js')  ?: time());
+$reviewCssMtime = (string) (@filemtime(__DIR__ . '/review/review.css') ?: time());
+
 // Bootstrap data passed to review.js via window.__W2_REVIEW_BOOT__.
 //
 // document_url MUST include `patient_id`. We additionally pass
@@ -115,13 +121,13 @@ $boot = [
 <head>
     <meta charset="utf-8">
     <title>Review extracted document</title>
-    <link rel="stylesheet" href="<?= htmlspecialchars($publicPath . '/review/review.css', ENT_QUOTES) ?>">
+    <link rel="stylesheet" href="<?= htmlspecialchars($publicPath . '/review/review.css?v=' . $reviewCssMtime, ENT_QUOTES) ?>">
 </head>
 <body>
     <main id="w2-review-root" data-pending-id="<?= (int) $row['id'] ?>"></main>
     <script>
         window.__W2_REVIEW_BOOT__ = <?= json_encode($boot, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
     </script>
-    <script type="module" src="<?= htmlspecialchars($publicPath . '/review/review.js', ENT_QUOTES) ?>"></script>
+    <script type="module" src="<?= htmlspecialchars($publicPath . '/review/review.js?v=' . $reviewJsMtime, ENT_QUOTES) ?>"></script>
 </body>
 </html>

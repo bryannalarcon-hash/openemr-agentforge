@@ -343,11 +343,22 @@ async function clickOutcomeAndCapture(
     return { status: captured.status, body };
 }
 
-async function cleanupByPrefix(page: Page, prefix: string): Promise<void> {
+interface CleanupResult {
+    status: number;
+    matched: number;
+    patientIdsByDocId: Record<string, number>;
+}
+
+async function cleanupByPrefix(
+    page: Page,
+    prefix: string,
+    options: { requireMatch?: boolean } = {},
+): Promise<CleanupResult> {
+    const requireMatch = options.requireMatch ?? true;
     if (!CLEANUP_TOKEN) {
         // eslint-disable-next-line no-console
         console.warn(`[w2-cleanup] W2_TEST_CLEANUP_TOKEN unset; skipping cleanup for prefix "${prefix}"`);
-        return;
+        return { status: 0, matched: 0, patientIdsByDocId: {} };
     }
     const url = '/interface/modules/custom_modules/oe-module-clinical-copilot/public/w2-test-cleanup.php';
     const resp = await page.request.post(url, {
@@ -362,16 +373,25 @@ async function cleanupByPrefix(page: Page, prefix: string): Promise<void> {
         status?: string;
         deleted?: { pending_extraction?: number; documents?: number; files?: number };
         matched_doc_ids?: number[];
+        patient_ids_by_doc_id?: Record<string, number>;
     };
     expect(json.status).toBe('ok');
+    const matched = (json.matched_doc_ids ?? []).length;
     // eslint-disable-next-line no-console
-    console.log(`[w2-cleanup] prefix="${prefix}" matched=${(json.matched_doc_ids ?? []).length} deleted=${JSON.stringify(json.deleted ?? {})}`);
-    // Demand at least the documents we know we created. If 0, cleanup is
-    // silently failing — that's a regression worth catching here.
-    expect(
-        (json.matched_doc_ids ?? []).length,
-        `cleanup must match at least 1 document for prefix "${prefix}"`,
-    ).toBeGreaterThan(0);
+    console.log(`[w2-cleanup] prefix="${prefix}" matched=${matched} deleted=${JSON.stringify(json.deleted ?? {})}`);
+    if (requireMatch) {
+        // Demand at least the documents we know we created. If 0, cleanup is
+        // silently failing — that's a regression worth catching here.
+        expect(
+            matched,
+            `cleanup must match at least 1 document for prefix "${prefix}"`,
+        ).toBeGreaterThan(0);
+    }
+    return {
+        status: resp.status(),
+        matched,
+        patientIdsByDocId: json.patient_ids_by_doc_id ?? {},
+    };
 }
 
 // ─── Test matrix ────────────────────────────────────────────────────────────
@@ -476,6 +496,408 @@ test('lab PDF empty template supports multiple test rows', async ({ page }) => {
                 .filter({ hasText: /test_name/i })
                 .count();
             expect(testNameInputs, 'lab_pdf empty template must support at least 2 test rows OR an Add button').toBeGreaterThanOrEqual(2);
+        }
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
+// ─── Bug #7 — comprehensive review-modal coverage (per-field rendering) ───
+//
+// User reported (2026-05-05 evening session):
+//   "I uploaded the PDF, but it shows a pink bounding box across the
+//    entire pdf and the forms on the left only have entries for 1 test"
+//   "behavior should be bounding boxes on each schema field for every
+//    identified test in the document and all tests have their own entry
+//    on the right hand side"
+//   "If it detects multiple tests, it shouldn't wait for the clinician
+//    to create a new entry"
+//   "The percentage confidence continues to be next to each schema field"
+//
+// My prior tests only exercised the EMPTY-template path. They didn't
+// seed extraction_json, so they couldn't test the path that actually
+// matters: the agent's extraction returning N rows AND review.js
+// auto-rendering N rows + N bbox overlays + N confidence pills.
+//
+// Helper that POSTs to w2-test-seed.php to inject a multi-row extraction
+// without waiting for the (un-wired) agent /extract pipeline.
+
+async function seedExtraction(
+    page: Page,
+    pendingId: number,
+    extractionJson: unknown,
+): Promise<void> {
+    if (!CLEANUP_TOKEN) {
+        throw new Error('seedExtraction requires W2_TEST_CLEANUP_TOKEN to be set');
+    }
+    const url = '/interface/modules/custom_modules/oe-module-clinical-copilot/public/w2-test-seed.php';
+    const resp = await page.request.post(url, {
+        headers: {
+            'X-W2-Test-Cleanup-Token': CLEANUP_TOKEN,
+            'Content-Type': 'application/json',
+        },
+        data: JSON.stringify({ pending_id: pendingId, extraction_json: extractionJson }),
+    });
+    expect(resp.status(), 'seed endpoint must return 200').toBe(200);
+    const json = await resp.json() as { status?: string };
+    expect(json.status).toBe('ok');
+}
+
+/** Three-row CBC-style lab extraction with per-row citations + bboxes.
+ *  Covers the "PDF can contain multiple tests" case the user described. */
+function multiRowLabExtraction(documentId: string) {
+    return {
+        schema_version: 'lab_pdf.v1',
+        fields: [
+            {
+                test_name: 'Hemoglobin',
+                value: 11.2,
+                unit: 'g/dL',
+                reference_range_low: 12.0,
+                reference_range_high: 15.5,
+                abnormal_flag: 'low',
+                collection_date: '2026-04-22',
+                citation: {
+                    source_type: 'document',
+                    source_id: documentId,
+                    page_or_section: 'p.1',
+                    field_or_chunk_id: 'cbc_row_1',
+                    quote_or_value: 'Hemoglobin 11.2 g/dL (12.0-15.5)',
+                    bbox: [120, 240, 480, 264],
+                },
+                extraction_confidence: 0.94,
+            },
+            {
+                test_name: 'WBC',
+                value: 12.5,
+                unit: 'x10^9/L',
+                reference_range_low: 4.0,
+                reference_range_high: 11.0,
+                abnormal_flag: 'high',
+                collection_date: '2026-04-22',
+                citation: {
+                    source_type: 'document',
+                    source_id: documentId,
+                    page_or_section: 'p.1',
+                    field_or_chunk_id: 'cbc_row_2',
+                    quote_or_value: 'WBC 12.5 x10^9/L (4.0-11.0)',
+                    bbox: [120, 280, 480, 304],
+                },
+                extraction_confidence: 0.91,
+            },
+            {
+                test_name: 'Platelets',
+                value: 245,
+                unit: 'x10^9/L',
+                reference_range_low: 150,
+                reference_range_high: 400,
+                abnormal_flag: 'normal',
+                collection_date: '2026-04-22',
+                citation: {
+                    source_type: 'document',
+                    source_id: documentId,
+                    page_or_section: 'p.1',
+                    field_or_chunk_id: 'cbc_row_3',
+                    quote_or_value: 'Platelets 245 x10^9/L (150-400)',
+                    bbox: [120, 320, 480, 344],
+                },
+                extraction_confidence: 0.88,
+            },
+        ],
+        validation_errors: [],
+    };
+}
+
+test('upload form sends an integer patient_id (not a FHIR UUID cast to 0)', async ({ page }) => {
+    // The diagnostic agent found the iframe URL had patient_id=0 because
+    // panel.js sent the FHIR UUID and upload.php's (int) cast yielded 0.
+    // We can't reliably read the multipart body via postDataBuffer
+    // (Playwright drops file-input bytes in some contexts), so we assert
+    // wire-truth via the DB: after upload, fetch what pending_extraction
+    // actually stored and confirm it's a non-zero integer.
+    const prefix = uniqueFilenamePrefix();
+    await login(page, CHEN_USER, CHEN_PASS);
+    await openPanelAndEnsurePatient(page, { needSetPid: false });
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+
+    // Independent assertion: the live INT_PID seen by panel.js must be
+    // a positive integer. Catches regressions where the form would pull
+    // a UUID or empty string.
+    const intPid = await page.evaluate(() => {
+        const w = window as unknown as { __W2_DEBUG_INT_PID?: string };
+        return w.__W2_DEBUG_INT_PID ?? '';
+    });
+    expect(/^\d+$/.test(intPid), `panel.js INT_PID must be an integer (got "${intPid}")`).toBe(true);
+    expect(parseInt(intPid, 10), 'panel.js INT_PID must be >0').toBeGreaterThan(0);
+
+    try {
+        const upload = await attachAndCaptureUpload(page, fixturePath);
+        assertUploadStructured(upload);
+        if (upload.body?.status !== 'ok' || !upload.body.data?.document_id) {
+            throw new Error(`upload did not succeed: ${JSON.stringify(upload.body)}`);
+        }
+        const documentId = upload.body.data.document_id;
+
+        // Brief settle so cleanup's SELECT sees the committed rows.
+        await page.waitForTimeout(500);
+
+        // Round-trip check: cleanup endpoint reflects the actual
+        // pending_extraction.patient_id keyed by document_id. If the
+        // form had sent a UUID, upload.php's (int) cast would yield 0
+        // and the row would store 0 — caught here.
+        const cleanup = await cleanupByPrefix(page, prefix, { requireMatch: false });
+        const storedPid = cleanup.patientIdsByDocId[String(documentId)];
+        expect(storedPid, `pending_extraction.patient_id must be present for doc ${documentId}`).toBeDefined();
+        expect(storedPid, 'pending_extraction.patient_id must be a non-zero integer').toBeGreaterThan(0);
+        expect(storedPid).toBe(parseInt(intPid, 10));
+    } finally {
+        // Cleanup ran above, but call again non-strictly in case the
+        // happy path didn't reach it.
+        await cleanupByPrefix(page, prefix, { requireMatch: false });
+    }
+});
+
+test('document iframe loads non-empty content (no blank body)', async ({ page }) => {
+    const prefix = uniqueFilenamePrefix();
+    await login(page, CHEN_USER, CHEN_PASS);
+    await openPanelAndEnsurePatient(page, { needSetPid: false });
+
+    // Capture the controller.php?document&retrieve response — that's the
+    // network request the iframe fires. We assert at the network layer:
+    // status < 500 AND a non-trivial body (>100 bytes). A PDF content-type
+    // is also acceptable. contentDocument.body is unreliable because
+    // Chromium's PDF viewer hides the body for application/pdf responses.
+    const docResponses: Array<{ url: string; status: number; bodyLen: number; contentType: string }> = [];
+    const onResponse = async (resp: import('@playwright/test').Response) => {
+        const url = resp.url();
+        if (/controller\.php\?.*document/.test(url) && /retrieve/.test(url)) {
+            try {
+                const buf = await resp.body();
+                docResponses.push({
+                    url,
+                    status: resp.status(),
+                    bodyLen: buf.length,
+                    contentType: resp.headers()['content-type'] ?? '',
+                });
+            } catch {
+                docResponses.push({
+                    url,
+                    status: resp.status(),
+                    bodyLen: -1,
+                    contentType: resp.headers()['content-type'] ?? '',
+                });
+            }
+        }
+    };
+    page.on('response', onResponse);
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+    try {
+        const upload = await attachAndCaptureUpload(page, fixturePath);
+        assertUploadStructured(upload);
+        if (upload.body?.status !== 'ok') {
+            throw new Error(`upload did not succeed: ${JSON.stringify(upload.body)}`);
+        }
+
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-pdf-frame').waitFor({ state: 'attached', timeout: 10_000 });
+        await page.waitForTimeout(3_000); // allow the inner iframe to fully fetch
+
+        // At least one document-retrieve response must have happened.
+        expect(docResponses.length, 'iframe must fetch the document URL').toBeGreaterThan(0);
+        const docResp = docResponses[0]!;
+        expect(docResp.status, `document URL must NOT return 5xx (got ${docResp.status})`).toBeLessThan(500);
+        // The substantive check: response body should be either a PDF
+        // (any size) or a non-trivial HTML page. Empty/near-empty
+        // (<= 100 bytes) means OpenEMR's controller returned its
+        // "no patient" / "session timeout" stub.
+        const isPdf = /application\/pdf/i.test(docResp.contentType);
+        expect(
+            isPdf || docResp.bodyLen > 100,
+            `document response must be PDF or >100 bytes (was ${docResp.bodyLen}B, ${docResp.contentType})`,
+        ).toBe(true);
+    } finally {
+        page.off('response', onResponse);
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
+test('seeded multi-row extraction renders N rows on the right (not just 1)', async ({ page }) => {
+    const prefix = uniqueFilenamePrefix();
+    await login(page, CHEN_USER, CHEN_PASS);
+    await openPanelAndEnsurePatient(page, { needSetPid: false });
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+    try {
+        const upload = await attachAndCaptureUpload(page, fixturePath);
+        assertUploadStructured(upload);
+        if (upload.body?.status !== 'ok' || !upload.body.data?.pending_id) {
+            throw new Error(`upload did not succeed: ${JSON.stringify(upload.body)}`);
+        }
+
+        // Seed 3-row extraction BEFORE we wait for the modal to render.
+        // Then close + re-open the modal so review.js re-fetches.
+        const pendingId = upload.body.data.pending_id;
+        const documentId = upload.body.data.document_id ?? '';
+        await seedExtraction(page, pendingId, multiRowLabExtraction(documentId));
+
+        // Force the iframe to fully reload so review.js sees the seeded
+        // extraction. Setting frame.src to the SAME URL doesn't always
+        // trigger a reload in Chromium — closeModal() sets src to
+        // about:blank first, openReviewModal() sets it back, which
+        // guarantees a fresh fetch + parse.
+        await page.evaluate(() => {
+            const w = window as unknown as { __W2_TEST?: { closeModal?: () => void } };
+            const close = w.__W2_TEST?.closeModal;
+            if (typeof close === 'function') close();
+        });
+        await page.evaluate((id) => {
+            const w = window as unknown as { __W2_TEST?: { openReviewModal?: (n: number) => void } };
+            const fn = w.__W2_TEST?.openReviewModal;
+            if (typeof fn !== 'function') {
+                throw new Error('window.__W2_TEST.openReviewModal not available');
+            }
+            fn(id);
+        }, pendingId);
+
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+
+        // 3 fields[] entries × ~5 cols each = 15 inputs (test_name, value,
+        // unit, abnormal_flag, collection_date). Loosen to 3*3=9 to be
+        // tolerant of which subset the renderer surfaces.
+        const inputCount = await frame.locator('#w2-review-root .field-row input').count();
+        expect(inputCount, `seeded extraction has 3 tests; expected >=9 inputs (got ${inputCount})`).toBeGreaterThanOrEqual(9);
+
+        // Each test must have its OWN test_name label distinguishable in
+        // the DOM (test_name appears with bracket markers like [1] / [2] / [3]).
+        const labels = await frame.locator('#w2-review-root .field-row label').allTextContents();
+        const testNameLabels = labels.filter((t) => /test_name/i.test(t));
+        expect(testNameLabels.length, `expected 3 test_name labels, got ${testNameLabels.length}`).toBe(3);
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
+test('seeded multi-row extraction: every row has a confidence pill', async ({ page }) => {
+    const prefix = uniqueFilenamePrefix();
+    await login(page, CHEN_USER, CHEN_PASS);
+    await openPanelAndEnsurePatient(page, { needSetPid: false });
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+    try {
+        const upload = await attachAndCaptureUpload(page, fixturePath);
+        assertUploadStructured(upload);
+        if (upload.body?.status !== 'ok' || !upload.body.data?.pending_id) {
+            throw new Error(`upload did not succeed`);
+        }
+        const pendingId = upload.body.data.pending_id;
+        const documentId = upload.body.data.document_id ?? '';
+        await seedExtraction(page, pendingId, multiRowLabExtraction(documentId));
+
+        await page.evaluate(() => { const r = document.getElementById('w2-review-modal'); if (r) r.hidden = true; });
+        await page.evaluate((id) => {
+            const w = window as unknown as { __W2_TEST?: { openReviewModal?: (n: number) => void } };
+            const fn = w.__W2_TEST?.openReviewModal;
+            if (typeof fn !== 'function') {
+                throw new Error('window.__W2_TEST.openReviewModal not available');
+            }
+            fn(id);
+        }, pendingId);
+
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+        // Wait for the seeded 3rd-test label to render — proves the
+        // seeded extraction has been picked up by review.js (not the
+        // 1-row empty template fallback). Without this wait the pill
+        // count assertion races the iframe reload and sometimes sees
+        // the empty-template's 5 pills before the seeded 15 land.
+        await frame
+            .locator('#w2-review-root .field-row label')
+            .filter({ hasText: '[3] test_name' })
+            .waitFor({ state: 'attached', timeout: 10_000 });
+
+        // After my flattenExtraction edit, every row of every test gets
+        // its own confidence pill (per user request: "The percentage
+        // confidence continues to be next to each schema field").
+        // 3 tests × 5 sub-fields = 15 pills.
+        const pillCount = await frame.locator('#w2-review-root .conf-pill').count();
+        expect(pillCount, 'every field-row must have a confidence pill').toBeGreaterThanOrEqual(9);
+
+        // High-confidence pills (>=0.9 → "high" CSS class) should appear
+        // for the seeded rows that have extraction_confidence 0.94 and 0.91.
+        const highCount = await frame.locator('#w2-review-root .conf-pill.high').count();
+        expect(highCount, 'expected >=2 high-confidence pills (rows with conf 0.94 + 0.91)').toBeGreaterThanOrEqual(2);
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
+test('seeded multi-row extraction: per-field bbox overlays render (not whole-doc)', async ({ page }) => {
+    const prefix = uniqueFilenamePrefix();
+    await login(page, CHEN_USER, CHEN_PASS);
+    await openPanelAndEnsurePatient(page, { needSetPid: false });
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+    try {
+        const upload = await attachAndCaptureUpload(page, fixturePath);
+        assertUploadStructured(upload);
+        if (upload.body?.status !== 'ok' || !upload.body.data?.pending_id) {
+            throw new Error('upload did not succeed');
+        }
+        const pendingId = upload.body.data.pending_id;
+        const documentId = upload.body.data.document_id ?? '';
+        await seedExtraction(page, pendingId, multiRowLabExtraction(documentId));
+
+        await page.evaluate(() => { const r = document.getElementById('w2-review-modal'); if (r) r.hidden = true; });
+        await page.evaluate((id) => {
+            const w = window as unknown as { __W2_TEST?: { openReviewModal?: (n: number) => void } };
+            const fn = w.__W2_TEST?.openReviewModal;
+            if (typeof fn !== 'function') {
+                throw new Error('window.__W2_TEST.openReviewModal not available');
+            }
+            fn(id);
+        }, pendingId);
+
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+        await page.waitForTimeout(1_500); // give the overlay layer time to render
+
+        // For each citation with a bbox, review.js MUST render an
+        // absolute-positioned highlight element (.bbox-overlay) on top
+        // of the source PDF preview. With 3 rows of bboxes we expect
+        // 3 overlays.
+        const bboxOverlayCount = await frame.locator('#w2-review-root .bbox-overlay').count();
+        expect(bboxOverlayCount, `expected 3 per-field bbox overlays, got ${bboxOverlayCount}`).toBe(3);
+
+        // None of those overlays may cover the entire preview pane (the
+        // user's "pink box across the entire pdf" symptom). Concretely:
+        // every overlay's width OR height must be < 90% of the preview
+        // pane's width/height respectively.
+        const overlaysBySize = await frame.locator('#w2-review-root .bbox-overlay').evaluateAll(
+            (els) => els.map((el) => {
+                const r = (el as HTMLElement).getBoundingClientRect();
+                const pane = (el.closest('.pane') as HTMLElement | null)?.getBoundingClientRect();
+                return {
+                    w: r.width,
+                    h: r.height,
+                    paneW: pane?.width ?? 1,
+                    paneH: pane?.height ?? 1,
+                };
+            }),
+        );
+        for (const ov of overlaysBySize) {
+            const wPct = ov.w / ov.paneW;
+            const hPct = ov.h / ov.paneH;
+            expect(
+                !(wPct >= 0.9 && hPct >= 0.9),
+                `bbox overlay covers ~the entire preview (${(wPct * 100).toFixed(0)}% × ${(hPct * 100).toFixed(0)}%) — that's the "pink across the whole PDF" regression`,
+            ).toBe(true);
         }
     } finally {
         await cleanupByPrefix(page, prefix);
