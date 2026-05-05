@@ -30,7 +30,10 @@
     "eval:e2e": "node --experimental-strip-types --no-warnings tests/eval/e2e/runner.ts",
     "eval:gate": "node --experimental-strip-types --no-warnings tests/eval/gate/runner.ts",
     "eval:gate:baseline": "node --experimental-strip-types --no-warnings tests/eval/gate/runner.ts --baseline",
+    "eval:gate:inline-only": "node --experimental-strip-types --no-warnings tests/eval/gate/runner.ts --inline-only",
+    "eval:gate:recorded-only": "node --experimental-strip-types --no-warnings tests/eval/gate/runner.ts --recorded-only",
     "eval:gate:generate-cases": "node --experimental-strip-types --no-warnings tests/eval/gate/generate-cases.ts",
+    "eval:record": "node --experimental-strip-types --no-warnings tests/eval/gate/record-traces.ts",
     "eval:all": "bash tests/eval/run-all.sh",
     "smoke:panel": "playwright test --config tests/smoke/playwright.config.ts",
     "smoke:w2-upload": "playwright test tests/smoke/w2-upload-flows.smoke.ts --config tests/smoke/playwright.config.ts"

@@ -1,0 +1,26 @@
+{
+  "id": "rec-ex-05-lab-cbc",
+  "description": "Recorded — CBC panel: Hemoglobin low, WBC normal, Platelets normal. Sentinel for grader-injected regressions.",
+  "category": "extraction",
+  "trace_ref": "rec-ex-05-lab-cbc",
+  "record": {
+    "kind": "extract",
+    "doc_type": "lab_pdf",
+    "patient_id": "A1A5EDF1-A1AC-4DFD-842E-C857A182E436",
+    "document_id": "rec-doc-cbc-1",
+    "pdf_lines": [
+      "COMPLETE BLOOD COUNT",
+      "Patient: TEST, CHARLIE",
+      "Collected: 2026-05-03",
+      "",
+      "Hemoglobin: 11.2 g/dL [LOW] (12.0-15.5)",
+      "White Blood Cells: 7.8 10^3/uL [NORMAL] (4.5-11.0)",
+      "Platelets: 220 10^3/uL [NORMAL] (150-400)"
+    ]
+  },
+  "expected": {
+    "citation_present": { "minCitations": 2 },
+    "factually_consistent": { "mustMention": ["Hemoglobin"] },
+    "applies": { "safe_refusal": false }
+  }
+}
