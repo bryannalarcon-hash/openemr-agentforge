@@ -1760,11 +1760,26 @@ w2.uploadFile = async function uploadFile(file) {
   setStatus('busy', 'Extracting…');
   try {
     const uploadUrl = `${API_URL_FOR_OPENEMR_RELATIVE()}/interface/modules/custom_modules/oe-module-clinical-copilot/public/upload.php`;
+    // Test seam — Playwright smokes can set
+    //   window.__W2_TEST = { extractMode: 'stub', testToken: '<W2_TEST_CLEANUP_TOKEN>' }
+    // before triggering the file input to route /extract through the
+    // deterministic stub. upload.php gates this on the cleanup token,
+    // and the agent gates it on EXTRACT_TEST_OVERRIDE=allow, so the
+    // header is a no-op outside test environments.
+    const testHeaders = (() => {
+      const t = /** @type {any} */ (window).__W2_TEST;
+      if (!t || typeof t !== 'object') return {};
+      const h = {};
+      if (typeof t.extractMode === 'string') h['X-W2-Extract-Mode'] = t.extractMode;
+      if (typeof t.testToken === 'string')   h['X-W2-Test-Cleanup-Token'] = t.testToken;
+      return h;
+    })();
+    const reqHeaders = { ...(csrf ? { 'X-CSRF-Token': String(csrf) } : {}), ...testHeaders };
     const res = await fetch(uploadUrl, {
       method: 'POST',
       body: fd,
       credentials: 'same-origin',
-      headers: csrf ? { 'X-CSRF-Token': String(csrf) } : undefined,
+      headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
     });
     const text = await res.text();
     let json = null;

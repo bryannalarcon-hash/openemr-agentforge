@@ -191,9 +191,10 @@ function w2_agent_resolve_user_uuid(): string
  * null), raw (string body), error (string or null).
  *
  * @param array<string, mixed> $body
+ * @param array<int, string>   $extraHeaders Additional `Header: value` strings to add
  * @return array{status: int, data: mixed, raw: string, error: ?string}
  */
-function w2_agent_post_json(string $url, array $body, string $bearer, int $timeoutSec = 60): array
+function w2_agent_post_json(string $url, array $body, string $bearer, int $timeoutSec = 60, array $extraHeaders = []): array
 {
     $payload = json_encode($body, JSON_UNESCAPED_SLASHES);
     if ($payload === false) {
@@ -203,15 +204,16 @@ function w2_agent_post_json(string $url, array $body, string $bearer, int $timeo
     if ($ch === false) {
         return ['status' => 0, 'data' => null, 'raw' => '', 'error' => 'curl_init_failed'];
     }
+    $headers = array_merge([
+        'Content-Type: application/json',
+        'Authorization: Bearer ' . $bearer,
+        'Accept: application/json',
+    ], $extraHeaders);
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_POST           => true,
         CURLOPT_POSTFIELDS     => $payload,
-        CURLOPT_HTTPHEADER     => [
-            'Content-Type: application/json',
-            'Authorization: Bearer ' . $bearer,
-            'Accept: application/json',
-        ],
+        CURLOPT_HTTPHEADER     => $headers,
         CURLOPT_CONNECTTIMEOUT => 5,
         CURLOPT_TIMEOUT        => $timeoutSec,
         // Local agent runs on the host (loopback); SSL not in play.
@@ -246,6 +248,7 @@ function w2_agent_extract_pdf(
     string $documentId,
     ?string $conversationId,
     string $pdfBytes,
+    ?string $extractMode = null,
 ): ?array {
     $env = w2_agent_load_env();
     if ($env['hmac_secret'] === '') {
@@ -267,7 +270,16 @@ function w2_agent_extract_pdf(
         'file_bytes_base64' => base64_encode($pdfBytes),
     ];
 
-    $resp = w2_agent_post_json($env['api_url'] . '/extract', $body, $token, 90);
+    // The agent honors `X-Extract-Mode: stub` only when its operator
+    // sets EXTRACT_TEST_OVERRIDE=allow, so it is safe to forward the
+    // override even from a request that wasn't gated server-side: the
+    // production agent will ignore it.
+    $extraHeaders = [];
+    if ($extractMode === 'stub') {
+        $extraHeaders[] = 'X-Extract-Mode: stub';
+    }
+
+    $resp = w2_agent_post_json($env['api_url'] . '/extract', $body, $token, 90, $extraHeaders);
     if ($resp['status'] !== 200 || !is_array($resp['data'])) {
         error_log(sprintf(
             'w2_agent_extract_pdf: agent returned status=%d body=%s',

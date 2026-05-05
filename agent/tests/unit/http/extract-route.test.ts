@@ -18,7 +18,7 @@ import request from 'supertest';
 import { buildExtractRoutes } from '../../../src/http/routes/extract.ts';
 import { buildExtractionSessionRoutes } from '../../../src/http/routes/extraction-session.ts';
 import { buildExtractionSessionStore } from '../../../src/extraction/session-store.ts';
-import { buildStubPdfExtractor } from '../../../src/extraction/pdf-extractor.ts';
+import { buildStubPdfExtractor, type PdfExtractor } from '../../../src/extraction/pdf-extractor.ts';
 import { patientId as makePatientId, userId as makeUserId } from '../../../src/types/ids.ts';
 
 function pdfB64(): string {
@@ -99,6 +99,96 @@ test('POST /extract: 200 happy path returns multi-row extraction', async () => {
     assert.ok(Array.isArray(res.body.data.extraction_json.fields));
     assert.ok(res.body.data.extraction_json.fields.length >= 2,
         'stub extractor must return multi-row output (review modal would otherwise show one big block)');
+});
+
+// ─── X-Extract-Mode override: prod-safe gating ───────────────────────────────
+
+/** Build an app that has TWO extractors injected — a "real" one whose
+ *  output is distinguishable from the stub, plus the stub. The header
+ *  override is honoured iff EXTRACT_TEST_OVERRIDE=allow. */
+function makeAppWithBothExtractors(): import('express').Express {
+    const app = express();
+    app.use((req, _res, next) => {
+        req.locals = { auth: { userId: makeUserId('u1'), patientId: makePatientId('7') } };
+        next();
+    });
+    const realExtractor: PdfExtractor = {
+        async extract() {
+            return {
+                data: {
+                    schema_version: 'lab_pdf.v1',
+                    fields: [{
+                        test_name: 'REAL_EXTRACTOR_TOKEN',
+                        value: 1,
+                        unit: '',
+                        abnormal_flag: 'normal',
+                        collection_date: '2026-01-01',
+                        citation: { source_type: 'document', source_id: 'd1', page_or_section: 'p.1', field_or_chunk_id: 'r1', quote_or_value: '' },
+                        extraction_confidence: 0.5,
+                    }],
+                    validation_errors: [],
+                },
+                validationErrors: [], tokensIn: 0, tokensOut: 0,
+            };
+        },
+    };
+    app.use(
+        buildExtractRoutes({
+            extractor: realExtractor,
+            stubExtractor: buildStubPdfExtractor(),
+            defaultSiteId: 'default',
+        }),
+    );
+    return app;
+}
+
+test('POST /extract: header override IGNORED when EXTRACT_TEST_OVERRIDE unset', async () => {
+    delete process.env['EXTRACT_TEST_OVERRIDE'];
+    const app = makeAppWithBothExtractors();
+    const res = await request(app)
+        .post('/extract')
+        .set('X-Extract-Mode', 'stub')
+        .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
+    assert.equal(res.status, 200);
+    const fields = res.body.data.extraction_json.fields as Array<{ test_name: string }>;
+    assert.ok(fields[0] !== undefined, 'extraction must include at least one row');
+    assert.equal(fields[0].test_name, 'REAL_EXTRACTOR_TOKEN',
+        'real extractor MUST run when override gate is closed (otherwise prod could be coerced into stub mode by header alone)');
+});
+
+test('POST /extract: header override ROUTES to stub when EXTRACT_TEST_OVERRIDE=allow', async () => {
+    process.env['EXTRACT_TEST_OVERRIDE'] = 'allow';
+    try {
+        const app = makeAppWithBothExtractors();
+        const res = await request(app)
+            .post('/extract')
+            .set('X-Extract-Mode', 'stub')
+            .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
+        assert.equal(res.status, 200);
+        const fields = res.body.data.extraction_json.fields as Array<{ test_name: string }>;
+        assert.ok(fields[0] !== undefined, 'stub must yield ≥1 row');
+        assert.equal(fields[0].test_name, 'Hemoglobin',
+            'stub extractor must run when gate is open AND header is sent');
+    } finally {
+        delete process.env['EXTRACT_TEST_OVERRIDE'];
+    }
+});
+
+test('POST /extract: gate open + no header → real extractor still runs', async () => {
+    process.env['EXTRACT_TEST_OVERRIDE'] = 'allow';
+    try {
+        const app = makeAppWithBothExtractors();
+        const res = await request(app)
+            .post('/extract')
+            .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
+        assert.equal(res.status, 200);
+        const fields = res.body.data.extraction_json.fields as Array<{ test_name: string }>;
+        assert.ok(fields[0] !== undefined, 'real extractor must yield ≥1 row');
+        assert.equal(fields[0].test_name, 'REAL_EXTRACTOR_TOKEN',
+            'absence of X-Extract-Mode header must keep the real extractor active even with the gate open');
+    } finally {
+        delete process.env['EXTRACT_TEST_OVERRIDE'];
+    }
 });
 
 function buildSessionApp(redis: IORedisInstance) {

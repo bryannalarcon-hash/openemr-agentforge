@@ -173,6 +173,10 @@ async function openPanelAndEnsurePatient(page: Page, options: { needSetPid: bool
     // still pass needSetPid:true for self-documentation.
     void options.needSetPid;
     await setSessionPid(page, SEED_PATIENT_PID);
+    // Pre-bind the stub-extractor seam — has to happen on the page
+    // (window.__W2_TEST) before tab.php's upload triggers fetch.
+    // Agent + upload.php gates ensure prod ignores the override.
+    void CLEANUP_TOKEN;
     await page.goto(
         '/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?site=default',
         { waitUntil: 'domcontentloaded' },
@@ -200,6 +204,16 @@ async function openPanelAndEnsurePatient(page: Page, options: { needSetPid: bool
         null,
         { timeout: 30_000 },
     );
+
+    // Wire the panel-side test seam — upload.php forwards
+    // X-W2-Extract-Mode=stub to the agent once the cleanup token
+    // matches, and the agent honors it iff EXTRACT_TEST_OVERRIDE=allow
+    // is set. Outside this gate the header is a no-op, so production
+    // VLM behavior is untouched.
+    await page.evaluate((token) => {
+        const w = window as unknown as { __W2_TEST?: Record<string, unknown> };
+        w.__W2_TEST = { ...(w.__W2_TEST ?? {}), extractMode: 'stub', testToken: token };
+    }, CLEANUP_TOKEN);
 
     // Defense-in-depth: also assert that PATIENT_ID is non-empty in
     // panel.js scope via the test seam. Catches the "header rendered

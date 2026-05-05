@@ -291,20 +291,24 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   const sessionStore = buildExtractionSessionStore({ redis: cache.redis });
 
   // W2 upload-time PDF extractor — used by /extract when the OpenEMR
-  // upload.php posts a fresh document. Stub variant is gated by
-  // EXTRACT_PROVIDER=stub so smoke tests run hermetically; the real
-  // variant calls Claude with the PDF as a `document` content block.
-  const useStubExtractor = process.env['EXTRACT_PROVIDER'] === 'stub';
-  const pdfExtractor: PdfExtractor = useStubExtractor
-    ? buildStubPdfExtractor()
-    : buildAnthropicPdfExtractor({
-        anthropic,
-        // Use a vision-capable model. Haiku 4.5 is the cheapest option
-        // that handles PDF document blocks; fall back to the orchestrator
-        // model if the operator overrides via EXTRACT_MODEL.
-        model: process.env['EXTRACT_MODEL'] ?? 'claude-haiku-4-5-20251001',
-        maxTokens: parseInt(process.env['EXTRACT_MAX_TOKENS'] ?? '2048', 10),
-      });
+  // upload.php posts a fresh document. Default is the real Anthropic
+  // VLM (sends the PDF as a document content block to Claude). The
+  // process-wide EXTRACT_PROVIDER=stub override is kept for fully
+  // hermetic environments; the per-request `X-Extract-Mode: stub`
+  // header (gated on EXTRACT_TEST_OVERRIDE=allow) is preferred for
+  // smoke tests because it leaves the live agent in real mode for
+  // every other request.
+  const forceStubExtractor = process.env['EXTRACT_PROVIDER'] === 'stub';
+  const realExtractor: PdfExtractor = buildAnthropicPdfExtractor({
+    anthropic,
+    // Use a vision-capable model. Haiku 4.5 is the cheapest option
+    // that handles PDF document blocks; fall back to the orchestrator
+    // model if the operator overrides via EXTRACT_MODEL.
+    model: process.env['EXTRACT_MODEL'] ?? 'claude-haiku-4-5-20251001',
+    maxTokens: parseInt(process.env['EXTRACT_MAX_TOKENS'] ?? '2048', 10),
+  });
+  const stubExtractor: PdfExtractor = buildStubPdfExtractor();
+  const pdfExtractor: PdfExtractor = forceStubExtractor ? stubExtractor : realExtractor;
 
   const serverDeps: BuildServerDeps = {
     orchestrator,
@@ -323,6 +327,9 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     ...(corsOrigins ? { corsOrigins } : {}),
     sessionStore,
     pdfExtractor,
+    // Always wire the stub as the secondary extractor; the route only
+    // honors it when EXTRACT_TEST_OVERRIDE=allow is set.
+    pdfExtractorStub: stubExtractor,
   };
 
   return {

@@ -42,6 +42,7 @@ import { writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SHOTS_ROOT = join(HERE, 'screenshots');
@@ -82,6 +83,46 @@ function writeFixturePdf(filename: string): string {
     return path;
 }
 
+/** Hand-roll a small PDF whose visible text body is exactly `lines`,
+ *  rendered with the built-in Helvetica font. Used by the real-VLM
+ *  test to prove Anthropic's extraction varies per input — distinct
+ *  PDFs MUST yield distinct test_name values, otherwise the upload-
+ *  time path is silently returning canned data. */
+function writeTextLabPdf(filename: string, lines: ReadonlyArray<string>): string {
+    const dir = mkdtempSync(join(tmpdir(), 'w2-realex-text-'));
+    const path = join(dir, filename);
+    let textOps = 'BT\n/F1 12 Tf\n72 750 Td\n14 TL\n';
+    for (const ln of lines) {
+        const esc = ln.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+        textOps += `(${esc}) Tj\nT*\n`;
+    }
+    textOps += 'ET\n';
+    const objs = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+        + '/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+        `<< /Length ${textOps.length} >>\nstream\n${textOps}\nendstream`,
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ];
+    let out = '%PDF-1.4\n%âãÏÓ\n';
+    const offs: number[] = [];
+    for (let i = 0; i < objs.length; i += 1) {
+        offs.push(Buffer.byteLength(out, 'binary'));
+        out += `${i + 1} 0 obj\n${objs[i]}\nendobj\n`;
+    }
+    const xrefOff = Buffer.byteLength(out, 'binary');
+    out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+    for (const o of offs) {
+        out += `${String(o).padStart(10, '0')} 00000 n \n`;
+    }
+    out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOff}\n%%EOF\n`;
+    writeFileSync(path, Buffer.from(out, 'binary'));
+    return path;
+}
+
+void spawnSync; // reserved for future fixture introspection
+
 function screenshotDir(testName: string): string {
     const dir = join(SHOTS_ROOT, testName.replace(/[^a-z0-9-]/gi, '-'));
     mkdirSync(dir, { recursive: true });
@@ -118,7 +159,8 @@ async function setSessionPid(page: Page, pid: number): Promise<void> {
     );
 }
 
-async function openPanel(page: Page): Promise<void> {
+async function openPanel(page: Page, options: { extractMode?: 'stub' | 'real' } = {}): Promise<void> {
+    const mode = options.extractMode ?? 'stub';
     await setSessionPid(page, SEED_PATIENT_PID);
     await page.goto(
         '/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?site=default',
@@ -134,6 +176,21 @@ async function openPanel(page: Page): Promise<void> {
         null,
         { timeout: 30_000 },
     );
+    // Wire the panel-side test seam. mode='stub' (default) routes
+    // /extract through the deterministic stub. mode='real' leaves the
+    // panel free of the override header so the agent's actual
+    // Anthropic VLM path runs — used by the per-PDF varied-content
+    // assertion further down.
+    await page.evaluate(({ token, mode: m }) => {
+        const w = window as unknown as { __W2_TEST?: Record<string, unknown> };
+        if (m === 'stub') {
+            w.__W2_TEST = { ...(w.__W2_TEST ?? {}), extractMode: 'stub', testToken: token };
+        } else {
+            // Explicitly clear the seam so the upload fetch goes through
+            // without the override header.
+            w.__W2_TEST = {};
+        }
+    }, { token: CLEANUP_TOKEN, mode });
 }
 
 async function cleanupByPrefix(page: Page, prefix: string): Promise<void> {
@@ -339,4 +396,123 @@ test('real-upload: accept_session populates Redis session-store + chat sends att
     } finally {
         await cleanupByPrefix(page, prefix);
     }
+});
+
+// ─── Test 3 — real VLM (Anthropic) produces content matching the PDF ────────
+//
+// The user reported on 2026-05-05 that "no matter the document I upload it
+// always says the same test information" — i.e. the live agent was returning
+// canned data regardless of the input. Root cause was leaving the live
+// agent in EXTRACT_PROVIDER=stub mode after a smoke run. To regression-
+// proof the fix we upload TWO distinct lab PDFs through the real Anthropic
+// path (no stub override) and assert the extracted test_name set DIFFERS
+// between the two — proving Claude is actually reading the bytes and not
+// falling through to a hard-coded response.
+//
+// Skipped by default because it exercises the live Anthropic API
+// (~$0.005/run on Haiku 4.5 PDF input). Enable with RUN_REAL_VLM_SMOKE=1.
+
+test.describe('real-VLM (RUN_REAL_VLM_SMOKE=1)', () => {
+    test.skip(process.env['RUN_REAL_VLM_SMOKE'] !== '1', 'set RUN_REAL_VLM_SMOKE=1 to exercise the live Anthropic VLM path');
+
+    test('real-VLM: distinct PDFs yield distinct extracted test_name sets', async ({ page }) => {
+        const dir = screenshotDir('real-vlm-varied-content');
+        await login(page);
+
+        // Each PDF carries its own canonical lab markers. Real VLM must
+        // surface at least ONE marker per upload; stub would return its
+        // canned Hemoglobin/WBC/Platelets for both.
+        const fixtureA = writeTextLabPdf(`${uniquePrefix()}-labA.pdf`, [
+            'LABORATORY REPORT',
+            'Patient: TEST, ALPHA',
+            'Collected: 2026-04-30',
+            '',
+            'Glucose, Fasting: 142 mg/dL [HIGH] (70-99)',
+            'Cholesterol Total: 240 mg/dL [HIGH] (<200)',
+            'HDL Cholesterol: 38 mg/dL [LOW] (>=40)',
+        ]);
+        const fixtureB = writeTextLabPdf(`${uniquePrefix()}-labB.pdf`, [
+            'LABORATORY REPORT',
+            'Patient: TEST, BRAVO',
+            'Collected: 2026-05-02',
+            '',
+            'TSH: 4.8 uIU/mL [HIGH] (0.4-4.5)',
+            'Free T4: 0.7 ng/dL [LOW] (0.8-1.8)',
+            'Vitamin D, 25-OH: 22 ng/mL [LOW] (30-100)',
+        ]);
+
+        // Upload PDF A, capture extraction, accept_session.
+        const prefixes: string[] = [];
+        async function uploadAndRead(fixturePath: string): Promise<string[]> {
+            await openPanel(page, { extractMode: 'real' });
+            const prefix = uniquePrefix();
+            prefixes.push(prefix);
+            const upload = await Promise.all([
+                page.waitForResponse(
+                    (r) => r.url().includes('/oe-module-clinical-copilot/public/upload.php')
+                        && r.request().method() === 'POST',
+                    { timeout: 90_000 },
+                ),
+                page.setInputFiles('#w2-upload-input', fixturePath),
+            ]).then(([resp]) => resp.json() as Promise<{
+                status: string;
+                data?: { extract?: { ok?: boolean }; pending_id?: number };
+            }>);
+            expect(upload.status).toBe('ok');
+            expect(upload.data?.extract?.ok,
+                'real Anthropic extract MUST succeed against a content-rich PDF').toBe(true);
+            await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+            const frame = page.frameLocator('#w2-modal-frame');
+            await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+            const testNames = await frame.locator('body').evaluate((bodyEl) => {
+                const doc = bodyEl.ownerDocument;
+                const inputs = Array.from(
+                    doc.querySelectorAll('#w2-review-root .field-row input[data-path$=".test_name"]'),
+                ) as HTMLInputElement[];
+                return inputs.map((i) => i.value.trim()).filter((v) => v.length > 0);
+            });
+            // Close modal so we can run a second upload.
+            await page.evaluate(() => {
+                const w = window as unknown as { __W2_TEST?: { closeModal?: () => void } };
+                w.__W2_TEST?.closeModal?.();
+            });
+            return testNames;
+        }
+
+        const namesA = await uploadAndRead(fixtureA);
+        await snap(page, dir, '01-after-labA');
+        const namesB = await uploadAndRead(fixtureB);
+        await snap(page, dir, '02-after-labB');
+
+        expect(namesA.length, 'lab A must have at least one extracted test').toBeGreaterThan(0);
+        expect(namesB.length, 'lab B must have at least one extracted test').toBeGreaterThan(0);
+
+        // Quantitative diff — at least ONE name in A absent from B and
+        // vice versa, and zero overlap with the stub's canned set
+        // (Hemoglobin / WBC / Platelets — those would imply the stub
+        // ran). We compare lowercased substrings to absorb minor
+        // VLM phrasing variations like "HDL Cholesterol" vs "HDL".
+        const lowerA = namesA.map((n) => n.toLowerCase());
+        const lowerB = namesB.map((n) => n.toLowerCase());
+        const stubSignals = ['hemoglobin', 'white blood cells', 'platelets'];
+        const stubInA = lowerA.some((n) => stubSignals.some((s) => n.includes(s)));
+        const stubInB = lowerB.some((n) => stubSignals.some((s) => n.includes(s)));
+        expect(stubInA,
+            `lab A extraction must NOT contain stub markers (was: ${JSON.stringify(namesA)})`).toBe(false);
+        expect(stubInB,
+            `lab B extraction must NOT contain stub markers (was: ${JSON.stringify(namesB)})`).toBe(false);
+
+        // Each PDF must surface at least ONE of its canonical markers.
+        expect(
+            lowerA.some((n) => /glucose|cholesterol|hdl/.test(n)),
+            `lab A must surface at least one of Glucose/Cholesterol/HDL — got ${JSON.stringify(namesA)}`,
+        ).toBe(true);
+        expect(
+            lowerB.some((n) => /tsh|t4|thyroid|vitamin\s*d/.test(n)),
+            `lab B must surface at least one of TSH/T4/VitaminD — got ${JSON.stringify(namesB)}`,
+        ).toBe(true);
+
+        // Cleanup all upload prefixes.
+        for (const p of prefixes) await cleanupByPrefix(page, p);
+    });
 });

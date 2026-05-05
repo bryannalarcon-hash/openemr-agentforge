@@ -45,6 +45,14 @@ import { requirePrincipal } from '../middleware/auth.ts';
 export interface ExtractRoutesDeps {
     /** Production: Anthropic-backed PDF extractor. Tests/dev: stub. */
     extractor: PdfExtractor;
+    /** Optional second extractor that smoke tests can opt into via the
+     *  `X-Extract-Mode: stub` request header — but ONLY when the
+     *  operator has set EXTRACT_TEST_OVERRIDE=allow on the agent.
+     *  Without that env, the header is ignored and the real extractor
+     *  runs. This is what lets a single live agent serve both real
+     *  user uploads (Anthropic VLM) AND deterministic Playwright
+     *  smoke runs (canned multi-row output) without burning API. */
+    stubExtractor?: PdfExtractor;
     /** Optional: when present, populate session-store on extract success. */
     sessionStore?: ExtractionSessionStore;
     /** Default site id when X-Site-Id is absent (kept for parity with /chat). */
@@ -121,7 +129,20 @@ export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
                     return;
                 }
 
-                const result = await deps.extractor.extract({
+                // Per-request stub override — gated on
+                // EXTRACT_TEST_OVERRIDE=allow so it cannot be triggered by
+                // an arbitrary client in production. With the gate off,
+                // the header is silently ignored.
+                const overrideHeader = req.header('X-Extract-Mode');
+                const useStub =
+                    process.env['EXTRACT_TEST_OVERRIDE'] === 'allow'
+                    && overrideHeader === 'stub'
+                    && deps.stubExtractor !== undefined;
+                const extractorForRequest = useStub
+                    ? (deps.stubExtractor as PdfExtractor)
+                    : deps.extractor;
+
+                const result = await extractorForRequest.extract({
                     pdfBytes,
                     documentId: body.document_id,
                     docType: body.doc_type,

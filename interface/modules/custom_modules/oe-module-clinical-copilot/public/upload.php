@@ -215,12 +215,42 @@ try {
     ];
     if ($pdfBytes !== '') {
         $extractMeta['attempted'] = true;
+        // Smoke tests can ask for the stub extractor by sending the
+        // X-W2-Extract-Mode header AND providing the cleanup token (the
+        // same gate w2-test-cleanup.php uses). The agent's separate
+        // EXTRACT_TEST_OVERRIDE gate means a token-less request can
+        // never reach the stub, but we double-gate here so an attacker
+        // who knows the agent header can't bypass the production VLM
+        // without also knowing the local-only test token.
+        $extractMode = null;
+        $clientMode = $_SERVER['HTTP_X_W2_EXTRACT_MODE'] ?? '';
+        $presentedTestToken = $_SERVER['HTTP_X_W2_TEST_CLEANUP_TOKEN'] ?? '';
+        $expectedTestToken = (string) (getenv('W2_TEST_CLEANUP_TOKEN') ?: '');
+        if ($expectedTestToken === '') {
+            foreach ([
+                __DIR__ . '/../../../../../sites/default/.w2-test-token',
+                '/tmp/.w2-test-token',
+            ] as $tokFile) {
+                if (is_file($tokFile) && is_readable($tokFile)) {
+                    $candidate = trim((string) @file_get_contents($tokFile));
+                    if ($candidate !== '') { $expectedTestToken = $candidate; break; }
+                }
+            }
+        }
+        if (
+            $clientMode === 'stub'
+            && $expectedTestToken !== ''
+            && hash_equals($expectedTestToken, (string) $presentedTestToken)
+        ) {
+            $extractMode = 'stub';
+        }
         $extracted = w2_agent_extract_pdf(
             (string) $patientId,
             $docType,
             (string) $docId,
             $conversationId,
             $pdfBytes,
+            $extractMode,
         );
         if (is_array($extracted) && $extracted['extraction_json'] !== null) {
             $encoded = json_encode($extracted['extraction_json']);

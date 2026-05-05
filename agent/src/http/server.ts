@@ -54,6 +54,12 @@ export interface BuildServerDeps {
   /** Upload-time PDF extractor. When supplied, mounts /extract for the
    *  PHP upload pipeline. Without it the route 404s (back-compat). */
   pdfExtractor?: PdfExtractor;
+  /** Test-only stub PDF extractor. When supplied AND
+   *  EXTRACT_TEST_OVERRIDE=allow is set on the agent, requests carrying
+   *  `X-Extract-Mode: stub` route through this extractor instead of
+   *  pdfExtractor. Lets the live agent serve both real Anthropic
+   *  uploads and deterministic Playwright smoke runs. */
+  pdfExtractorStub?: PdfExtractor;
   /** Body limit for the /extract base64-PDF payload. Defaults to '12mb'. */
   extractBodyLimit?: string;
   /** JSON body size limit. Defaults to `1mb` (Express default). */
@@ -150,6 +156,7 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
     protectedRouter.use(buildExtractRoutes({
       extractor: deps.pdfExtractor,
       defaultSiteId,
+      ...(deps.pdfExtractorStub ? { stubExtractor: deps.pdfExtractorStub } : {}),
       ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
       ...(deps.extractBodyLimit ? { bodyLimit: deps.extractBodyLimit } : {}),
     }));

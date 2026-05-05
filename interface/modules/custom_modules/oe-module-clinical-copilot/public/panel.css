@@ -596,7 +596,12 @@ body {
 }
 .copilot-upload-btn:hover { color: #1a6dbf; }
 
-#w2-review-modal[hidden] { display: none !important; }
+/* The base `.w2-modal` rule below sets `display: flex` so the modal
+ * centers its panel; flex wins over the [hidden] UA default of
+ * display:none. Any `.w2-modal` with the hidden attribute (chat
+ * review modal AND the lazily-injected #w2-doc-modal) needs the
+ * !important override or the close button can't actually hide it. */
+.w2-modal[hidden] { display: none !important; }
 .w2-modal {
   position: fixed;
   inset: 0;

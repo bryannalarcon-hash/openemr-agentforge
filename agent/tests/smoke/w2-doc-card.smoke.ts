@@ -128,6 +128,14 @@ async function openPanel(page: Page): Promise<void> {
         null,
         { timeout: 30_000 },
     );
+    // Test seam — route /extract through the agent's stub extractor so
+    // smoke runs are deterministic and don't burn real Anthropic spend
+    // on every CI iteration. The agent gate (EXTRACT_TEST_OVERRIDE=allow)
+    // and upload.php gate (cleanup-token check) keep this safe in prod.
+    await page.evaluate((token) => {
+        const w = window as unknown as { __W2_TEST?: Record<string, unknown> };
+        w.__W2_TEST = { ...(w.__W2_TEST ?? {}), extractMode: 'stub', testToken: token };
+    }, CLEANUP_TOKEN);
 }
 
 async function cleanupByPrefix(page: Page, prefix: string): Promise<void> {
@@ -323,6 +331,49 @@ test('bug-#9: accept_session adds a clickable doc card beneath the chat', async 
         });
         expect(modalEmbedSrc, 'doc modal must contain a PDF embed/iframe with src').toBeTruthy();
         expect(modalEmbedSrc).toMatch(/controller\.php\?document.*retrieve/);
+
+        // Close button must actually hide the modal. The original CSS
+        // selector `#w2-review-modal[hidden]` only set display:none on
+        // the review modal — `.w2-modal { display:flex }` won over the
+        // [hidden] UA default for `#w2-doc-modal`, so clicking ×
+        // appeared to do nothing. Assert both the [hidden] attribute
+        // AND computed visibility flip after the click.
+        await page.locator('#w2-doc-modal [data-w2-doc-close]').click();
+        await page.waitForFunction(
+            () => {
+                const m = document.getElementById('w2-doc-modal');
+                if (!m) return false;
+                if (!m.hasAttribute('hidden')) return false;
+                const cs = window.getComputedStyle(m);
+                return cs.display === 'none';
+            },
+            null,
+            { timeout: 5_000 },
+        );
+
+        // Backdrop click should also dismiss. Re-open the modal and
+        // dispatch a programmatic click on the backdrop element — a
+        // physical click is intercepted by the PDF embed inside the
+        // panel, which is fine in normal use because the backdrop
+        // sits behind the panel; the dispatch is the right way to
+        // verify the close-handler wiring without fighting the embed
+        // for pointer events.
+        await card.click();
+        await docModal.waitFor({ state: 'visible', timeout: 5_000 });
+        await page.evaluate(() => {
+            const el = document.querySelector('#w2-doc-modal [data-w2-doc-backdrop]') as HTMLElement | null;
+            el?.click();
+        });
+        await page.waitForFunction(
+            () => {
+                const m = document.getElementById('w2-doc-modal');
+                if (!m) return false;
+                const cs = window.getComputedStyle(m);
+                return cs.display === 'none';
+            },
+            null,
+            { timeout: 5_000 },
+        );
     } finally {
         await cleanupByPrefix(page, prefix);
     }
