@@ -1663,12 +1663,21 @@ w2.uploadFile = async function uploadFile(file) {
   if (lower.includes('intake')) docType = 'intake_form';
   else if (lower.includes('med') || lower.includes('rx')) docType = 'medication_list';
 
+  // PATIENT_ID is a module-scoped `let` (line 38) — NOT on window. Use the
+  // bare identifier so we read the live value (it gets reassigned when
+  // the panel switches patients).
   const fd = new FormData();
   fd.append('file', file);
-  fd.append('patient_id', String(window.PATIENT_ID || ''));
+  fd.append('patient_id', String(PATIENT_ID || ''));
   fd.append('doc_type', docType);
-  const convId = (typeof getActiveConversationId === 'function' ? getActiveConversationId() : null) || '';
+  const convId = (typeof getActiveConversationId === 'function' ? getActiveConversationId() : '') || '';
   if (convId) fd.append('conversation_id', convId);
+
+  if (!PATIENT_ID) {
+    showErrorToast('Upload failed: no patient pinned. Pin a patient in the panel first.');
+    setStatus('idle', '');
+    return;
+  }
 
   const csrf = window.__COPILOT_CSRF_TOKEN__ || document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
   if (csrf) fd.append('csrf_token_form', String(csrf));
@@ -1782,11 +1791,12 @@ window.addEventListener('message', (event) => {
 });
 
 /** Best-effort accessor for the in-flight conversation id. The W1 panel
- *  manages conversations per patient; expose the active one for upload. */
+ *  stores conversations as a Map<patientId, conversationId> at line 71;
+ *  the value is the id string itself, not an object. */
 function getActiveConversationId() {
-  if (typeof conversationsByPatient === 'object' && conversationsByPatient && window.PATIENT_ID) {
-    const active = conversationsByPatient[window.PATIENT_ID];
-    if (active && active.conversation_id) return active.conversation_id;
+  if (conversationsByPatient instanceof Map && PATIENT_ID) {
+    const id = conversationsByPatient.get(PATIENT_ID);
+    if (typeof id === 'string' && id) return id;
   }
   return '';
 }

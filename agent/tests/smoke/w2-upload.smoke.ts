@@ -185,6 +185,32 @@ test('paperclip upload returns parseable JSON (no PHP fatals, no HTML preamble)'
     }
 });
 
+test('upload includes a non-empty patient_id (PATIENT_ID is module-scoped, not on window)', async ({ page }) => {
+    await loginAndOpenPanel(page);
+
+    const pdf = writeFixturePdf('p02-whitaker-cbc.pdf');
+
+    // Capture the actual form fields the browser sends. This catches
+    // panel.js bugs where `window.PATIENT_ID` (undefined for module-scoped
+    // `let`) silently becomes empty string in the FormData.
+    const requestPromise = page.waitForRequest(
+        (req) => req.url().includes('/oe-module-clinical-copilot/public/upload.php')
+            && req.method() === 'POST',
+        { timeout: 30_000 },
+    );
+
+    await page.setInputFiles('#w2-upload-input', pdf);
+    const req = await requestPromise;
+
+    const post = req.postData() ?? '';
+    // Multipart-encoded; do a byte-level check for the field values rather
+    // than parsing — catches both empty values and missing fields.
+    expect(post, 'request body must include a non-empty patient_id field')
+        .toMatch(/name="patient_id"\r?\n\r?\n[^\r\n]+\r?\n/);
+    expect(post, 'request body must include a doc_type from the allow-list')
+        .toMatch(/name="doc_type"\r?\n\r?\n(lab_pdf|intake_form|medication_list)\r?\n/);
+});
+
 test('drag-and-drop upload uses the same code path as the paperclip', async ({ page }) => {
     await loginAndOpenPanel(page);
 
