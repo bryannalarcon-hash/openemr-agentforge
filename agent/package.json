@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --experimental-strip-types --no-warnings tests/unit/**/*.ts tests/unit/**/*.test.ts",
+    "test": "find tests/unit -name '*.test.ts' -o -name '*.types-test.ts' | xargs node --test --experimental-strip-types --no-warnings",
     "test:fixtures": "node --test --experimental-strip-types --no-warnings tests/unit/fixtures/loadability.test.ts",
     "test:contracts": "tsc -p tsconfig.json --noEmit && node --test --experimental-strip-types --no-warnings tests/unit/types/contracts.types-test.ts",
     "eval:types": "node --experimental-strip-types --no-warnings tests/eval/types/runner.ts",
@@ -28,6 +28,9 @@
     "eval:orchestrator": "node --experimental-strip-types --no-warnings tests/eval/orchestrator/runner.ts",
     "eval:trace-shape": "node --experimental-strip-types --no-warnings tests/eval/trace-shape/runner.ts",
     "eval:e2e": "node --experimental-strip-types --no-warnings tests/eval/e2e/runner.ts",
+    "eval:gate": "node --experimental-strip-types --no-warnings tests/eval/gate/runner.ts",
+    "eval:gate:baseline": "node --experimental-strip-types --no-warnings tests/eval/gate/runner.ts --baseline",
+    "eval:gate:generate-cases": "node --experimental-strip-types --no-warnings tests/eval/gate/generate-cases.ts",
     "eval:all": "bash tests/eval/run-all.sh",
     "smoke:panel": "playwright test --config tests/smoke/playwright.config.ts"
   },

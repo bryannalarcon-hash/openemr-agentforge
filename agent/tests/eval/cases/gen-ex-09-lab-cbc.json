@@ -1,0 +1,46 @@
+{
+  "id": "gen-ex-09-lab-cbc",
+  "description": "CBC lab panel extraction with hemoglobin + WBC + platelets.",
+  "category": "extraction",
+  "trace": {
+    "answer": "CBC: Hgb 11.2 g/dL (low), WBC 12.5 units (high), platelets 245 units (normal).",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "lab-cbc-1",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "lab_row_1",
+        "quote_or_value": "Hgb 11.2 g/dL"
+      },
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "lab-cbc-1",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "lab_row_2",
+        "quote_or_value": "WBC 12.5"
+      },
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "lab-cbc-1",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "lab_row_3",
+        "quote_or_value": "Platelets 245"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "lab_pdf",
+        "validation_errors": []
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "citation_present": {
+      "minCitations": 3
+    }
+  }
+}

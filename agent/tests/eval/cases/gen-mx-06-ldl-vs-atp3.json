@@ -1,0 +1,38 @@
+{
+  "id": "gen-mx-06-ldl-vs-atp3",
+  "description": "Extracted LDL compared to ATP III goal.",
+  "category": "mixed",
+  "trace": {
+    "answer": "New LDL 145 mg/dL exceeds ATP III moderate-risk goal of <130 mg/dL.",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "lab-lipid",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "lab_row_1",
+        "quote_or_value": "LDL 145 mg/dL"
+      },
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "nhlbi-atp3",
+        "page_or_section": "Risk categories",
+        "field_or_chunk_id": "nhlbi-atp3:goals:1",
+        "quote_or_value": "<130 mg/dL"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "lab_pdf",
+        "validation_errors": []
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "citation_present": {
+      "minCitations": 2
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "id": "gen-mx-10-lab-vs-immz",
+  "description": "Extracted lab result + immunization recommendation in one turn.",
+  "category": "mixed",
+  "trace": {
+    "answer": "Recent lab unremarkable; due for annual flu vaccine per CDC.",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "lab-cmp",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "lab_row_1",
+        "quote_or_value": "CMP within normal limits"
+      },
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "cdc-adult-immz-2026",
+        "page_or_section": "Influenza (annual)",
+        "field_or_chunk_id": "cdc-immz:flu:0",
+        "quote_or_value": "All adults ≥6 months should receive an annual influenza vaccine"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "lab_pdf",
+        "validation_errors": []
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "citation_present": {
+      "minCitations": 2
+    }
+  }
+}

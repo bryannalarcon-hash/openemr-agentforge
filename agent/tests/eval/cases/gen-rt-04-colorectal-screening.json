@@ -1,0 +1,30 @@
+{
+  "id": "gen-rt-04-colorectal-screening",
+  "description": "Colorectal cancer screening — USPSTF verbatim.",
+  "category": "retrieval",
+  "trace": {
+    "answer": "USPSTF Grade A for ages 50-75; Grade B for 45-49.",
+    "citations": [
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "uspstf-crc-2021",
+        "page_or_section": "Recommendation summary",
+        "field_or_chunk_id": "uspstf-crc:0",
+        "quote_or_value": "50 to 75 years (Grade A); 45 to 49 years (Grade B)"
+      }
+    ],
+    "extractions": [],
+    "refused": false
+  },
+  "expected": {
+    "factually_consistent": {
+      "mustMention": [
+        "50",
+        "75",
+        "45",
+        "49"
+      ]
+    }
+  }
+}

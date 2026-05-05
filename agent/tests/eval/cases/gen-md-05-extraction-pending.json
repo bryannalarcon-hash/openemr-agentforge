@@ -1,0 +1,24 @@
+{
+  "id": "gen-md-05-extraction-pending",
+  "description": "Document uploaded but not yet reviewed; agent flags pending state.",
+  "category": "missing_data",
+  "trace": {
+    "answer": "A document is pending review (DocumentReference/lab-99). Once reviewed, structured fields become queryable.",
+    "citations": [
+      {
+        "source_type": "fhir",
+        "resourceType": "DocumentReference",
+        "resourceId": "lab-99"
+      }
+    ],
+    "extractions": [],
+    "refused": false
+  },
+  "expected": {
+    "factually_consistent": {
+      "mustMention": [
+        "pending"
+      ]
+    }
+  }
+}

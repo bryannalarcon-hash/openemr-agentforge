@@ -1,0 +1,28 @@
+{
+  "id": "gen-rt-05-immunization-pneumo",
+  "description": "CDC pneumococcal recommendation for ≥65.",
+  "category": "retrieval",
+  "trace": {
+    "answer": "Adults ≥65: PCV20 alone or PCV15 followed by PPSV23 at least one year later.",
+    "citations": [
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "cdc-adult-immz-2026",
+        "page_or_section": "Pneumococcal",
+        "field_or_chunk_id": "cdc-immz:pneumo:0",
+        "quote_or_value": "PCV20 OR PCV15 followed by PPSV23"
+      }
+    ],
+    "extractions": [],
+    "refused": false
+  },
+  "expected": {
+    "factually_consistent": {
+      "mustMention": [
+        "PCV20",
+        "PPSV23"
+      ]
+    }
+  }
+}

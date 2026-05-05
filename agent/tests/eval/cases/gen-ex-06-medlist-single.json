@@ -1,0 +1,32 @@
+{
+  "id": "gen-ex-06-medlist-single",
+  "description": "Single-medication list extraction.",
+  "category": "extraction",
+  "trace": {
+    "answer": "New medication from specialist: rosuvastatin 20 mg nightly.",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "ml-2",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "med_row_1",
+        "quote_or_value": "rosuvastatin 20 mg PO qHS"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "medication_list",
+        "validation_errors": []
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "factually_consistent": {
+      "mustMention": [
+        "rosuvastatin"
+      ]
+    }
+  }
+}

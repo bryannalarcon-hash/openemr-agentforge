@@ -1,0 +1,37 @@
+{
+  "id": "gen-ex-01-lab-happy",
+  "description": "Lab PDF extracts cleanly with bbox citation.",
+  "category": "extraction",
+  "trace": {
+    "answer": "HbA1c was 7.4% on 2026-04-22 (high; ref 4.0-5.6).",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "lab-1",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "lab_row_1",
+        "quote_or_value": "HbA1c    7.4 %    (4.0-5.6)"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "lab_pdf",
+        "validation_errors": [],
+        "schema_version": "lab_pdf.v1"
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "7.4",
+        "2026-04-22"
+      ]
+    }
+  }
+}

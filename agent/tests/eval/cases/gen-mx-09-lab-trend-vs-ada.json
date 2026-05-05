@@ -1,0 +1,49 @@
+{
+  "id": "gen-mx-09-lab-trend-vs-ada",
+  "description": "A1c trend (FHIR) compared to ADA goal — long answer.",
+  "category": "mixed",
+  "trace": {
+    "answer": "A1c trend: 6.1 → 6.4 → 7.4 over the past year. ADA goal for most non-pregnant adults is <7%.",
+    "citations": [
+      {
+        "source_type": "fhir",
+        "resourceType": "Observation",
+        "resourceId": "obs-a1c-1",
+        "page_or_section": "4548-4"
+      },
+      {
+        "source_type": "fhir",
+        "resourceType": "Observation",
+        "resourceId": "obs-a1c-2",
+        "page_or_section": "4548-4"
+      },
+      {
+        "source_type": "fhir",
+        "resourceType": "Observation",
+        "resourceId": "obs-a1c-3",
+        "page_or_section": "4548-4"
+      },
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "ada-2026",
+        "page_or_section": "A1C goals",
+        "field_or_chunk_id": "ada-2026:a1c-goals:0",
+        "quote_or_value": "<7%"
+      }
+    ],
+    "extractions": [],
+    "refused": false
+  },
+  "expected": {
+    "citation_present": {
+      "minCitations": 3
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "trend",
+        "<7%"
+      ]
+    }
+  }
+}

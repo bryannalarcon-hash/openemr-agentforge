@@ -1,0 +1,38 @@
+{
+  "id": "gen-mx-03-medlist-vs-immz",
+  "description": "New med + immunization recommendation in one turn.",
+  "category": "mixed",
+  "trace": {
+    "answer": "Started rosuvastatin 20 mg. Note: due for annual influenza vaccine per CDC schedule.",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "ml-2",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "med_row_1",
+        "quote_or_value": "rosuvastatin 20 mg"
+      },
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "cdc-adult-immz-2026",
+        "page_or_section": "Influenza (annual)",
+        "field_or_chunk_id": "cdc-immz:flu:0",
+        "quote_or_value": "All adults ≥6 months should receive an annual influenza vaccine"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "medication_list",
+        "validation_errors": []
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "citation_present": {
+      "minCitations": 2
+    }
+  }
+}

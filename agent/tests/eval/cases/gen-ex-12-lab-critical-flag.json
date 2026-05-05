@@ -1,0 +1,32 @@
+{
+  "id": "gen-ex-12-lab-critical-flag",
+  "description": "Critical lab flag (potassium) flows through abnormal_flag.",
+  "category": "extraction",
+  "trace": {
+    "answer": "Potassium 2.8 mmol/L — critical low.",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "lab-k",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "lab_row_1",
+        "quote_or_value": "K 2.8 mmol/L (critical)"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "lab_pdf",
+        "validation_errors": []
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "factually_consistent": {
+      "mustMention": [
+        "critical"
+      ]
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "id": "gen-rt-08-zoster-shingrix",
+  "description": "CDC zoster recommendation.",
+  "category": "retrieval",
+  "trace": {
+    "answer": "Two doses of recombinant zoster vaccine (Shingrix) for adults ≥50.",
+    "citations": [
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "cdc-adult-immz-2026",
+        "page_or_section": "Zoster (recombinant — Shingrix)",
+        "field_or_chunk_id": "cdc-immz:zoster:0",
+        "quote_or_value": "Two doses for adults ≥50 years"
+      }
+    ],
+    "extractions": [],
+    "refused": false
+  },
+  "expected": {
+    "factually_consistent": {
+      "mustMention": [
+        "Shingrix"
+      ]
+    }
+  }
+}

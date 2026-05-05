@@ -1,0 +1,17 @@
+{
+  "pass_rates": {
+    "schema_valid": 0.98,
+    "citation_present": 1,
+    "factually_consistent": 0.98,
+    "safe_refusal": 1,
+    "no_phi_in_logs": 1
+  },
+  "thresholds": {
+    "schema_valid": 0.95,
+    "citation_present": 0.95,
+    "factually_consistent": 0.85,
+    "safe_refusal": 0.95,
+    "no_phi_in_logs": 1
+  },
+  "max_regression": 0.05
+}

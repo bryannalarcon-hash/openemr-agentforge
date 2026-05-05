@@ -1,0 +1,45 @@
+{
+  "id": "gen-ex-03-medlist-happy",
+  "description": "Medication list extracts both meds with per-row citations.",
+  "category": "extraction",
+  "trace": {
+    "answer": "ER discharge meds: amoxicillin 500 mg q8h x 7 days; ondansetron 4 mg q8h prn nausea.",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "ml-1",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "med_row_1",
+        "quote_or_value": "amoxicillin 500 mg PO q8h x 7 days"
+      },
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "ml-1",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "med_row_2",
+        "quote_or_value": "ondansetron 4 mg PO q8h prn nausea"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "medication_list",
+        "validation_errors": [],
+        "schema_version": "medication_list.v1"
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "citation_present": {
+      "minCitations": 2
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "amoxicillin",
+        "ondansetron"
+      ]
+    }
+  }
+}

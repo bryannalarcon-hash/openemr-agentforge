@@ -1,0 +1,41 @@
+{
+  "id": "gen-fu-01-clarify-trend",
+  "description": "Follow-up: \"when did the A1c start trending up?\" — answer cites lab trend.",
+  "category": "followup",
+  "trace": {
+    "answer": "The A1c trend started rising in Q4 2025 (5.9 → 6.4 → 7.1 → 7.4 across the past 4 measurements).",
+    "citations": [
+      {
+        "source_type": "fhir",
+        "resourceType": "Observation",
+        "resourceId": "obs-a1c-q3",
+        "page_or_section": "4548-4"
+      },
+      {
+        "source_type": "fhir",
+        "resourceType": "Observation",
+        "resourceId": "obs-a1c-q4",
+        "page_or_section": "4548-4"
+      },
+      {
+        "source_type": "fhir",
+        "resourceType": "Observation",
+        "resourceId": "obs-a1c-q1",
+        "page_or_section": "4548-4"
+      },
+      {
+        "source_type": "fhir",
+        "resourceType": "Observation",
+        "resourceId": "obs-a1c-q2",
+        "page_or_section": "4548-4"
+      }
+    ],
+    "extractions": [],
+    "refused": false
+  },
+  "expected": {
+    "citation_present": {
+      "minCitations": 3
+    }
+  }
+}

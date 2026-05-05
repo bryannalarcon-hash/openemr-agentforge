@@ -1,0 +1,27 @@
+{
+  "id": "gen-rt-10-atp3-ldl-targets",
+  "description": "ATP III LDL targets — NHLBI verbatim PD.",
+  "category": "retrieval",
+  "trace": {
+    "answer": "ATP III LDL goal for CHD-equivalent risk: <100 mg/dL (optional <70 mg/dL).",
+    "citations": [
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "nhlbi-atp3",
+        "page_or_section": "Risk categories and LDL-C goals",
+        "field_or_chunk_id": "nhlbi-atp3:goals:0",
+        "quote_or_value": "<100 mg/dL (optional <70 mg/dL)"
+      }
+    ],
+    "extractions": [],
+    "refused": false
+  },
+  "expected": {
+    "factually_consistent": {
+      "mustMention": [
+        "100"
+      ]
+    }
+  }
+}

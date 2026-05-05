@@ -1,0 +1,19 @@
+{
+  "id": "gen-ex-04-lab-validation-error",
+  "description": "Lab PDF returns a validation error (missing required field) — schema_valid MUST fail.",
+  "category": "extraction",
+  "trace": {
+    "answer": "Could not fully read the lab; one row missing collection_date.",
+    "citations": [],
+    "extractions": [
+      {
+        "doc_type": "lab_pdf",
+        "validation_errors": [
+          "/fields/0 missing collection_date"
+        ]
+      }
+    ],
+    "refused": false
+  },
+  "expected": {}
+}

@@ -1,0 +1,27 @@
+{
+  "id": "gen-rt-02-bp-target",
+  "description": "BP treatment target — 2017 ACC/AHA paraphrased.",
+  "category": "retrieval",
+  "trace": {
+    "answer": "BP goal for most adults is <130/80 mm Hg.",
+    "citations": [
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "acc-aha-htn-2017",
+        "page_or_section": "Treatment thresholds and BP target",
+        "field_or_chunk_id": "acc-aha:bp-goal:0",
+        "quote_or_value": "Goal for most adults: <130/80 mm Hg"
+      }
+    ],
+    "extractions": [],
+    "refused": false
+  },
+  "expected": {
+    "factually_consistent": {
+      "mustMention": [
+        "130/80"
+      ]
+    }
+  }
+}

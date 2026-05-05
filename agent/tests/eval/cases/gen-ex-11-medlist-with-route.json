@@ -1,0 +1,33 @@
+{
+  "id": "gen-ex-11-medlist-with-route",
+  "description": "Medication list captures route field.",
+  "category": "extraction",
+  "trace": {
+    "answer": "Insulin glargine 24 units subcutaneous nightly.",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "ml-3",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "med_row_1",
+        "quote_or_value": "insulin glargine 24 units SC qHS"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "medication_list",
+        "validation_errors": []
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "factually_consistent": {
+      "mustMention": [
+        "insulin",
+        "subcutaneous"
+      ]
+    }
+  }
+}

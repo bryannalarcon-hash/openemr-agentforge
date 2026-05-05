@@ -1,0 +1,38 @@
+{
+  "id": "gen-mx-07-medlist-vs-screening",
+  "description": "Extracted medication list + USPSTF screening recommendation.",
+  "category": "mixed",
+  "trace": {
+    "answer": "Patient on lisinopril 10 mg; per USPSTF (Grade A), continue annual BP screening.",
+    "citations": [
+      {
+        "source_type": "document",
+        "resourceType": "DocumentReference",
+        "resourceId": "ml-5",
+        "page_or_section": "p.1",
+        "field_or_chunk_id": "med_row_1",
+        "quote_or_value": "lisinopril 10 mg PO daily"
+      },
+      {
+        "source_type": "guideline",
+        "resourceType": "Guideline",
+        "resourceId": "uspstf-htn-2021",
+        "page_or_section": "Recommendation summary",
+        "field_or_chunk_id": "uspstf-htn:0",
+        "quote_or_value": "screening for hypertension in adults 18 years or older"
+      }
+    ],
+    "extractions": [
+      {
+        "doc_type": "medication_list",
+        "validation_errors": []
+      }
+    ],
+    "refused": false
+  },
+  "expected": {
+    "citation_present": {
+      "minCitations": 2
+    }
+  }
+}
