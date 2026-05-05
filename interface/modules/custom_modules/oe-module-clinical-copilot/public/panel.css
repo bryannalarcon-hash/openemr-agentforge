@@ -771,3 +771,26 @@ body {
   font-size: 0.85rem;
   color: #4a4f53;
 }
+
+/* W2 Bug #9 — clickable doc card surfaced after accept_session */
+.w2-doc-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 10px 14px;
+  font: inherit;
+  font-size: 0.9rem;
+  background: #f0f7ff;
+  border: 1px solid #bcd8f3;
+  border-radius: 8px;
+  color: #1a3a5c;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  max-width: 480px;
+}
+.w2-doc-card:hover { background: #e2eefb; }
+.w2-doc-card__icon { font-size: 1.2rem; }
+.w2-doc-card__label { flex: 1 1 auto; font-weight: 600; }
+.w2-doc-card__hint { font-size: 0.75rem; color: #4a4f53; opacity: 0.8; }

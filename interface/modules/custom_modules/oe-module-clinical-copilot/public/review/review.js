@@ -264,11 +264,26 @@ function render() {
     const left = document.createElement('section');
     left.className = 'pane left';
     if (boot.document_url) {
-        const frame = document.createElement('iframe');
-        frame.id = 'w2-pdf-frame';
-        frame.className = 'pdf-frame';
-        frame.src = boot.document_url;
-        left.appendChild(frame);
+        // Use <embed> + Content-Type=application/pdf URL params. <iframe>
+        // worked in some browsers but Chromium leaves contentDocument.body
+        // empty (0 bytes), causing the user's "blank/pink left pane"
+        // symptom. <embed type="application/pdf"> reliably triggers the
+        // browser's native PDF viewer and renders inline. Keep the
+        // #w2-pdf-frame id so existing tests + bbox overlay positioning
+        // still target the same element.
+        const embed = document.createElement('embed');
+        embed.id = 'w2-pdf-frame';
+        embed.className = 'pdf-frame';
+        embed.setAttribute('type', 'application/pdf');
+        // The src needs the controller.php URL with as_file=true so the
+        // server emits Content-Type: application/pdf rather than the
+        // inline-viewer HTML wrapper (which produced the blank pane).
+        // boot.document_url uses as_file=false; we rebuild here.
+        const inlineSrc = String(boot.document_url || '')
+            .replace(/&as_file=(true|false)/, '&as_file=true')
+            .replace(/&original_file=(true|false)/, '&original_file=true');
+        embed.setAttribute('src', inlineSrc);
+        left.appendChild(embed);
     } else {
         const empty = document.createElement('div');
         empty.className = 'empty-state';
@@ -386,7 +401,18 @@ function render() {
             } catch (err) {
                 body = String(err && err.message ? err.message : err);
             }
-            const detail = { action, status, body };
+            // Carry through the doc identity so the parent window can
+            // render a clickable doc card on accept_session (Bug #9).
+            const detail = {
+                action,
+                status,
+                body,
+                pending_id: boot.pending_id ?? null,
+                document_id: boot.document_id ?? '',
+                document_url: boot.document_url ?? '',
+                doc_type: boot.doc_type ?? '',
+                conversation_id: boot.conversation_id ?? '',
+            };
             window.dispatchEvent(new CustomEvent('w2-review-outcome', { detail }));
             if (window.parent && window.parent !== window) {
                 window.parent.postMessage({ type: 'w2-review-outcome', ...detail }, '*');

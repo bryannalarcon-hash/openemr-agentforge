@@ -44,6 +44,10 @@ export interface BuildServerDeps {
   /** When supplied, /.well-known/jwks.json serves this JWKS so OpenEMR
    *  can verify our SMART Backend Services client_assertion JWT. */
   jwks?: AgentJwks;
+  /** Session-scoped extraction store. When supplied, the chat handler
+   *  enriches the user message with summaries of any Accept-for-
+   *  Conversation attachments the client sends in the request body. */
+  sessionStore?: import('../extraction/types.ts').ExtractionSessionStore;
   /** JSON body size limit. Defaults to `1mb` (Express default). */
   jsonLimit?: string;
   /**
@@ -128,7 +132,11 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
   const protectedRouter = express.Router();
   protectedRouter.use(buildTracingMiddleware({ tracer }));
   protectedRouter.use(buildAuthMiddleware({ validateToken: deps.validateToken }));
-  protectedRouter.use(buildChatRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
+  protectedRouter.use(buildChatRoutes({
+    orchestrator: deps.orchestrator,
+    defaultSiteId,
+    ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
+  }));
   protectedRouter.use(buildBriefingRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
   if (deps.bundleCache && deps.summaryCache) {
     protectedRouter.use(buildInvalidateRoutes({

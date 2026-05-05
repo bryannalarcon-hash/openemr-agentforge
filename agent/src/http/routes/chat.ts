@@ -28,12 +28,23 @@ import {
 } from '../../types/ids.ts';
 import { requirePrincipal } from '../middleware/auth.ts';
 import { currentRequestSpan } from '../middleware/tracing.ts';
+import type { ExtractionSessionStore } from '../../extraction/types.ts';
 
 export interface ChatRoutesDeps {
   orchestrator: Orchestrator;
   defaultSiteId: string;
   /** Factory for conversation IDs when the client does not supply one. */
   newConversationId?: () => string;
+  /** Session-scoped extraction store (Bug #10). When the chat carries a
+   *  conversationId AND a list of attached doc ids, we read each doc's
+   *  extraction from this store and inject a compact summary into the
+   *  user message so the orchestrator's LLM has the doc context. */
+  sessionStore?: ExtractionSessionStore;
+}
+
+interface AttachedDocRef {
+  documentId: string;
+  docType?: string;
 }
 
 interface ChatRequestBody {
@@ -41,10 +52,100 @@ interface ChatRequestBody {
   patientId?: unknown;
   appointmentId?: unknown;
   message?: unknown;
+  /** Bug #10: client-side list of doc ids the user has attached for this
+   *  conversation (Accept-for-Conversation outcomes). The chat handler
+   *  reads each from the session-store and injects an extraction summary
+   *  into the user message so the LLM has the doc context.
+   *  Shape: [{ documentId: string, docType?: string }, ...] OR a list of
+   *  bare document_id strings for backward compatibility. */
+  attachedDocs?: unknown;
 }
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+function parseAttachedDocs(value: unknown): AttachedDocRef[] {
+  if (!Array.isArray(value)) return [];
+  const out: AttachedDocRef[] = [];
+  for (const v of value) {
+    if (typeof v === 'string' && v.length > 0) {
+      out.push({ documentId: v });
+    } else if (v && typeof v === 'object' && 'documentId' in v) {
+      const docId = (v as { documentId?: unknown }).documentId;
+      const docType = (v as { docType?: unknown }).docType;
+      if (typeof docId === 'string' && docId.length > 0) {
+        out.push({
+          documentId: docId,
+          ...(typeof docType === 'string' ? { docType } : {}),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Render a compact extraction summary for the LLM. Best-effort; aim is
+ *  a few short lines per attached doc so the LLM knows facts about what
+ *  the user attached. */
+function summarizeExtraction(extraction: unknown): string {
+  if (!extraction || typeof extraction !== 'object') return '';
+  const ex = extraction as Record<string, unknown>;
+  const lines: string[] = [];
+  const fields = (ex.fields ?? null) as Array<Record<string, unknown>> | null;
+  if (Array.isArray(fields) && fields.length > 0) {
+    for (const f of fields) {
+      const name = String(f.test_name ?? '').trim();
+      const value = String(f.value ?? '').trim();
+      const unit = String(f.unit ?? '').trim();
+      const flag = String(f.abnormal_flag ?? '').trim();
+      const date = String(f.collection_date ?? '').trim();
+      if (!name) continue;
+      lines.push(`${name}: ${value}${unit ? ' ' + unit : ''}${flag ? ` (${flag})` : ''}${date ? ` on ${date}` : ''}`);
+    }
+  }
+  const meds = (ex.medications ?? null) as Array<Record<string, unknown>> | null;
+  if (Array.isArray(meds) && meds.length > 0) {
+    for (const m of meds) {
+      const name = String(m.name ?? '').trim();
+      const dose = String(m.dose ?? '').trim();
+      const freq = String(m.frequency ?? '').trim();
+      if (!name) continue;
+      lines.push(`${name}${dose ? ' ' + dose : ''}${freq ? ' ' + freq : ''}`);
+    }
+  }
+  const demo = (ex.demographics ?? null) as Record<string, unknown> | null;
+  if (demo && typeof demo === 'object') {
+    const name = String(demo.name ?? '').trim();
+    const dob = String(demo.dob ?? '').trim();
+    if (name) lines.push(`Patient: ${name}${dob ? ` (DOB ${dob})` : ''}`);
+    const cc = String(ex.chief_concern ?? '').trim();
+    if (cc) lines.push(`Chief concern: ${cc}`);
+  }
+  return lines.slice(0, 20).join('\n');
+}
+
+async function buildAttachmentContext(
+  store: ExtractionSessionStore,
+  convId: string,
+  attachedDocs: AttachedDocRef[],
+): Promise<string> {
+  if (attachedDocs.length === 0) return '';
+  const blocks: string[] = [];
+  for (const ref of attachedDocs) {
+    try {
+      const result = await store.get({ conversationId: convId, documentId: ref.documentId });
+      if (!result) continue;
+      const summary = summarizeExtraction(result.data);
+      if (!summary) continue;
+      blocks.push(
+        `Document attached to this conversation (${result.docType}, id ${ref.documentId}):\n${summary}`,
+      );
+    } catch {
+      // best-effort — never break chat over a session-store hiccup
+    }
+  }
+  return blocks.join('\n\n');
 }
 
 export function buildChatRoutes(deps: ChatRoutesDeps): Router {
@@ -91,6 +192,20 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
 
     const principal = requirePrincipal(req);
     const token = req.locals?.token ?? '';
+
+    // Bug #10: enrich the user message with summaries of any
+    // Accept-for-Conversation attachments stored in the session-store
+    // for this conversationId. Without this, the LLM sees only the raw
+    // user message and (correctly) reports "no document was attached"
+    // because it has no signal of the upload.
+    const attachedDocs = parseAttachedDocs(body.attachedDocs);
+    let userMessageForOrchestrator: string = body.message;
+    if (deps.sessionStore && attachedDocs.length > 0) {
+      const ctx = await buildAttachmentContext(deps.sessionStore, String(convId), attachedDocs);
+      if (ctx.length > 0) {
+        userMessageForOrchestrator = `${ctx}\n\n--- User question ---\n${body.message}`;
+      }
+    }
 
     // Wire up cancellation. We expose an AbortController so the
     // orchestrator can stop any in-flight work the moment the client
@@ -151,7 +266,7 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
         patientId: pid,
         siteId: site,
         ...(apptId !== undefined ? { appointmentId: apptId } : {}),
-        userMessage: body.message,
+        userMessage: userMessageForOrchestrator,
       });
       iterator = stream[Symbol.asyncIterator]();
       const first = await iterator.next();

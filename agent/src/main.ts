@@ -32,6 +32,7 @@ import http from 'node:http';
 import Anthropic from '@anthropic-ai/sdk';
 
 import { buildCacheLayer } from './cache/index.ts';
+import { buildExtractionSessionStore } from './extraction/session-store.ts';
 import { httpAclResolver, trustingAclResolver } from './cache/acl-gate.ts';
 import { defaultKnowledgeAssets } from './clinical/index.ts';
 import { type Config, loadConfig } from './config.ts';
@@ -279,6 +280,11 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     ? corsOriginsEnv.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
     : undefined;
 
+  // W2 session-scoped extraction store — backs the Accept-for-Conversation
+  // path. Wired into the chat handler so it can summarize attachments
+  // into the LLM context (Bug #10).
+  const sessionStore = buildExtractionSessionStore({ redis: cache.redis });
+
   const serverDeps: BuildServerDeps = {
     orchestrator,
     tracer,
@@ -294,6 +300,7 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     // client_assertion JWT signed for system-token mints.
     ...(keys ? { jwks: keys.jwks } : {}),
     ...(corsOrigins ? { corsOrigins } : {}),
+    sessionStore,
   };
 
   return {

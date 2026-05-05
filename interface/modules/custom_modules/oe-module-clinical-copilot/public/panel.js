@@ -985,11 +985,18 @@ async function sendMessage(userMessage) {
 
   const conversationId = getOrMintConversationId(PATIENT_ID);
 
+  // Bug #10: thread the Accept-for-Conversation attachments into the
+  // chat request so the agent's /chat handler can fetch their
+  // session-store extractions and inject them into the LLM context.
+  const attachedDocs = (conversationAttachedDocs.get(conversationId) ?? [])
+    .map((d) => ({ documentId: d.documentId, docType: d.docType }));
+
   const body = {
     message:    userMessage,
     patientId:  PATIENT_ID,
     conversationId,
     ...(APPT_ID && { appointmentId: APPT_ID }),
+    ...(attachedDocs.length > 0 ? { attachedDocs } : {}),
   };
 
   // We use fetch + ReadableStream instead of EventSource because POST /chat
@@ -1856,8 +1863,103 @@ window.addEventListener('message', (event) => {
     log.appendChild(sys);
     log.scrollTop = log.scrollHeight;
   }
+  // Bug #9: on accept_session render a clickable doc card in the chat
+  // log so the clinician has a visible affordance to re-open the doc.
+  // Click → #w2-doc-modal (lazily injected) with an embed of the source.
+  if (action === 'accept_session') {
+    const docId = String(data.document_id || '');
+    const docUrl = String(data.document_url || '');
+    const docType = String(data.doc_type || '');
+    if (docId) {
+      // Track this attachment on the conversation so subsequent chat
+      // turns include it as context.
+      const convId = String(data.conversation_id || '') || getActiveConversationId();
+      if (convId) {
+        if (!conversationAttachedDocs.has(convId)) {
+          conversationAttachedDocs.set(convId, []);
+        }
+        const list = conversationAttachedDocs.get(convId) ?? [];
+        if (!list.find((d) => d.documentId === docId)) {
+          list.push({ documentId: docId, docType, documentUrl: docUrl });
+        }
+      }
+      renderAttachedDocCard({ documentId: docId, docType, documentUrl: docUrl });
+    }
+  }
   w2.closeModal();
 });
+
+/** Map<conversationId, [{documentId, docType, documentUrl}]> — tracks the
+ *  Accept-for-Conversation attachments per conversation. The chat send
+ *  path (sendMessage) reads this and includes the doc ids in the request
+ *  so the agent's session-store lookup finds the right Redis keys. */
+const conversationAttachedDocs = new Map();
+
+/** Render (or refresh) a clickable doc card in the chat log. The card
+ *  carries data-w2-attached-doc=<docId> so tests can locate it. */
+function renderAttachedDocCard(attachment) {
+  const log = document.getElementById('chat-log');
+  if (!log) return;
+  // Idempotent — drop a previous card for the same doc id, append fresh.
+  log.querySelectorAll(`[data-w2-attached-doc="${attachment.documentId}"]`).forEach((n) => n.remove());
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = 'w2-doc-card';
+  card.setAttribute('data-w2-attached-doc', String(attachment.documentId));
+  card.setAttribute('data-w2-doc-type', String(attachment.docType || ''));
+  card.setAttribute('data-w2-doc-url', String(attachment.documentUrl || ''));
+  card.setAttribute('aria-label', 'Open attached document');
+  card.innerHTML = `
+    <span class="w2-doc-card__icon" aria-hidden="true">📄</span>
+    <span class="w2-doc-card__label">${escapeHtml(attachment.docType || 'document')} (id ${escapeHtml(String(attachment.documentId))})</span>
+    <span class="w2-doc-card__hint">click to view</span>
+  `;
+  card.addEventListener('click', () => openDocModal(attachment));
+  log.appendChild(card);
+  log.scrollTop = log.scrollHeight;
+}
+
+/** Lazily inject + open the source-doc modal. Covers the conversation. */
+function openDocModal(attachment) {
+  let modal = document.getElementById('w2-doc-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'w2-doc-modal';
+    modal.className = 'w2-modal';
+    modal.hidden = true;
+    modal.innerHTML = `
+      <div class="w2-modal__backdrop" data-w2-doc-backdrop></div>
+      <div class="w2-modal__panel">
+        <header class="w2-modal__header">
+          <h3>Attached document</h3>
+          <button type="button" class="w2-modal__close" data-w2-doc-close aria-label="Close">×</button>
+        </header>
+        <div class="w2-modal__frame" id="w2-doc-modal-body" style="display:flex;align-items:stretch;"></div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    modal.querySelector('[data-w2-doc-close]')?.addEventListener('click', () => { modal.hidden = true; });
+    modal.querySelector('[data-w2-doc-backdrop]')?.addEventListener('click', () => { modal.hidden = true; });
+  }
+  const body = modal.querySelector('#w2-doc-modal-body');
+  if (body) {
+    body.innerHTML = '';
+    // Use the inline-PDF src derived from the document_url. Same trick
+    // as review.js — flip as_file=true so Chromium streams the PDF.
+    const inlineSrc = String(attachment.documentUrl || '')
+      .replace(/&as_file=(true|false)/, '&as_file=true')
+      .replace(/&original_file=(true|false)/, '&original_file=true');
+    const embed = document.createElement('embed');
+    embed.id = 'w2-doc-modal-embed';
+    embed.setAttribute('type', 'application/pdf');
+    embed.setAttribute('src', inlineSrc);
+    embed.style.flex = '1 1 auto';
+    embed.style.width = '100%';
+    embed.style.minHeight = '60vh';
+    body.appendChild(embed);
+  }
+  modal.hidden = false;
+}
 
 /** Best-effort accessor for the in-flight conversation id. The W1 panel
  *  stores conversations as a Map<patientId, conversationId> at line 71;
