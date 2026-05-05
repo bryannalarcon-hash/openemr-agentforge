@@ -77,6 +77,12 @@ export const labPdfSchema: JSONSchema = {
     properties: {
         schema_version: { type: 'string', enum: ['lab_pdf.v1'] },
         fields: { type: 'array', items: labFieldSchema },
+        // Patient name as printed on the document header. Optional —
+        // not all reports carry it. UI compares against the active
+        // chart and shows a disclaimer when they don't match, so
+        // clinicians don't accidentally accept someone else's labs
+        // into the wrong chart.
+        patient_name_on_document: { type: 'string' },
         validation_errors: { type: 'array', items: { type: 'string' } },
     },
     required: ['schema_version', 'fields', 'validation_errors'],
@@ -132,6 +138,9 @@ export const intakeFormSchema: JSONSchema = {
         family_history: { type: 'string' },
         citation: citationSchema,
         extraction_confidence: { type: 'number', minimum: 0, maximum: 1 },
+        // Optional — same purpose as on labPdfSchema; intake forms
+        // also typically print a header name we can cross-check.
+        patient_name_on_document: { type: 'string' },
         validation_errors: { type: 'array', items: { type: 'string' } },
     },
     required: ['schema_version', 'demographics', 'chief_concern', 'current_medications', 'allergies', 'citation', 'extraction_confidence', 'validation_errors'],
@@ -165,6 +174,7 @@ export const medicationListSchema: JSONSchema = {
     properties: {
         schema_version: { type: 'string', enum: ['medication_list.v1'] },
         medications: { type: 'array', items: medicationRowSchema },
+        patient_name_on_document: { type: 'string' },
         validation_errors: { type: 'array', items: { type: 'string' } },
     },
     required: ['schema_version', 'medications', 'validation_errors'],

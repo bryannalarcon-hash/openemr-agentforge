@@ -146,8 +146,44 @@ function softRepetitionMessage(): string {
   });
 }
 
+export function rebuildMessagesFromHistoryForTest(history: ReadonlyArray<ChatMessage>): Array<{ role: string; content: unknown }> {
+    return rebuildMessagesFromHistory(history);
+}
+
 function rebuildMessagesFromHistory(history: ReadonlyArray<ChatMessage>): Array<{ role: string; content: unknown }> {
-  return history.map((m) => ({ role: m.role, content: m.content }));
+  // Anthropic's Messages API expects strictly alternating user/assistant
+  // roles. Our state.messages can pick up two consecutive `user` entries
+  // when a turn ends with a tool_result-bearing user message and the
+  // next turn appends a fresh user question on top. We didn't always
+  // catch this — it manifested as a blank assistant bubble on the
+  // follow-up turn (the API returned an empty response or a 400 the
+  // orchestrator caught and converted to a stop event).
+  //
+  // Collapse runs of same-role messages by concatenating their content:
+  // strings join with two newlines; ContentBlock arrays concatenate;
+  // mixed string/array become an array. Order is preserved.
+  const out: Array<{ role: string; content: unknown }> = [];
+  for (const m of history) {
+    const last = out[out.length - 1];
+    if (last !== undefined && last.role === m.role) {
+      const lastContent = last.content;
+      const nextContent = m.content;
+      if (typeof lastContent === 'string' && typeof nextContent === 'string') {
+        last.content = `${lastContent}\n\n${nextContent}`;
+        continue;
+      }
+      const lastArr = Array.isArray(lastContent)
+        ? lastContent
+        : [{ type: 'text', text: String(lastContent) }];
+      const nextArr = Array.isArray(nextContent)
+        ? nextContent
+        : [{ type: 'text', text: String(nextContent) }];
+      last.content = [...lastArr, ...nextArr];
+      continue;
+    }
+    out.push({ role: m.role, content: m.content });
+  }
+  return out;
 }
 
 function asContentBlocks(message: AnthropicMessage): ContentBlock[] {

@@ -29,9 +29,16 @@ import { validatorForDocType } from '../schemas/extraction.ts';
 import type { AnthropicMessages } from '../observability/index.ts';
 
 export interface PdfExtractInput {
+    /** Raw bytes — PDF, PNG, JPEG, GIF, or WebP. The extractor sniffs
+     *  the magic bytes (and falls back to mimeType when supplied) and
+     *  routes to the appropriate Anthropic content block. */
     pdfBytes: Uint8Array;
     documentId: string;
     docType: ExtractionDocType;
+    /** Optional MIME hint from the PHP upload pipeline. Used when magic-
+     *  byte sniffing is inconclusive (e.g., raw text). Never trusted on
+     *  its own — bytes win over hint. */
+    mimeType?: string;
 }
 
 export interface PdfExtractResult {
@@ -40,6 +47,12 @@ export interface PdfExtractResult {
     validationErrors: string[];
     tokensIn: number;
     tokensOut: number;
+    /** Set when the bytes don't match a supported content type so the
+     *  caller (route, upload.php) can surface a friendly error to the UI
+     *  instead of pretending extraction succeeded. */
+    error?: 'unsupported_content_type';
+    /** Echoed when error is set — what the extractor saw. */
+    detectedContentType?: string;
 }
 
 export interface PdfExtractor {
@@ -91,6 +104,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                     extraction_confidence: 0.90,
                 },
             ],
+            patient_name_on_document: 'Sample Patient',
             validation_errors: [],
         };
     }
@@ -104,6 +118,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
             family_history: 'Mother: type 2 diabetes',
             citation: baseCitation('p.1', 'intake_form', 'Sample Patient intake form'),
             extraction_confidence: 0.88,
+            patient_name_on_document: 'Sample Patient',
             validation_errors: [],
         };
     }
@@ -125,6 +140,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                 extraction_confidence: 0.91,
             },
         ],
+        patient_name_on_document: 'Sample Patient',
         validation_errors: [],
     };
 }
@@ -142,23 +158,28 @@ export function buildStubPdfExtractor(): PdfExtractor {
 
 const PROMPT_BY_DOC_TYPE: Record<ExtractionDocType, string> = {
     lab_pdf: [
-        'Extract every lab test result from the attached PDF. Output a JSON object',
-        'matching the schema below. Include one entry in `fields[]` per visible row.',
-        'Never invent values. Each `citation.bbox` is optional; supply image-coordinate',
-        'boxes when you can locate the row, otherwise omit the bbox key entirely.',
+        'Extract every lab test result from the attached document. Output a JSON',
+        'object matching the schema below. Include one entry in `fields[]` per',
+        'visible row. Never invent values. Each `citation.bbox` is optional;',
+        'supply image-coordinate boxes when you can locate the row, otherwise',
+        'omit the bbox key entirely.',
     ].join('\n'),
     intake_form: [
         'Extract demographics, chief concern, current medications, allergies, and',
-        'family history from the attached intake form PDF. Output a JSON object',
-        'matching the schema. Skip what you cannot read.',
+        'family history from the attached intake form document. Output a JSON',
+        'object matching the schema. Skip what you cannot read.',
     ].join('\n'),
     medication_list: [
-        'Extract every medication from the attached PDF. Output one entry in',
-        '`medications[]` per drug with name, dose, frequency, route when present.',
+        'Extract every medication from the attached document. Output one entry',
+        'in `medications[]` per drug with name, dose, frequency, route when',
+        'present.',
     ].join('\n'),
 };
 
 function schemaShapeFor(docType: ExtractionDocType): string {
+    // patient_name_on_document is included in every shape so the model
+    // emits the header name when present. The review UI compares it
+    // against the active chart and shows a disclaimer on mismatch.
     if (docType === 'lab_pdf') {
         return JSON.stringify({
             schema_version: 'lab_pdf.v1',
@@ -171,6 +192,7 @@ function schemaShapeFor(docType: ExtractionDocType): string {
                 citation: { source_type: 'document', source_id: 'string', page_or_section: 'p.N', field_or_chunk_id: 'string', quote_or_value: 'string' },
                 extraction_confidence: 0.0,
             }],
+            patient_name_on_document: 'string (verbatim header text — omit when not visible)',
             validation_errors: [],
         });
     }
@@ -184,6 +206,7 @@ function schemaShapeFor(docType: ExtractionDocType): string {
             family_history: 'string',
             citation: { source_type: 'document', source_id: 'string', page_or_section: 'p.1', field_or_chunk_id: 'intake', quote_or_value: 'string' },
             extraction_confidence: 0.0,
+            patient_name_on_document: 'string (header name; same value as demographics.name when present)',
             validation_errors: [],
         });
     }
@@ -194,6 +217,7 @@ function schemaShapeFor(docType: ExtractionDocType): string {
             citation: { source_type: 'document', source_id: 'string', page_or_section: 'p.N', field_or_chunk_id: 'string', quote_or_value: 'string' },
             extraction_confidence: 0.0,
         }],
+        patient_name_on_document: 'string (header name — omit if not visible)',
         validation_errors: [],
     });
 }
@@ -217,10 +241,81 @@ function stripJsonFence(text: string): string {
     return trimmed;
 }
 
+/** Anthropic's accepted content-block payload kinds for our extraction
+ *  pipeline. PDFs go in `document` blocks; raster images (PNG/JPEG/GIF/
+ *  WebP) go in `image` blocks. Anything else (DOCX, TIFF, BMP, etc.) is
+ *  rejected — Anthropic doesn't accept those directly and a conversion
+ *  step is out of scope for this layer. */
+type DetectedKind =
+    | { kind: 'pdf' }
+    | { kind: 'image'; mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' }
+    | { kind: 'unsupported'; detected: string };
+
+/** Sniff the leading bytes to identify the file type. The mimeType hint
+ *  is only consulted when the bytes are inconclusive (e.g., the user
+ *  uploaded a `.docx` that lacks a recognizable header). */
+function detectKind(bytes: Uint8Array, mimeHint?: string): DetectedKind {
+    // PDF: %PDF-
+    if (bytes.length >= 5
+        && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2D) {
+        return { kind: 'pdf' };
+    }
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (bytes.length >= 8
+        && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47
+        && bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A) {
+        return { kind: 'image', mediaType: 'image/png' };
+    }
+    // JPEG: FF D8 FF
+    if (bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+        return { kind: 'image', mediaType: 'image/jpeg' };
+    }
+    // GIF: "GIF87a" or "GIF89a"
+    if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46
+        && bytes[3] === 0x38 && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
+        return { kind: 'image', mediaType: 'image/gif' };
+    }
+    // WebP: "RIFF....WEBP"
+    if (bytes.length >= 12
+        && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+        && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+        return { kind: 'image', mediaType: 'image/webp' };
+    }
+    // Fall back to the mime hint for types whose magic bytes vary or
+    // that we deliberately want to reject with a specific name.
+    const hint = (mimeHint ?? '').toLowerCase();
+    if (hint.startsWith('image/')) {
+        // Hint says image but bytes don't match a supported subtype.
+        return { kind: 'unsupported', detected: hint };
+    }
+    if (hint === 'application/msword'
+        || hint === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+        return { kind: 'unsupported', detected: 'docx' };
+    }
+    if (hint.startsWith('text/')) {
+        return { kind: 'unsupported', detected: 'text' };
+    }
+    return { kind: 'unsupported', detected: hint || 'unknown' };
+}
+
 export function buildAnthropicPdfExtractor(deps: BuildAnthropicPdfExtractorDeps): PdfExtractor {
     const maxTokens = deps.maxTokens ?? 2048;
     return {
         async extract(input) {
+            const detected = detectKind(input.pdfBytes, input.mimeType);
+            if (detected.kind === 'unsupported') {
+                return {
+                    data: null,
+                    validationErrors: [
+                        `Unsupported content type "${detected.detected}". The extractor accepts PDFs and raster images (PNG, JPEG, GIF, WebP). For Word/Excel files, please export to PDF before uploading.`,
+                    ],
+                    tokensIn: 0,
+                    tokensOut: 0,
+                    error: 'unsupported_content_type',
+                    detectedContentType: detected.detected,
+                };
+            }
+
             const systemText = [
                 PROMPT_BY_DOC_TYPE[input.docType],
                 '',
@@ -230,6 +325,24 @@ export function buildAnthropicPdfExtractor(deps: BuildAnthropicPdfExtractorDeps)
                 `Use source_id="${input.documentId}" in every citation.`,
             ].join('\n');
 
+            const dataB64 = base64Encode(input.pdfBytes);
+            const sourceBlock = detected.kind === 'pdf'
+                ? {
+                    type: 'document' as const,
+                    source: {
+                        type: 'base64' as const,
+                        media_type: 'application/pdf' as const,
+                        data: dataB64,
+                    },
+                }
+                : {
+                    type: 'image' as const,
+                    source: {
+                        type: 'base64' as const,
+                        media_type: detected.mediaType,
+                        data: dataB64,
+                    },
+                };
             const messageRequest = {
                 model: deps.model,
                 max_tokens: maxTokens,
@@ -238,14 +351,7 @@ export function buildAnthropicPdfExtractor(deps: BuildAnthropicPdfExtractorDeps)
                     {
                         role: 'user' as const,
                         content: [
-                            {
-                                type: 'document' as const,
-                                source: {
-                                    type: 'base64' as const,
-                                    media_type: 'application/pdf' as const,
-                                    data: base64Encode(input.pdfBytes),
-                                },
-                            },
+                            sourceBlock,
                             {
                                 type: 'text' as const,
                                 text: 'Extract the document into the schema described in the system prompt.',

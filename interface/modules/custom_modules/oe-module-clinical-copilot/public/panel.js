@@ -1790,6 +1790,17 @@ w2.uploadFile = async function uploadFile(file) {
       return;
     }
     if (json.status === 'ok' && json.data && json.data.pending_id) {
+      // Surface unsupported-content-type warnings as a toast BEFORE
+      // opening the modal. The upload itself succeeded (row exists,
+      // file is in the documents tree), but the VLM declined the bytes
+      // — the user should know the modal will be empty.
+      const w = json.data.extract && json.data.extract.warning;
+      if (w && w.kind === 'unsupported_content_type') {
+        showErrorToast(
+          `Heads up: ${w.detail || 'this file type is not yet supported for automatic extraction.'} ` +
+          'You can still review and accept the document, but the fields will be empty.'
+        );
+      }
       w2.openReviewModal(json.data.pending_id);
     } else {
       const detail = json.detail ? ` — ${json.detail}` : '';

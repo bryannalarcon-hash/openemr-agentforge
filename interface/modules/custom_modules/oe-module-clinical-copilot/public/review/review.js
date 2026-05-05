@@ -307,6 +307,57 @@ function render() {
         || null;
     const rows = flattenExtraction(boot.doc_type, data);
 
+    // Patient-name mismatch banner. The VLM extracts patient_name_on_document
+    // (or demographics.name for intake forms); if it differs from the
+    // active chart's name, surface a yellow disclaimer so the clinician
+    // doesn't accidentally accept Bravo's labs into Alpha's chart.
+    {
+        const nameOnDoc = (() => {
+            if (!data || typeof data !== 'object') return '';
+            if (typeof data.patient_name_on_document === 'string'
+                && data.patient_name_on_document.trim().length > 0) {
+                return String(data.patient_name_on_document).trim();
+            }
+            if (data.demographics
+                && typeof data.demographics.name === 'string'
+                && data.demographics.name.trim().length > 0) {
+                return String(data.demographics.name).trim();
+            }
+            return '';
+        })();
+        const activeName = String(boot.active_patient_name || '').trim();
+        const normalize = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const matches = (a, b) => {
+            if (a === '' || b === '') return true; // can't compare; don't warn
+            const na = normalize(a);
+            const nb = normalize(b);
+            if (na === nb) return true;
+            const ta = new Set(na.split(' ').filter(Boolean));
+            const tb = new Set(nb.split(' ').filter(Boolean));
+            // Allow last-name-only or first-last hits (handles "John Doe"
+            // vs "Doe, John" and middle-initial drift) — require at least
+            // one shared >2-char token to count as a match.
+            for (const t of ta) {
+                if (t.length > 2 && tb.has(t)) return true;
+            }
+            return false;
+        };
+        if (nameOnDoc !== '' && activeName !== '' && !matches(nameOnDoc, activeName)) {
+            const banner = document.createElement('div');
+            banner.className = 'patient-mismatch-banner';
+            banner.setAttribute('data-testid', 'patient-mismatch-banner');
+            banner.setAttribute('role', 'alert');
+            banner.innerHTML = '';
+            const strong = document.createElement('strong');
+            strong.textContent = 'Patient mismatch — review before accepting.';
+            banner.appendChild(strong);
+            const detail = document.createElement('span');
+            detail.textContent = ` Document is for "${nameOnDoc}", but the open chart is "${activeName}".`;
+            banner.appendChild(detail);
+            right.appendChild(banner);
+        }
+    }
+
     // Always render the action buttons. When there are no extracted fields
     // yet (fresh upload, extraction pending or denied at source), the
     // user can still pick Deny — and that's the meaningful path. With

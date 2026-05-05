@@ -129,6 +129,39 @@ function nowDefault(): Date {
   return new Date();
 }
 
+/** Minimal placeholder bundle when contextLoader.load fails. The
+ *  systemPrompt / summaryCard tolerate empty arrays and an "unknown
+ *  patient" identity — the only fields strictly required by downstream
+ *  builders are `patient.id`, `patient.name`, and `patient.dob`. */
+function emptyBundle(args: ChatArgs): import('../types/bundle.ts').PatientBundle {
+  const fetchedAt = new Date().toISOString();
+  return {
+    patient: {
+      id: args.patientId,
+      mrn: '',
+      name: { family: '', given: [] },
+      dob: '0000-00-00',
+      sex: 'unknown',
+      raw: {
+        resourceType: 'Patient',
+        id: String(args.patientId),
+        meta: { lastUpdated: fetchedAt, versionId: '0' },
+      },
+    },
+    conditions: [],
+    medications: [],
+    allergies: [],
+    observations: [],
+    encounters: [],
+    meta: {
+      fetchedAt,
+      site: args.siteId,
+      sourceVersionIds: {},
+      ttlExpiresAt: fetchedAt,
+    },
+  };
+}
+
 function emptyState(args: ChatArgs, ttlSeconds: number, now: () => Date): ConversationState {
   const t = now();
   const ttl = new Date(t.getTime() + ttlSeconds * 1000);
@@ -202,17 +235,45 @@ export class DefaultOrchestrator implements Orchestrator {
         // own SMART Backend Services system token so the upstream call
         // succeeds. The userId in args (extracted from the HMAC JWT's
         // sub) still drives ACL + cache keys + audit log attribution.
+        //
+        // Resilience: if the system-token mint OR the bundle load throws
+        // (e.g. OpenEMR's OAuth client_credentials is mis-registered, the
+        // FHIR endpoint is down, a transient 502), we degrade gracefully
+        // to an empty patient bundle instead of bailing the whole chat
+        // turn. The user still gets an answer — based on attached doc
+        // context + general knowledge — and a `token` event tells them
+        // the chart wasn't loaded so claims about "current meds" carry
+        // a caveat. Without this, every transient FHIR hiccup produces
+        // a blank reply bubble (the user-visible symptom of the
+        // `orchestrator_error:OAuth token request failed` stop event).
         let fhirToken = args.userToken;
-        if (process.env['AGENT_HMAC_SECRET']) {
-          const sys = await self.deps.tokens.getSystemToken();
-          fhirToken = sys.access_token;
+        let bundle;
+        let bundleLoadFailed = false;
+        try {
+          if (process.env['AGENT_HMAC_SECRET']) {
+            const sys = await self.deps.tokens.getSystemToken();
+            fhirToken = sys.access_token;
+          }
+          bundle = await self.deps.contextLoader.load({
+            site: args.siteId,
+            userId: args.userId,
+            userToken: fhirToken,
+            patientId: args.patientId,
+          });
+        } catch (loadErr) {
+          if (loadErr instanceof ForbiddenError) {
+            throw loadErr; // ACL denial — caller must see this as 403, not a soft fail.
+          }
+          bundleLoadFailed = true;
+          bundle = emptyBundle(args);
+          yield {
+            type: 'token',
+            text: '⚠️  I could not load the patient chart for this turn ('
+              + (loadErr instanceof Error ? loadErr.message.slice(0, 120) : 'unknown error')
+              + '). Answering from attached documents and general knowledge only — '
+              + 'do not rely on me for active-medication / allergy / problem lists right now.\n\n',
+          };
         }
-        const bundle = await self.deps.contextLoader.load({
-          site: args.siteId,
-          userId: args.userId,
-          userToken: fhirToken,
-          patientId: args.patientId,
-        });
 
         // 4. Build the system prompt + summary card.
         const summaryCard = buildSummaryCard(bundle);

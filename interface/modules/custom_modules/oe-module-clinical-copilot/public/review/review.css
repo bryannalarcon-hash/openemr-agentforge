@@ -145,3 +145,24 @@
     border-radius: 2px;
     box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6) inset;
 }
+
+/*
+ * Patient-name mismatch banner. Yellow tone (warning, not error) —
+ * the user can still proceed; we just want them to glance before
+ * clicking Accept. Sized so it's hard to miss but not blocking.
+ */
+#w2-review-root .patient-mismatch-banner {
+    margin: 8px 0 12px;
+    padding: 10px 12px;
+    background: #fff8e1;
+    border: 1px solid #f0c14b;
+    border-left: 4px solid #d9a300;
+    border-radius: 4px;
+    color: #5a4400;
+    font-size: 0.9rem;
+    line-height: 1.4;
+}
+#w2-review-root .patient-mismatch-banner strong {
+    display: inline-block;
+    margin-right: 4px;
+}

@@ -174,6 +174,42 @@ test('POST /extract: header override ROUTES to stub when EXTRACT_TEST_OVERRIDE=a
     }
 });
 
+test('POST /extract: 415 on unsupported content type from real extractor', async () => {
+    // The real extractor rejects bytes that aren't PDF/PNG/JPEG/GIF/WebP.
+    // Stub it minimally — return the unsupported-content-type result
+    // shape and let the route's 415 path run.
+    const app = express();
+    app.use((req, _res, next) => {
+        req.locals = { auth: { userId: makeUserId('u1'), patientId: makePatientId('7') } };
+        next();
+    });
+    const rejectingExtractor: PdfExtractor = {
+        async extract() {
+            return {
+                data: null,
+                validationErrors: ['Unsupported content type "docx"...'],
+                tokensIn: 0, tokensOut: 0,
+                error: 'unsupported_content_type',
+                detectedContentType: 'docx',
+            };
+        },
+    };
+    app.use(buildExtractRoutes({ extractor: rejectingExtractor, defaultSiteId: 'default' }));
+
+    const res = await request(app)
+        .post('/extract')
+        .send({
+            patient_id: '7',
+            document_id: 'd1',
+            doc_type: 'lab_pdf',
+            file_bytes_base64: pdfB64(),
+            mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        });
+    assert.equal(res.status, 415);
+    assert.equal(res.body.error, 'unsupported_content_type');
+    assert.equal(res.body.data.detected_content_type, 'docx');
+});
+
 test('POST /extract: gate open + no header → real extractor still runs', async () => {
     process.env['EXTRACT_TEST_OVERRIDE'] = 'allow';
     try {

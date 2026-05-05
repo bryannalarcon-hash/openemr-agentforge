@@ -251,8 +251,25 @@ try {
             $conversationId,
             $pdfBytes,
             $extractMode,
+            $mime,
         );
-        if (is_array($extracted) && $extracted['extraction_json'] !== null) {
+        // Surface a 415-style friendly error to the user when the agent
+        // rejects the bytes as an unsupported content type. The upload
+        // itself succeeded (file is on disk + pending_extraction row
+        // exists), so we still return ok and let the review modal show
+        // an empty template — but we attach a `warning` block so
+        // panel.js can render a toast about the unsupported file type.
+        if (isset($extracted['ok']) && $extracted['ok'] === false
+            && ($extracted['reason'] ?? '') === 'unsupported_content_type') {
+            $extractMeta['warning'] = [
+                'kind'    => 'unsupported_content_type',
+                'detail'  => (string) ($extracted['detail'] ?? ''),
+                'detected'=> (string) ($extracted['detected'] ?? ''),
+            ];
+        } elseif (
+            isset($extracted['ok']) && $extracted['ok'] === true
+            && ($extracted['extraction_json'] ?? null) !== null
+        ) {
             $encoded = json_encode($extracted['extraction_json']);
             if (is_string($encoded)) {
                 sqlStatementThrowException(
@@ -260,7 +277,7 @@ try {
                     [$encoded, $pendingId],
                 );
                 $extractMeta['ok'] = true;
-                $extractMeta['validation_errors'] = count($extracted['validation_errors']);
+                $extractMeta['validation_errors'] = count($extracted['validation_errors'] ?? []);
             }
         }
     }

@@ -249,16 +249,17 @@ function w2_agent_extract_pdf(
     ?string $conversationId,
     string $pdfBytes,
     ?string $extractMode = null,
-): ?array {
+    ?string $mimeType = null,
+): array {
     $env = w2_agent_load_env();
     if ($env['hmac_secret'] === '') {
         error_log('w2_agent_extract_pdf: AGENT_HMAC_SECRET unset; skipping extract');
-        return null;
+        return ['ok' => false, 'reason' => 'agent_unconfigured'];
     }
     $sub = w2_agent_resolve_user_uuid();
     if ($sub === '') {
         error_log('w2_agent_extract_pdf: no auth user; skipping extract');
-        return null;
+        return ['ok' => false, 'reason' => 'no_auth_user'];
     }
     $token = w2_agent_mint_token($env['hmac_secret'], $sub, 'physician');
 
@@ -269,6 +270,9 @@ function w2_agent_extract_pdf(
         'conversation_id'   => $conversationId,
         'file_bytes_base64' => base64_encode($pdfBytes),
     ];
+    if ($mimeType !== null && $mimeType !== '') {
+        $body['mime_type'] = $mimeType;
+    }
 
     // The agent honors `X-Extract-Mode: stub` only when its operator
     // sets EXTRACT_TEST_OVERRIDE=allow, so it is safe to forward the
@@ -280,19 +284,33 @@ function w2_agent_extract_pdf(
     }
 
     $resp = w2_agent_post_json($env['api_url'] . '/extract', $body, $token, 90, $extraHeaders);
+
+    // 415 — unsupported content type. Bubble the message up to upload.php
+    // so it can show the user a friendly toast ("Word docs aren't
+    // supported, please export to PDF") rather than silently leaving the
+    // extraction empty.
+    if ($resp['status'] === 415 && is_array($resp['data'])) {
+        return [
+            'ok'      => false,
+            'reason'  => 'unsupported_content_type',
+            'detail'  => (string) ($resp['data']['detail'] ?? 'unsupported content type'),
+            'detected'=> (string) ($resp['data']['data']['detected_content_type'] ?? ''),
+        ];
+    }
     if ($resp['status'] !== 200 || !is_array($resp['data'])) {
         error_log(sprintf(
             'w2_agent_extract_pdf: agent returned status=%d body=%s',
             $resp['status'],
             substr($resp['raw'], 0, 400),
         ));
-        return null;
+        return ['ok' => false, 'reason' => 'agent_error', 'http_status' => $resp['status']];
     }
     $data = $resp['data'];
     if (($data['status'] ?? '') !== 'ok' || !isset($data['data'])) {
-        return null;
+        return ['ok' => false, 'reason' => 'agent_error', 'http_status' => $resp['status']];
     }
     return [
+        'ok'                => true,
         'extraction_json'   => $data['data']['extraction_json'] ?? null,
         'validation_errors' => is_array($data['data']['validation_errors'] ?? null)
             ? $data['data']['validation_errors']

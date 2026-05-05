@@ -116,6 +116,26 @@ if (!$row) {
     exit;
 }
 
+// Resolve the active chart's name for the patient_id on this row so the
+// review UI can compare the document's printed name against the chart
+// the user is about to write to. Matched on extracted
+// patient_name_on_document — see review.js's mismatch banner.
+$activePatientName = '';
+if (((int) $row['patient_id']) > 0) {
+    $patientRow = sqlQuery(
+        'SELECT fname, mname, lname FROM patient_data WHERE pid = ? LIMIT 1',
+        [(int) $row['patient_id']],
+    );
+    if (is_array($patientRow)) {
+        $parts = array_filter([
+            (string) ($patientRow['fname'] ?? ''),
+            (string) ($patientRow['mname'] ?? ''),
+            (string) ($patientRow['lname'] ?? ''),
+        ], static fn($s) => trim($s) !== '');
+        $activePatientName = trim(implode(' ', $parts));
+    }
+}
+
 $webRoot = (string) ($GLOBALS['webroot'] ?? '');
 $publicPath = $webRoot . '/interface/modules/custom_modules/oe-module-clinical-copilot/public';
 
@@ -144,15 +164,16 @@ $documentUrl = $webRoot
     . '&show_original=true';
 
 $boot = [
-    'pending_id'      => (int) $row['id'],
-    'document_id'     => (string) $row['document_id'],
-    'patient_id'      => (string) $row['patient_id'],
-    'doc_type'        => (string) $row['doc_type'],
-    'status'          => (string) $row['status'],
-    'extraction_json' => $row['extraction_json'] !== null ? json_decode((string) $row['extraction_json'], true) : null,
-    'edited_json'     => $row['edited_json'] !== null ? json_decode((string) $row['edited_json'], true) : null,
-    'conversation_id' => $row['conversation_id'],
-    'document_url'    => $documentUrl,
+    'pending_id'           => (int) $row['id'],
+    'document_id'          => (string) $row['document_id'],
+    'patient_id'           => (string) $row['patient_id'],
+    'doc_type'             => (string) $row['doc_type'],
+    'status'               => (string) $row['status'],
+    'extraction_json'      => $row['extraction_json'] !== null ? json_decode((string) $row['extraction_json'], true) : null,
+    'edited_json'          => $row['edited_json'] !== null ? json_decode((string) $row['edited_json'], true) : null,
+    'conversation_id'      => $row['conversation_id'],
+    'document_url'         => $documentUrl,
+    'active_patient_name'  => $activePatientName,
 ];
 
 ?><!DOCTYPE html>

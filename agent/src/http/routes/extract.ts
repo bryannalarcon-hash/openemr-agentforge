@@ -67,6 +67,10 @@ interface ExtractBody {
     document_id?: unknown;
     conversation_id?: unknown;
     file_bytes_base64?: unknown;
+    /** Optional MIME hint forwarded by upload.php — used by the
+     *  extractor to disambiguate when magic-byte sniffing is
+     *  inconclusive. Bytes still win. */
+    mime_type?: unknown;
 }
 
 function isDocType(value: unknown): value is ExtractionDocType {
@@ -146,7 +150,24 @@ export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
                     pdfBytes,
                     documentId: body.document_id,
                     docType: body.doc_type,
+                    ...(typeof body.mime_type === 'string' ? { mimeType: body.mime_type } : {}),
                 });
+
+                // Unsupported content type — surface a 415 with the
+                // user-facing message so upload.php can show a friendly
+                // toast instead of pretending extraction succeeded.
+                if (result.error === 'unsupported_content_type') {
+                    res.status(415).json({
+                        status: 'error',
+                        error: 'unsupported_content_type',
+                        detail: result.validationErrors[0] ?? 'unsupported content type',
+                        data: {
+                            detected_content_type: result.detectedContentType ?? '',
+                            doc_type: body.doc_type,
+                        },
+                    });
+                    return;
+                }
 
                 // Best-effort: when the caller supplies a conversation_id and we
                 // have a sessionStore, mirror the extraction into Redis so

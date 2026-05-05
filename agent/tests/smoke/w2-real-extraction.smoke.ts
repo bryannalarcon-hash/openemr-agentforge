@@ -398,7 +398,130 @@ test('real-upload: accept_session populates Redis session-store + chat sends att
     }
 });
 
-// ─── Test 3 — real VLM (Anthropic) produces content matching the PDF ────────
+// ─── Test 3 — patient-name mismatch banner ──────────────────────────────────
+//
+// User report 2026-05-05: "There should be a small disclaimer if the
+// patient name does not match the currently selected patient." Today
+// the stub extractor emits patient_name_on_document="Sample Patient";
+// dr_chen's seeded pid=1 chart is "Chester802 Aufderhar910" — the two
+// names are clearly disjoint, so the banner MUST render. We assert
+// both the [data-testid="patient-mismatch-banner"] anchor and that the
+// banner text mentions both names (so a future regression where the
+// VLM stops emitting the field gets caught before users see it).
+
+test('real-upload: patient-name mismatch shows a disclaimer banner', async ({ page }) => {
+    const dir = screenshotDir('patient-mismatch-banner');
+    const prefix = uniquePrefix();
+    await login(page);
+    await openPanel(page);
+    await snap(page, dir, '01-panel-loaded');
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+    try {
+        await Promise.all([
+            page.waitForResponse(
+                (r) => r.url().includes('/oe-module-clinical-copilot/public/upload.php')
+                    && r.request().method() === 'POST',
+                { timeout: 60_000 },
+            ),
+            page.setInputFiles('#w2-upload-input', fixturePath),
+        ]);
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+        await snap(page, dir, '02-modal-open');
+
+        const banner = frame.locator('[data-testid="patient-mismatch-banner"]');
+        await expect(banner, 'mismatch banner must render when extracted name ≠ chart name').toBeVisible({ timeout: 10_000 });
+        const txt = (await banner.innerText()).trim();
+        expect(txt.length, 'banner must have visible text').toBeGreaterThan(20);
+        // Banner text must reference BOTH names so the clinician can see
+        // exactly what's mismatched (lowercased — normalize for stub
+        // ASCII vs FHIR locale variations).
+        expect(txt.toLowerCase(),
+            `banner must mention the document's printed name. text was: ${txt}`).toContain('sample patient');
+        expect(txt.toLowerCase()).toMatch(/chester|aufderhar/);
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
+// ─── Test 4 — image upload (PNG) routes through real VLM successfully ───────
+//
+// User report 2026-05-05: extraction was PDF-only — F:\Downloads\example-
+// documents had a mix of PDFs and images. Confirms that uploading a
+// PNG runs through the agent's image content-block path AND that the
+// review modal renders multi-row extraction same as a PDF would.
+// Skipped by default because it exercises live Anthropic. Run with
+// RUN_REAL_VLM_SMOKE=1.
+
+test.describe('real-VLM image (RUN_REAL_VLM_SMOKE=1)', () => {
+    test.skip(process.env['RUN_REAL_VLM_SMOKE'] !== '1', 'set RUN_REAL_VLM_SMOKE=1');
+
+    test('real-VLM: PNG image of a lab report extracts structured fields', async ({ page }) => {
+        await login(page);
+        await openPanel(page, { extractMode: 'real' });
+
+        // Render a lab report to PNG via pdftoppm at runtime — keeps
+        // the fixture in source as text rather than committing a
+        // binary blob. pdftoppm ships with poppler-utils on the host.
+        const pdfPath = writeTextLabPdf('mixed-fmt.pdf', [
+            'LABORATORY REPORT',
+            'Patient: TEST, BRAVO',
+            'Collected: 2026-05-02',
+            '',
+            'TSH: 4.8 uIU/mL [HIGH] (0.4-4.5)',
+            'Free T4: 0.7 ng/dL [LOW] (0.8-1.8)',
+        ]);
+        const pngBase = pdfPath.replace(/\.pdf$/, '');
+        const renderResult = spawnSync(
+            'pdftoppm',
+            ['-png', '-r', '150', pdfPath, pngBase],
+            { encoding: 'utf-8' },
+        );
+        expect(renderResult.status,
+            `pdftoppm must succeed. stderr: ${renderResult.stderr}`).toBe(0);
+        const pngPath = `${pngBase}-1.png`;
+
+        const upload = await Promise.all([
+            page.waitForResponse(
+                (r) => r.url().includes('/oe-module-clinical-copilot/public/upload.php')
+                    && r.request().method() === 'POST',
+                { timeout: 90_000 },
+            ),
+            page.setInputFiles('#w2-upload-input', pngPath),
+        ]).then(([resp]) => resp.json() as Promise<{
+            status: string;
+            data?: { extract?: { ok?: boolean; warning?: { kind?: string } }; pending_id?: number };
+        }>);
+        expect(upload.status).toBe('ok');
+        // PNG must be accepted (no warning) AND extraction must succeed.
+        expect(upload.data?.extract?.warning,
+            'PNG must NOT trigger an unsupported_content_type warning').toBeUndefined();
+        expect(upload.data?.extract?.ok,
+            'PNG must extract through the image content-block path').toBe(true);
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+        const testNames = await frame.locator('body').evaluate((bodyEl) => {
+            const doc = bodyEl.ownerDocument;
+            const inputs = Array.from(
+                doc.querySelectorAll('#w2-review-root .field-row input[data-path$=".test_name"]'),
+            ) as HTMLInputElement[];
+            return inputs.map((i) => i.value.trim()).filter((v) => v.length > 0);
+        });
+        // The PNG was rendered from a thyroid panel — at least one
+        // canonical thyroid marker must surface, proving the image
+        // path actually reached the VLM.
+        const lower = testNames.map((n) => n.toLowerCase());
+        expect(
+            lower.some((n) => /tsh|t4|thyroid/.test(n)),
+            `PNG-rendered thyroid panel must surface at least one of TSH/T4/Thyroid; got ${JSON.stringify(testNames)}`,
+        ).toBe(true);
+    });
+});
+
+// ─── Test 5 — real VLM (Anthropic) produces content matching the PDF ────────
 //
 // The user reported on 2026-05-05 that "no matter the document I upload it
 // always says the same test information" — i.e. the live agent was returning
