@@ -82,16 +82,21 @@ $publicPath = $webRoot . '/interface/modules/custom_modules/oe-module-clinical-c
 
 // Bootstrap data passed to review.js via window.__W2_REVIEW_BOOT__.
 //
-// document_url MUST include `patient_id` AND `as_file=true` — without
-// them, OpenEMR's C_Document::retrieve_action 500s with "Internal
-// Server Error (ref: ...)". The pattern is borrowed from
-// interface/patient_file/summary/advancedirectives.php where the same
-// URL works against the same controller.
+// document_url MUST include `patient_id`. We additionally pass
+// `as_file=false&original_file=true&disable_exit=false&show_original=true`
+// (mirroring interface/patient_file/summary/demographics.php:320) so the
+// browser renders the PDF INLINE in the iframe instead of treating it as
+// an attachment — `as_file=true` triggers Content-Disposition: attachment
+// which some browsers handle by opening the doc in a new tab, which
+// the user reported as the symptom of bug #6.
 $documentUrl = $webRoot
     . '/controller.php?document&retrieve'
     . '&patient_id=' . urlencode((string) $row['patient_id'])
     . '&document_id=' . urlencode((string) $row['document_id'])
-    . '&as_file=true';
+    . '&as_file=false'
+    . '&original_file=true'
+    . '&disable_exit=false'
+    . '&show_original=true';
 
 $boot = [
     'pending_id'      => (int) $row['id'],

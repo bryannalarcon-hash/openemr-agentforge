@@ -144,6 +144,58 @@ function flattenExtraction(docType, data) {
     return rows;
 }
 
+/** Append an empty row to the right collection on the working extraction.
+ *  Mutates `working` in place. */
+function addEmptyRow(docType, working) {
+    if (!working || typeof working !== 'object') return;
+    if (docType === 'lab_pdf') {
+        if (!Array.isArray(working.fields)) working.fields = [];
+        working.fields.push({
+            test_name: '',
+            value: '',
+            unit: '',
+            abnormal_flag: '',
+            collection_date: '',
+            citation: { source_type: 'document', source_id: '', page_or_section: '', field_or_chunk_id: '', quote_or_value: '' },
+            extraction_confidence: 0,
+        });
+    } else if (docType === 'medication_list') {
+        if (!Array.isArray(working.medications)) working.medications = [];
+        working.medications.push({
+            name: '',
+            dose: '',
+            frequency: '',
+            citation: { source_type: 'document', source_id: '', page_or_section: '', field_or_chunk_id: '', quote_or_value: '' },
+            extraction_confidence: 0,
+        });
+    } else if (docType === 'intake_form') {
+        // intake_form is mostly singletons; the only collections are
+        // current_medications + allergies.
+        if (!Array.isArray(working.current_medications)) working.current_medications = [];
+        working.current_medications.push({ name: '' });
+    }
+}
+
+/** Build the "+ Add another …" button. Returns null for doc types where
+ *  appending another row makes no sense (we don't currently have any —
+ *  intake_form has nested collections we always expose). */
+function makeAddRowButton(docType, working, onAdd) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'add-row';
+    btn.setAttribute('data-testid', 'w2-add-row');
+    btn.textContent = docType === 'lab_pdf'
+        ? '+ Add another test'
+        : docType === 'medication_list'
+            ? '+ Add another medication'
+            : '+ Add another medication';
+    btn.addEventListener('click', () => {
+        addEmptyRow(docType, working);
+        onAdd();
+    });
+    return btn;
+}
+
 function setByPath(obj, path, value) {
     const parts = path.split('.');
     let cur = obj;
@@ -219,7 +271,12 @@ function render() {
                 : 'Extraction is pending or unavailable. You can Deny to discard, or close this modal and try again.';
             right.appendChild(empty);
         }
-        rows.forEach((row) => {
+        // Render-rows helper. Bug #6 (d): NO per-row "go to source"
+        // button on the review screen. The link-to-source affordance
+        // belongs in the chat after the LLM answer (citation chips →
+        // openCitationModal in panel.js). Reviewing here is for editing
+        // values, not navigating the source PDF.
+        const renderRow = (row) => {
             const r = document.createElement('div');
             r.className = 'field-row';
 
@@ -240,16 +297,28 @@ function render() {
             pill.textContent = confidencePillText(row.confidence);
             r.appendChild(pill);
 
-            const goto = document.createElement('button');
-            goto.className = 'goto-source';
-            goto.textContent = '↗';
-            goto.title = 'Jump to source';
-            goto.disabled = !row.citation;
-            goto.addEventListener('click', () => highlightBbox(row.citation));
-            r.appendChild(goto);
+            return r;
+        };
+        rows.forEach((row) => right.appendChild(renderRow(row)));
 
-            right.appendChild(r);
+        // Bug #6 (c): a lab PDF can contain MULTIPLE tests, an intake
+        // can list MULTIPLE meds/allergies. Surface an Add button per
+        // doc-type-supported collection so the user can grow the form
+        // without needing extraction.
+        const addAnotherButton = makeAddRowButton(boot.doc_type, working, () => {
+            // Re-flatten + re-render the form pane only (left iframe stays).
+            // The simplest approach: replace the whole right pane.
+            const refreshed = flattenExtraction(boot.doc_type, working);
+            // Drop everything except the heading + we'll re-add rows + add-button + actions.
+            while (right.childNodes.length > 1) right.removeChild(right.lastChild);
+            refreshed.forEach((row) => right.appendChild(renderRow(row)));
+            // Re-append the add button + actions (we need to recreate
+            // them so closures see the latest `working`).
+            const newAdd = makeAddRowButton(boot.doc_type, working, () => addAnotherButton.click());
+            if (newAdd) right.appendChild(newAdd);
+            right.appendChild(actions);
         });
+        if (addAnotherButton) right.appendChild(addAnotherButton);
 
         const actions = document.createElement('div');
         actions.className = 'actions';

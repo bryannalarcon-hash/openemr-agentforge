@@ -393,7 +393,121 @@ const SCENARIOS: Scenario[] = [
     { name: 'chen → deny',                             user: CHEN_USER,  pass: CHEN_PASS,  outcome: 'deny' },
 ];
 
-// ─── Bug #5 — review modal must show the source document AND editable fields ───
+// ─── Bug #6 — multi-symptom UX failures from the user's latest session ───
+//
+// The user reported FOUR distinct symptoms in one upload:
+//   (a) The doc opened in a NEW BROWSER TAB instead of inline preview.
+//   (b) The review modal page was empty (review.php content not visible).
+//   (c) The empty-template form only renders ONE row, but a lab PDF can
+//       contain MULTIPLE tests; user needs an "Add row" affordance OR
+//       multi-row scaffolding so they can enter all the tests.
+//   (d) The "↗ go to source" button next to fields shouldn't be on the
+//       review screen at all. The link-to-source belongs in the chat
+//       AFTER an LLM answer, opening a popup with PDF + bbox.
+//
+// Each test below targets one symptom. They MUST fail before the fix
+// lands and pass after — that's the discipline.
+
+test('upload does NOT open a new browser tab (PDF renders inline)', async ({ page, context }) => {
+    const prefix = uniqueFilenamePrefix();
+    await login(page, CHEN_USER, CHEN_PASS);
+    await openPanelAndEnsurePatient(page, { needSetPid: false });
+
+    const pagesBefore = context.pages().length;
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+
+    try {
+        const upload = await attachAndCaptureUpload(page, fixturePath);
+        assertUploadStructured(upload);
+        if (upload.body?.status === 'ok') {
+            await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+            const frame = page.frameLocator('#w2-modal-frame');
+            await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+            // Allow the iframe to load so any new-tab side-effects would have time to fire.
+            await page.waitForTimeout(2_500);
+        }
+
+        const pagesAfter = context.pages().length;
+        expect(pagesAfter, `upload must not spawn a new browser tab (was ${pagesBefore}, became ${pagesAfter})`)
+            .toBe(pagesBefore);
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
+test('lab PDF empty template supports multiple test rows', async ({ page }) => {
+    const prefix = uniqueFilenamePrefix();
+    await login(page, CHEN_USER, CHEN_PASS);
+    await openPanelAndEnsurePatient(page, { needSetPid: false });
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+    try {
+        const upload = await attachAndCaptureUpload(page, fixturePath);
+        assertUploadStructured(upload);
+        if (upload.body?.status !== 'ok') {
+            throw new Error(`upload did not succeed: ${JSON.stringify(upload.body)}`);
+        }
+
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+
+        // We need a way to add another test row. Either an explicit
+        // "Add test" / "Add row" button or N rows pre-rendered in the
+        // empty template (e.g. >= 2 rows). The first test row's
+        // test_name input must exist; clicking the add button must
+        // grow the field-row count by 1.
+        const addButton = frame.locator(
+            'button.add-row, button.add-test-row, [data-testid="w2-add-row"]'
+        ).first();
+        const addAvailable = await addButton.isVisible().catch(() => false);
+        if (addAvailable) {
+            const before = await frame.locator('#w2-review-root .field-row').count();
+            await addButton.click();
+            await page.waitForTimeout(250);
+            const after = await frame.locator('#w2-review-root .field-row').count();
+            expect(after, 'clicking "Add row" must add a field-row').toBeGreaterThan(before);
+        } else {
+            // Fallback: assert the empty template already renders >= 2 rows
+            // worth of fields so users can fill in multiple tests without
+            // an explicit add affordance.
+            const testNameInputs = await frame
+                .locator('#w2-review-root .field-row label')
+                .filter({ hasText: /test_name/i })
+                .count();
+            expect(testNameInputs, 'lab_pdf empty template must support at least 2 test rows OR an Add button').toBeGreaterThanOrEqual(2);
+        }
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
+test('review screen does NOT render per-row "go to source" buttons', async ({ page }) => {
+    const prefix = uniqueFilenamePrefix();
+    await login(page, CHEN_USER, CHEN_PASS);
+    await openPanelAndEnsurePatient(page, { needSetPid: false });
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+    try {
+        const upload = await attachAndCaptureUpload(page, fixturePath);
+        assertUploadStructured(upload);
+        if (upload.body?.status !== 'ok') {
+            throw new Error(`upload did not succeed: ${JSON.stringify(upload.body)}`);
+        }
+
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+
+        // The "↗ go to source" buttons (.goto-source) belong AFTER the
+        // LLM answer in chat — citation chips that open the source modal.
+        // They shouldn't be on the review screen at all.
+        const gotoSourceCount = await frame.locator('#w2-review-root .goto-source').count();
+        expect(gotoSourceCount, 'review screen must not render per-row .goto-source buttons').toBe(0);
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
 //
 // User report: "I uploaded a document and got 'Internal Server Error
 // (ref: e032e3e1b54984d9)' where the image of the doc was suppose to be.
