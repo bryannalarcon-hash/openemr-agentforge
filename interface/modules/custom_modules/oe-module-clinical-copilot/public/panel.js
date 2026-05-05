@@ -1641,7 +1641,11 @@ document.getElementById('w2-upload-input')?.addEventListener('change', async (e)
   const input = /** @type {HTMLInputElement} */ (e.target);
   const file = input.files && input.files[0];
   if (!file) return;
-  await w2.uploadFile(file);
+  try {
+    await w2.uploadFile(file);
+  } catch (err) {
+    console.error('[w2-upload] uploadFile threw:', err && err.message ? err.message : err);
+  }
   input.value = ''; // allow re-upload of the same file
 });
 
@@ -1655,6 +1659,17 @@ document.getElementById('w2-upload-input')?.addEventListener('change', async (e)
  * "JSON.parse: unexpected character at line 1 column 1 of the JSON data"
  * when the server returns an HTML error page.
  */
+// Test seam: expose the live PATIENT_ID via a getter so Playwright can
+// probe it without depending on whether it was hoisted onto window.
+Object.defineProperty(window, '__W2_DEBUG_PATIENT_ID', {
+  configurable: true,
+  get() { return PATIENT_ID; },
+});
+Object.defineProperty(window, '__W2_DEBUG_PATIENT_NAME', {
+  configurable: true,
+  get() { return PATIENT_NAME; },
+});
+
 w2.uploadFile = async function uploadFile(file) {
   if (!file) return;
   // Heuristic doc-type guess from extension; user can override in review.
@@ -1670,7 +1685,19 @@ w2.uploadFile = async function uploadFile(file) {
   fd.append('file', file);
   fd.append('patient_id', String(PATIENT_ID || ''));
   fd.append('doc_type', docType);
-  const convId = (typeof getActiveConversationId === 'function' ? getActiveConversationId() : '') || '';
+  // Use the active conversation id if the user has chatted; otherwise
+  // mint a fresh one (and remember it under PATIENT_ID) so the
+  // Accept-for-Conversation button is enabled in the review modal even
+  // when the upload is the first thing the user does this session.
+  let convId = (typeof getActiveConversationId === 'function' ? getActiveConversationId() : '') || '';
+  if (!convId && PATIENT_ID) {
+    convId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `conv-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    if (conversationsByPatient instanceof Map) {
+      conversationsByPatient.set(PATIENT_ID, convId);
+    }
+  }
   if (convId) fd.append('conversation_id', convId);
 
   if (!PATIENT_ID) {
@@ -1684,7 +1711,8 @@ w2.uploadFile = async function uploadFile(file) {
 
   setStatus('busy', 'Extracting…');
   try {
-    const res = await fetch(`${API_URL_FOR_OPENEMR_RELATIVE()}/interface/modules/custom_modules/oe-module-clinical-copilot/public/upload.php`, {
+    const uploadUrl = `${API_URL_FOR_OPENEMR_RELATIVE()}/interface/modules/custom_modules/oe-module-clinical-copilot/public/upload.php`;
+    const res = await fetch(uploadUrl, {
       method: 'POST',
       body: fd,
       credentials: 'same-origin',

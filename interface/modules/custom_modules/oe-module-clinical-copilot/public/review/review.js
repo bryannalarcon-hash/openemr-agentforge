@@ -144,14 +144,21 @@ function render() {
     const data = boot.edited_json || boot.extraction_json || null;
     const rows = flattenExtraction(boot.doc_type, data);
 
-    if (rows.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'empty-state';
-        empty.textContent = 'No extraction loaded yet.';
-        right.appendChild(empty);
-    } else {
+    // Always render the action buttons. When there are no extracted fields
+    // yet (fresh upload, extraction pending or denied at source), the
+    // user can still pick Deny — and that's the meaningful path. With
+    // fields present, they get the editable form on top.
+    {
         // Editable form. Working copy is a deep clone of the boot JSON.
-        const working = JSON.parse(JSON.stringify(data));
+        const working = data ? JSON.parse(JSON.stringify(data)) : {};
+        if (rows.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'empty-state';
+            empty.textContent = data
+                ? 'No fields extracted from this document.'
+                : 'Extraction is pending or unavailable. You can Deny to discard, or close this modal and try again.';
+            right.appendChild(empty);
+        }
         rows.forEach((row) => {
             const r = document.createElement('div');
             r.className = 'field-row';
@@ -186,7 +193,7 @@ function render() {
 
         const actions = document.createElement('div');
         actions.className = 'actions';
-        const post = (action) => {
+        const post = async (action) => {
             const formData = new FormData();
             formData.append('pending_id', String(boot.pending_id || ''));
             formData.append('action', action);
@@ -194,15 +201,31 @@ function render() {
             if (boot.conversation_id) {
                 formData.append('conversation_id', String(boot.conversation_id));
             }
-            fetch('review.php?submit=1', { method: 'POST', body: formData, credentials: 'same-origin' })
-                .then((r) => {
-                    if (r.ok) {
-                        window.dispatchEvent(new CustomEvent('w2-review-outcome', { detail: { action } }));
-                        if (window.parent && window.parent !== window) {
-                            window.parent.postMessage({ type: 'w2-review-outcome', action }, '*');
-                        }
-                    }
+            let status = 0;
+            let body = '';
+            try {
+                const r = await fetch('review.php?submit=1', {
+                    method: 'POST',
+                    body: formData,
+                    credentials: 'same-origin',
                 });
+                status = r.status;
+                // Consume the body INSIDE the iframe BEFORE posting the
+                // close message. If we let the parent close the modal
+                // first, the iframe detaches and external (Playwright)
+                // observers can't read response.text() any more — Chrome
+                // GCs the resource. Capturing here and passing through
+                // postMessage makes the body available to listeners that
+                // can't read the network response themselves.
+                body = await r.text();
+            } catch (err) {
+                body = String(err && err.message ? err.message : err);
+            }
+            const detail = { action, status, body };
+            window.dispatchEvent(new CustomEvent('w2-review-outcome', { detail }));
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({ type: 'w2-review-outcome', ...detail }, '*');
+            }
         };
 
         const acceptDb = document.createElement('button');
