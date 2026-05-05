@@ -5,16 +5,12 @@
  *
  * Accepts a multipart upload (file + patient_id + doc_type [+ conversation_id]),
  * persists the file via library/documents.php addNewDocument(), inserts a
- * pending_extraction row with status='pending', forwards the file path to
- * the agent's /extract endpoint, stores the returned extraction JSON, and
- * redirects to review.php?id=<pending_extraction_id>.
+ * pending_extraction row with status='pending', and returns JSON with the
+ * pending_extraction id + URL of the review screen.
  *
- * Authentication: re-uses OpenEMR's session-bound auth (the user clicked
- * "Upload" inside the chat panel which lives behind tab.php authentication).
- *
- * Wave 1 scope: scaffolding only — the agent /extract call returns its
- * stub for the synthetic fixtures, and the review handler is implemented
- * in Wave 2 (this file's only output is the redirect to review.php).
+ * Always emits JSON. We buffer + suppress any HTML accidentally produced
+ * during bootstrap (warnings, session start, menu rendering) so the
+ * client never sees stray text. Fatal errors become a JSON 500.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -25,94 +21,153 @@
 
 declare(strict_types=1);
 
+// Hide any preamble (warnings, banners) from globals.php bootstrap so the
+// response stays parseable JSON even when something incidental writes to
+// stdout. Buffer is captured + discarded; real output is one json_encode
+// call below.
+ob_start();
+
+// Ensure exceptions / fatal errors emit JSON instead of an HTML error page.
+register_shutdown_function(function (): void {
+    $err = error_get_last();
+    if ($err !== null && in_array($err['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) {
+        // Discard any partial HTML produced before the fatal.
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        if (!headers_sent()) {
+            header('content-type: application/json; charset=utf-8');
+            http_response_code(500);
+        }
+        echo json_encode([
+            'status' => 'error',
+            'error' => 'fatal',
+            'detail' => $err['message'] ?? 'unknown',
+        ]);
+    }
+});
+
+set_error_handler(function (int $severity, string $message, string $file, int $line): bool {
+    // Treat warnings/notices as recoverable; let them flow into the OB buffer
+    // we discard before sending the JSON response. Throw on errors only.
+    if (!(error_reporting() & $severity)) {
+        return false;
+    }
+    if ($severity === E_USER_ERROR || $severity === E_RECOVERABLE_ERROR) {
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    }
+    return true;
+});
+
 require_once __DIR__ . '/../../../../globals.php';
 require_once __DIR__ . '/../../../../../library/documents.php';
 
 use OpenEMR\Common\Csrf\CsrfUtils;
 
-header('content-type: application/json; charset=utf-8');
-
-if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
-    http_response_code(405);
-    echo json_encode(['status' => 'error', 'error' => 'method_not_allowed']);
+/**
+ * Send a JSON response and terminate. Discards any buffered preamble.
+ */
+function w2_respond(int $status, array $body): void
+{
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    if (!headers_sent()) {
+        header('content-type: application/json; charset=utf-8');
+        http_response_code($status);
+    }
+    echo json_encode($body);
     exit;
 }
 
-// CSRF — accept either the standard token field or the X-CSRF-Token header
-// (the chat panel posts via fetch with the header form).
-$csrfToken = $_POST['csrf_token_form']
-    ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-if (!CsrfUtils::verifyCsrfToken((string) $csrfToken)) {
-    http_response_code(403);
-    echo json_encode(['status' => 'error', 'error' => 'csrf']);
-    exit;
+try {
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        w2_respond(405, ['status' => 'error', 'error' => 'method_not_allowed']);
+    }
+
+    // CSRF — accept either the standard token field or the X-CSRF-Token header
+    // (the chat panel posts via fetch with the header form).
+    $csrfToken = $_POST['csrf_token_form']
+        ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+    if (!CsrfUtils::verifyCsrfToken((string) $csrfToken)) {
+        w2_respond(403, ['status' => 'error', 'error' => 'csrf']);
+    }
+
+    $patientId = isset($_POST['patient_id']) ? (string) $_POST['patient_id'] : '';
+    $docType = isset($_POST['doc_type']) ? (string) $_POST['doc_type'] : '';
+    $conversationId = isset($_POST['conversation_id']) ? (string) $_POST['conversation_id'] : null;
+
+    $allowedDocTypes = ['lab_pdf', 'intake_form', 'medication_list'];
+    if ($patientId === '' || !in_array($docType, $allowedDocTypes, true)) {
+        w2_respond(400, ['status' => 'error', 'error' => 'invalid_input']);
+    }
+
+    if (!isset($_FILES['file']) || !is_array($_FILES['file']) || ($_FILES['file']['error'] ?? -1) !== UPLOAD_ERR_OK) {
+        w2_respond(400, ['status' => 'error', 'error' => 'no_file']);
+    }
+
+    $tmpPath  = (string) $_FILES['file']['tmp_name'];
+    $origName = (string) $_FILES['file']['name'];
+    $mime     = (string) ($_FILES['file']['type'] ?? 'application/octet-stream');
+    $size     = (int)    ($_FILES['file']['size'] ?? 0);
+
+    // Map our doc_type to an OpenEMR documents-category ID. Falls back to
+    // category 1 ("Categories" root) if the named category isn't present.
+    $categoryName = match ($docType) {
+        'lab_pdf' => 'Lab Report',
+        'intake_form' => 'Patient Information',
+        'medication_list' => 'Medical Record',
+        default => 'Patient Information',
+    };
+    $categoryId = (int) (document_category_to_id($categoryName) ?: 1);
+
+    // Correct addNewDocument signature (per library/documents.php:43):
+    //   ($name, $type, $tmp_name, $error, $size, $owner='',
+    //    $patient_id_or_simple_directory='00', $category_id='1',
+    //    $higher_level_path='', $path_depth='1', $skip_acl_check=false)
+    // Returns: ["doc_id" => int, "url" => string, "name" => string] or false.
+    $owner = (int) ($_SESSION['authUserID'] ?? 0);
+    $stored = addNewDocument(
+        $origName,
+        $mime,
+        $tmpPath,
+        UPLOAD_ERR_OK,
+        $size,
+        $owner,
+        (int) $patientId,
+        $categoryId,
+    );
+    if (!is_array($stored) || empty($stored['doc_id'])) {
+        w2_respond(500, ['status' => 'error', 'error' => 'persist_failed']);
+    }
+
+    $docId = (int) $stored['doc_id'];
+
+    // Insert pending_extraction row. sqlInsert returns the new id directly.
+    $pendingId = (int) sqlInsert(
+        'INSERT INTO pending_extraction '
+        . '  (document_id, patient_id, doc_type, status, conversation_id) '
+        . 'VALUES (?, ?, ?, ?, ?)',
+        [(string) $docId, (int) $patientId, $docType, 'pending', $conversationId],
+    );
+
+    $reviewUrl = ($GLOBALS['webroot'] ?? '')
+        . '/interface/modules/custom_modules/oe-module-clinical-copilot/public/review.php?id='
+        . $pendingId;
+
+    w2_respond(200, [
+        'status' => 'ok',
+        'data' => [
+            'pending_id'  => $pendingId,
+            'document_id' => (string) $docId,
+            'doc_type'    => $docType,
+            'review_url'  => $reviewUrl,
+        ],
+    ]);
+} catch (\Throwable $e) {
+    w2_respond(500, [
+        'status' => 'error',
+        'error' => 'unhandled',
+        'detail' => $e->getMessage(),
+    ]);
 }
-
-$patientId = isset($_POST['patient_id']) ? (string) $_POST['patient_id'] : '';
-$docType = isset($_POST['doc_type']) ? (string) $_POST['doc_type'] : '';
-$conversationId = isset($_POST['conversation_id']) ? (string) $_POST['conversation_id'] : null;
-
-$allowedDocTypes = ['lab_pdf', 'intake_form', 'medication_list'];
-if ($patientId === '' || !in_array($docType, $allowedDocTypes, true)) {
-    http_response_code(400);
-    echo json_encode(['status' => 'error', 'error' => 'invalid_input']);
-    exit;
-}
-
-if (!isset($_FILES['file']) || !is_array($_FILES['file']) || ($_FILES['file']['error'] ?? -1) !== UPLOAD_ERR_OK) {
-    http_response_code(400);
-    echo json_encode(['status' => 'error', 'error' => 'no_file']);
-    exit;
-}
-
-// Persist via OpenEMR's existing helper. addNewDocument writes to the
-// documents table and returns the resulting document id (or 0 on failure).
-$tmpPath = (string) $_FILES['file']['tmp_name'];
-$origName = (string) $_FILES['file']['name'];
-$mime = (string) ($_FILES['file']['type'] ?? 'application/octet-stream');
-$size = (int) ($_FILES['file']['size'] ?? 0);
-$categoryName = match ($docType) {
-    'lab_pdf' => 'Lab Report',
-    'intake_form' => 'Patient Information',
-    'medication_list' => 'Medical Record',
-    default => 'Patient Information',
-};
-
-// addNewDocument(filename, category, owner, patient, mime, size, path)
-$docId = addNewDocument(
-    $origName,
-    $categoryName,
-    (int) $patientId,
-    $_SESSION['authUserID'] ?? 0,
-    $mime,
-    $size,
-    $tmpPath,
-);
-if (!$docId) {
-    http_response_code(500);
-    echo json_encode(['status' => 'error', 'error' => 'persist_failed']);
-    exit;
-}
-
-// Insert pending_extraction row.
-sqlStatement(
-    'INSERT INTO pending_extraction (document_id, patient_id, doc_type, status, conversation_id) '
-    . 'VALUES (?, ?, ?, ?, ?)',
-    [(string) $docId, (int) $patientId, $docType, 'pending', $conversationId],
-);
-$pendingId = (int) sqlInsert('SELECT LAST_INSERT_ID() AS id', []);
-
-// Wave 1: return the pending_extraction id and the document id; the chat
-// panel uses this to navigate the user to review.php?id=<pendingId>.
-// Wave 2 will additionally call agent /extract synchronously here and
-// return the extraction JSON inline so review.php can render immediately.
-echo json_encode([
-    'status' => 'ok',
-    'data' => [
-        'pending_id' => $pendingId,
-        'document_id' => (string) $docId,
-        'doc_type' => $docType,
-        'review_url' => $GLOBALS['webroot']
-            . '/interface/modules/custom_modules/oe-module-clinical-copilot/public/review.php?id=' . $pendingId,
-    ],
-]);

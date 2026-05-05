@@ -730,3 +730,44 @@ body {
 }
 .w3-trend__load:hover { border-color: #1a6dbf; color: #1a6dbf; }
 .w3-trend__svg svg { display: block; }
+
+/* ─────────────────────────────────────────────────────────────────────
+ * W3 — drag-and-drop upload overlay
+ * ──────────────────────────────────────────────────────────────────── */
+
+#w2-drop-overlay[hidden] { display: none !important; }
+#w2-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: rgba(26, 109, 191, 0.18);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none; /* events pass through to the body's drop handler */
+}
+.w2-drop-overlay__panel {
+  background: #fff;
+  border: 2px dashed #1a6dbf;
+  border-radius: 12px;
+  padding: 32px 48px;
+  text-align: center;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  pointer-events: none;
+  max-width: 80vw;
+}
+.w2-drop-overlay__icon {
+  font-size: 2.4rem;
+  margin-bottom: 8px;
+}
+.w2-drop-overlay__title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: #1a6dbf;
+  margin-bottom: 4px;
+}
+.w2-drop-overlay__hint {
+  font-size: 0.85rem;
+  color: #4a4f53;
+}

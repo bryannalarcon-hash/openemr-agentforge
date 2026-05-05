@@ -1641,8 +1641,24 @@ document.getElementById('w2-upload-input')?.addEventListener('change', async (e)
   const input = /** @type {HTMLInputElement} */ (e.target);
   const file = input.files && input.files[0];
   if (!file) return;
+  await w2.uploadFile(file);
+  input.value = ''; // allow re-upload of the same file
+});
+
+/**
+ * Upload a single file via the W2 upload endpoint. Shared by the
+ * paperclip click handler AND the drag-and-drop overlay.
+ *
+ * The fetch is robust to non-JSON responses: we read text first, try
+ * JSON.parse, and surface a clear error with the raw payload (truncated)
+ * when parsing fails. Avoids the cryptic
+ * "JSON.parse: unexpected character at line 1 column 1 of the JSON data"
+ * when the server returns an HTML error page.
+ */
+w2.uploadFile = async function uploadFile(file) {
+  if (!file) return;
   // Heuristic doc-type guess from extension; user can override in review.
-  const lower = file.name.toLowerCase();
+  const lower = String(file.name || '').toLowerCase();
   let docType = 'lab_pdf';
   if (lower.includes('intake')) docType = 'intake_form';
   else if (lower.includes('med') || lower.includes('rx')) docType = 'medication_list';
@@ -1651,11 +1667,9 @@ document.getElementById('w2-upload-input')?.addEventListener('change', async (e)
   fd.append('file', file);
   fd.append('patient_id', String(window.PATIENT_ID || ''));
   fd.append('doc_type', docType);
-  // conversation_id makes the Accept-for-Conversation button enabled.
   const convId = (typeof getActiveConversationId === 'function' ? getActiveConversationId() : null) || '';
   if (convId) fd.append('conversation_id', convId);
 
-  // CSRF — read from a hidden meta or window global wired by tab.php.
   const csrf = window.__COPILOT_CSRF_TOKEN__ || document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
   if (csrf) fd.append('csrf_token_form', String(csrf));
 
@@ -1665,20 +1679,81 @@ document.getElementById('w2-upload-input')?.addEventListener('change', async (e)
       method: 'POST',
       body: fd,
       credentials: 'same-origin',
+      headers: csrf ? { 'X-CSRF-Token': String(csrf) } : undefined,
     });
-    const json = await res.json();
-    if (json && json.status === 'ok' && json.data && json.data.pending_id) {
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch (_) { /* fall through */ }
+    if (!json) {
+      const snippet = String(text || '').slice(0, 240).replace(/\s+/g, ' ').trim();
+      showErrorToast(`Upload failed (HTTP ${res.status}). Server response: ${snippet || '(empty)'}`);
+      return;
+    }
+    if (json.status === 'ok' && json.data && json.data.pending_id) {
       w2.openReviewModal(json.data.pending_id);
     } else {
-      showErrorToast(`Upload failed: ${(json && json.error) || res.status}`);
+      const detail = json.detail ? ` — ${json.detail}` : '';
+      showErrorToast(`Upload failed: ${json.error || `HTTP ${res.status}`}${detail}`);
     }
   } catch (err) {
     showErrorToast(`Upload failed: ${err && err.message ? err.message : err}`);
   } finally {
     setStatus('idle', '');
-    input.value = ''; // reset so re-uploading the same file fires change again
   }
-});
+};
+
+// ─── W3+ — drag-and-drop overlay ────────────────────────────────────────────
+
+(function setupDragAndDrop() {
+  const target = document.body;
+  if (!target) return;
+  let depth = 0; // dragenter/leave fire per child; track depth to avoid flicker.
+  const overlay = document.createElement('div');
+  overlay.id = 'w2-drop-overlay';
+  overlay.hidden = true;
+  overlay.innerHTML = `
+    <div class="w2-drop-overlay__panel">
+      <div class="w2-drop-overlay__icon">📎</div>
+      <div class="w2-drop-overlay__title">Drop a document to extract</div>
+      <div class="w2-drop-overlay__hint">PDF, image, or scanned form</div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  function isFileDrag(e) {
+    const dt = e.dataTransfer;
+    return !!(dt && (dt.types || []).some((t) => t === 'Files' || t === 'application/x-moz-file'));
+  }
+
+  target.addEventListener('dragenter', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    depth += 1;
+    overlay.hidden = false;
+  });
+  target.addEventListener('dragover', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  });
+  target.addEventListener('dragleave', (e) => {
+    if (!isFileDrag(e)) return;
+    depth = Math.max(0, depth - 1);
+    if (depth === 0) overlay.hidden = true;
+  });
+  target.addEventListener('drop', async (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    depth = 0;
+    overlay.hidden = true;
+    const dt = e.dataTransfer;
+    const files = dt && dt.files ? Array.from(dt.files) : [];
+    for (const f of files) {
+      // eslint-disable-next-line no-await-in-loop
+      await w2.uploadFile(f);
+    }
+  });
+})();
 
 document.getElementById('w2-modal-close')?.addEventListener('click', () => w2.closeModal());
 document.querySelector('#w2-review-modal .w2-modal__backdrop')?.addEventListener('click', () => w2.closeModal());

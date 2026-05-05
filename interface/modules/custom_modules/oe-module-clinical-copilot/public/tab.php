@@ -592,6 +592,14 @@ $injection = "<script>\n"
     . 'window.__COPILOT_FHIR_APPT_ID__ = ' . json_encode($fhirApptId) . ";\n"
     . 'window.__COPILOT_CLINICIAN_ROLE__ = ' . json_encode($clinicianRole) . ";\n"
     . 'window.__COPILOT_FHIR_BASE__ = ' . json_encode($fhirBase) . ";\n"
+    // W2: CSRF token for the in-chat document upload (paperclip + drag-and-drop).
+    // Used by panel.js to authenticate POST /upload.php (X-CSRF-Token header
+    // and csrf_token_form field; upload.php accepts either).
+    . 'window.__COPILOT_CSRF_TOKEN__ = ' . json_encode(
+        \OpenEMR\Common\Csrf\CsrfUtils::collectCsrfToken(
+            \OpenEMR\Common\Session\SessionWrapperFactory::getInstance()->getActiveSession()
+        )
+    ) . ";\n"
     . "</script>\n";
 
 $panelHtml = preg_replace(
