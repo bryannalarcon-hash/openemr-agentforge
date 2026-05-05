@@ -1429,6 +1429,121 @@ document.getElementById('chat-input')?.addEventListener('keydown', (e) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 11.5 W2 — paperclip upload + modal review
+// ─────────────────────────────────────────────────────────────────────────────
+
+const w2 = {
+  /** Open the modal, mount review.php for the given pending_extraction id. */
+  openReviewModal(pendingId) {
+    const modal = document.getElementById('w2-review-modal');
+    const frame = /** @type {HTMLIFrameElement} */ (document.getElementById('w2-modal-frame'));
+    if (!modal || !frame) return;
+    const url = `${API_URL_FOR_OPENEMR_RELATIVE()}/interface/modules/custom_modules/oe-module-clinical-copilot/public/review.php?id=${encodeURIComponent(pendingId)}`;
+    frame.src = url;
+    modal.hidden = false;
+  },
+  closeModal() {
+    const modal = document.getElementById('w2-review-modal');
+    const frame = /** @type {HTMLIFrameElement} */ (document.getElementById('w2-modal-frame'));
+    if (modal) modal.hidden = true;
+    if (frame) frame.src = 'about:blank';
+  },
+};
+
+/** OpenEMR base URL relative to the panel iframe. tab.php and the panel
+ *  live behind the same web root so we can build URLs from `location.pathname`. */
+function API_URL_FOR_OPENEMR_RELATIVE() {
+  // tab.php is at <root>/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php
+  // walk up to <root>.
+  const path = window.location.pathname;
+  const idx = path.indexOf('/interface/');
+  return idx >= 0 ? window.location.origin + path.slice(0, idx) : window.location.origin;
+}
+
+document.getElementById('w2-upload-button')?.addEventListener('click', () => {
+  document.getElementById('w2-upload-input')?.click();
+});
+
+document.getElementById('w2-upload-input')?.addEventListener('change', async (e) => {
+  const input = /** @type {HTMLInputElement} */ (e.target);
+  const file = input.files && input.files[0];
+  if (!file) return;
+  // Heuristic doc-type guess from extension; user can override in review.
+  const lower = file.name.toLowerCase();
+  let docType = 'lab_pdf';
+  if (lower.includes('intake')) docType = 'intake_form';
+  else if (lower.includes('med') || lower.includes('rx')) docType = 'medication_list';
+
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('patient_id', String(window.PATIENT_ID || ''));
+  fd.append('doc_type', docType);
+  // conversation_id makes the Accept-for-Conversation button enabled.
+  const convId = (typeof getActiveConversationId === 'function' ? getActiveConversationId() : null) || '';
+  if (convId) fd.append('conversation_id', convId);
+
+  // CSRF — read from a hidden meta or window global wired by tab.php.
+  const csrf = window.__COPILOT_CSRF_TOKEN__ || document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+  if (csrf) fd.append('csrf_token_form', String(csrf));
+
+  setStatus('busy', 'Extracting…');
+  try {
+    const res = await fetch(`${API_URL_FOR_OPENEMR_RELATIVE()}/interface/modules/custom_modules/oe-module-clinical-copilot/public/upload.php`, {
+      method: 'POST',
+      body: fd,
+      credentials: 'same-origin',
+    });
+    const json = await res.json();
+    if (json && json.status === 'ok' && json.data && json.data.pending_id) {
+      w2.openReviewModal(json.data.pending_id);
+    } else {
+      showErrorToast(`Upload failed: ${(json && json.error) || res.status}`);
+    }
+  } catch (err) {
+    showErrorToast(`Upload failed: ${err && err.message ? err.message : err}`);
+  } finally {
+    setStatus('idle', '');
+    input.value = ''; // reset so re-uploading the same file fires change again
+  }
+});
+
+document.getElementById('w2-modal-close')?.addEventListener('click', () => w2.closeModal());
+document.querySelector('#w2-review-modal .w2-modal__backdrop')?.addEventListener('click', () => w2.closeModal());
+
+// Listen for the postMessage emitted by review.js after a successful outcome
+// (accept_db / accept_session / deny). Closes the modal and announces the
+// outcome in the chat as a synthetic system event.
+window.addEventListener('message', (event) => {
+  const data = /** @type {any} */ (event.data);
+  if (!data || typeof data !== 'object' || data.type !== 'w2-review-outcome') return;
+  const action = String(data.action || '');
+  const text = action === 'accept_db'
+    ? 'Document added to chart.'
+    : action === 'accept_session'
+      ? 'Document attached to this conversation.'
+      : 'Document discarded.';
+  const log = document.getElementById('chat-log');
+  if (log) {
+    const sys = document.createElement('div');
+    sys.className = 'chat-message chat-message--system';
+    sys.textContent = text;
+    log.appendChild(sys);
+    log.scrollTop = log.scrollHeight;
+  }
+  w2.closeModal();
+});
+
+/** Best-effort accessor for the in-flight conversation id. The W1 panel
+ *  manages conversations per patient; expose the active one for upload. */
+function getActiveConversationId() {
+  if (typeof conversationsByPatient === 'object' && conversationsByPatient && window.PATIENT_ID) {
+    const active = conversationsByPatient[window.PATIENT_ID];
+    if (active && active.conversation_id) return active.conversation_id;
+  }
+  return '';
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 12. Kick off
 // ─────────────────────────────────────────────────────────────────────────────
 

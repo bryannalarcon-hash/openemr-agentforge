@@ -184,8 +184,13 @@ export class MemoryChunkStore implements ChunkStore {
         const all = Array.from(this.chunks.values()).map((c) => {
             const d = cosine(c.embedding, queryEmbedding);
             const haystack = c.text.toLowerCase();
+            // Boost weighted strongly so token-overlap dominates the
+            // hashed-vector cosine: production uses real embeddings + BM25
+            // where these signals are well-calibrated; this in-memory
+            // stand-in just needs to be deterministic and prefer
+            // lexical matches when present.
             const tokenHits = q.split(/\s+/).filter((tok) => tok.length > 2 && haystack.includes(tok)).length;
-            const score = d + tokenHits * 0.05;
+            const score = d + tokenHits * 1.0;
             return { ...c, score };
         });
         all.sort((a, b) => b.score - a.score);
