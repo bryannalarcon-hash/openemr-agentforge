@@ -658,3 +658,75 @@ body {
   max-width: 80%;
   text-align: center;
 }
+
+/* ─────────────────────────────────────────────────────────────────────
+ * W3 — citation chips + lab-trend widget
+ * ──────────────────────────────────────────────────────────────────── */
+
+.w3-cite-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0 0 0;
+  padding: 4px 0 0 0;
+  border-top: 1px solid #ecedee;
+}
+.w3-cite-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  background: #f0f4f8;
+  color: #2a2f33;
+  border: 1px solid #d8dadc;
+  border-radius: 999px;
+  padding: 2px 8px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.w3-cite-chip:hover { background: #e3eaf1; border-color: #b8c4cf; }
+.w3-cite-icon { font-size: 0.85rem; line-height: 1; }
+
+.w3-cite-meta {
+  font-size: 0.85rem;
+  color: #4a4f53;
+  margin-bottom: 8px;
+}
+.w3-cite-quote {
+  font-style: italic;
+  border-left: 3px solid #cdd0d4;
+  padding: 6px 12px;
+  margin: 0 0 12px 0;
+  color: #2a2f33;
+  background: #fafbfc;
+}
+.w3-cite-pdf {
+  width: 100%;
+  height: 480px;
+  border: 1px solid #d8dadc;
+  border-radius: 4px;
+}
+
+.w3-trend {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid #ecedee;
+  border-radius: 6px;
+  background: #fafbfc;
+}
+.w3-trend__head {
+  font-size: 0.85rem;
+  color: #2a2f33;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.w3-trend__load {
+  font-size: 0.75rem;
+  background: #fff;
+  border: 1px solid #cdd0d4;
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.w3-trend__load:hover { border-color: #1a6dbf; color: #1a6dbf; }
+.w3-trend__svg svg { display: block; }

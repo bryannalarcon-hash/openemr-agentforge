@@ -1,0 +1,31 @@
+{
+    "doc_type": "intake_form",
+    "fixture_source": "new-patient-intake.html (synthetic)",
+    "patient_id": "8",
+    "expected_extraction": {
+        "schema_version": "intake_form.v1",
+        "demographics": {
+            "name": "Elena Vasquez",
+            "dob": "1968-03-04",
+            "sex": "female"
+        },
+        "chief_concern": "fatigue and increased thirst over the past 6 weeks",
+        "current_medications": [
+            { "name": "lisinopril", "dose": "10 mg", "frequency": "daily" },
+            { "name": "atorvastatin", "dose": "20 mg", "frequency": "nightly" }
+        ],
+        "allergies": [
+            { "substance": "penicillin", "reaction": "hives", "severity": "moderate" }
+        ],
+        "family_history": "Father T2DM (age 52); mother hypertension (age 60)",
+        "citation": {
+            "source_type": "document",
+            "source_id": "DocumentReference/intake-1",
+            "page_or_section": "whole-form",
+            "field_or_chunk_id": "intake-1",
+            "quote_or_value": "(form-level citation)"
+        },
+        "extraction_confidence": 0.88,
+        "validation_errors": []
+    }
+}

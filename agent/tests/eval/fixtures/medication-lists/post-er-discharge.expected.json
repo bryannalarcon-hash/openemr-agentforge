@@ -1,0 +1,43 @@
+{
+    "doc_type": "medication_list",
+    "fixture_source": "post-er-discharge.html (synthetic)",
+    "patient_id": "8",
+    "expected_extraction": {
+        "schema_version": "medication_list.v1",
+        "medications": [
+            {
+                "name": "amoxicillin",
+                "dose": "500 mg",
+                "frequency": "every 8 hours",
+                "route": "by mouth",
+                "source_provider": "Memorial Hospital ED",
+                "last_filled": "2026-04-30",
+                "citation": {
+                    "source_type": "document",
+                    "source_id": "DocumentReference/ml-1",
+                    "page_or_section": "p.1",
+                    "field_or_chunk_id": "med_row_1",
+                    "quote_or_value": "amoxicillin 500 mg PO q8h x 7 days"
+                },
+                "extraction_confidence": 0.94
+            },
+            {
+                "name": "ondansetron",
+                "dose": "4 mg",
+                "frequency": "every 8 hours as needed for nausea",
+                "route": "by mouth",
+                "source_provider": "Memorial Hospital ED",
+                "last_filled": "2026-04-30",
+                "citation": {
+                    "source_type": "document",
+                    "source_id": "DocumentReference/ml-1",
+                    "page_or_section": "p.1",
+                    "field_or_chunk_id": "med_row_2",
+                    "quote_or_value": "ondansetron 4 mg PO q8h prn nausea"
+                },
+                "extraction_confidence": 0.91
+            }
+        ],
+        "validation_errors": []
+    }
+}
