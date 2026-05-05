@@ -61,6 +61,7 @@ set_error_handler(function (int $severity, string $message, string $file, int $l
 
 require_once __DIR__ . '/../../../../globals.php';
 require_once __DIR__ . '/../../../../../library/documents.php';
+require_once __DIR__ . '/agent_bridge.php';
 
 use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
@@ -114,6 +115,16 @@ try {
     $origName = (string) $_FILES['file']['name'];
     $mime     = (string) ($_FILES['file']['type'] ?? 'application/octet-stream');
     $size     = (int)    ($_FILES['file']['size'] ?? 0);
+
+    // Slurp the bytes BEFORE addNewDocument runs — addNewDocument moves
+    // the temp file into OpenEMR's documents tree and the original
+    // tmp_name is gone afterwards. We need the bytes to forward to the
+    // agent /extract endpoint (PHP is in-container, agent is on the host;
+    // they don't share a filesystem, so file_path can't cross).
+    $pdfBytes = '';
+    if ($size > 0 && is_readable($tmpPath)) {
+        $pdfBytes = (string) (@file_get_contents($tmpPath) ?: '');
+    }
 
     // Map our doc_type to an OpenEMR documents-category ID. Falls back to
     // category 1 ("Categories" root) if the named category isn't present.
@@ -191,6 +202,39 @@ try {
         w2_respond(500, ['status' => 'error', 'error' => 'pending_row_insert_failed']);
     }
 
+    // Synchronously call the agent's /extract endpoint with the file
+    // bytes. On success we persist the structured JSON into
+    // pending_extraction.extraction_json so the review modal renders
+    // multi-row fields instead of the empty placeholder template. The
+    // call is best-effort — agent unavailability degrades to the empty
+    // template (manual entry path) rather than failing the upload.
+    $extractMeta = [
+        'attempted'         => false,
+        'ok'                => false,
+        'validation_errors' => 0,
+    ];
+    if ($pdfBytes !== '') {
+        $extractMeta['attempted'] = true;
+        $extracted = w2_agent_extract_pdf(
+            (string) $patientId,
+            $docType,
+            (string) $docId,
+            $conversationId,
+            $pdfBytes,
+        );
+        if (is_array($extracted) && $extracted['extraction_json'] !== null) {
+            $encoded = json_encode($extracted['extraction_json']);
+            if (is_string($encoded)) {
+                sqlStatementThrowException(
+                    'UPDATE pending_extraction SET extraction_json = ? WHERE id = ?',
+                    [$encoded, $pendingId],
+                );
+                $extractMeta['ok'] = true;
+                $extractMeta['validation_errors'] = count($extracted['validation_errors']);
+            }
+        }
+    }
+
     $reviewUrl = ($GLOBALS['webroot'] ?? '')
         . '/interface/modules/custom_modules/oe-module-clinical-copilot/public/review.php?id='
         . $pendingId;
@@ -202,6 +246,7 @@ try {
             'document_id' => (string) $docId,
             'doc_type'    => $docType,
             'review_url'  => $reviewUrl,
+            'extract'     => $extractMeta,
         ],
     ]);
 } catch (\Throwable $e) {

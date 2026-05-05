@@ -88,6 +88,11 @@ async function snap(page: Page, dir: string, stage: string): Promise<string> {
     return path;
 }
 
+/** Seed pid used to pin a known patient via demographics.php?set_pid.
+ *  Mirrors w2-upload-flows.smoke.ts — both test files share the
+ *  assumption that pid=1 exists after init-sites.sh seed. */
+const SEED_PATIENT_PID = 1;
+
 async function login(page: Page): Promise<void> {
     await page.goto('/interface/login/login.php?site=default');
     await page.fill('input[name="authUser"]', CHEN_USER);
@@ -96,7 +101,19 @@ async function login(page: Page): Promise<void> {
     await page.waitForURL(/main\.php/, { timeout: 15_000 });
 }
 
+/** Pin a known seed patient before opening the panel. dr_chen's
+ *  scheduled patients age out as the simulated date drifts past the
+ *  seeded appointment range, so we no longer rely on the auto-pinned
+ *  schedule for the openPanel readiness signal. */
+async function setSessionPid(page: Page, pid: number): Promise<void> {
+    await page.goto(
+        `/interface/patient_file/summary/demographics.php?set_pid=${pid}&site=default`,
+        { waitUntil: 'domcontentloaded' },
+    );
+}
+
 async function openPanel(page: Page): Promise<void> {
+    await setSessionPid(page, SEED_PATIENT_PID);
     await page.goto(
         '/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?site=default',
         { waitUntil: 'domcontentloaded' },

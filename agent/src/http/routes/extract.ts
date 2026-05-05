@@ -1,119 +1,177 @@
 /**
- * `POST /extract` — W2 document extraction endpoint.
+ * `POST /extract` — W2 upload-time document extraction endpoint.
  *
- * Called by:
- *   1. The OpenEMR PHP module (UploadController) after the file lands in
- *      the documents table. Path-based: agent receives the on-disk path
- *      and resolves it back to a DocumentReference id.
- *   2. The W2 LangGraph intake-extractor node when the cache misses
- *      (rare for chat-time invocations because the upload pipeline does
- *      most extraction; see W2_ARCHITECTURE.md "three-tier cache").
+ * Called by the OpenEMR PHP `upload.php` after the file lands in the
+ * `documents` table. PHP and the agent do NOT share a filesystem (PHP
+ * runs inside the OpenEMR docker container, the agent runs on the host),
+ * so the route accepts the PDF inline as base64 in the JSON body. The
+ * extractor either:
+ *
+ *   - calls Anthropic with the PDF directly (production), or
+ *   - returns canned per-doc-type output (when EXTRACT_PROVIDER=stub) so
+ *     smoke tests can verify the wiring without burning real LLM cost.
  *
  * Body:
- *   { patient_id: string, file_path: string, doc_type: 'lab_pdf'|'intake_form'|'medication_list' }
+ *   {
+ *     patient_id:        string,
+ *     doc_type:          'lab_pdf' | 'intake_form' | 'medication_list',
+ *     document_id:       string,            // OpenEMR DocumentReference id
+ *     conversation_id?:  string | null,
+ *     file_bytes_base64: string,            // base64 PDF bytes
+ *   }
  *
- * Auth: HMAC JWT bridge (same middleware as /chat). The `patient_id` body
- * field MUST match the JWT `sub` / `patient` claim.
+ * Auth: same HMAC JWT bridge as /chat. The `patient_id` body field MUST
+ * match the JWT `sub` / `patient` claim when the validator surfaces one.
  *
  * Response:
- *   200 { status: 'ok', data: ExtractionResult & { tier, validation_errors? } }
- *   400 invalid input / patient mismatch
+ *   200 { status: 'ok',    data: { extraction_json, validation_errors, tier: 'vlm' } }
+ *   400 invalid input / oversize body
+ *   403 patient mismatch
  *
  * @package   AgentForge
  */
 
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import express from 'express';
 
-import type { ToolContext, ToolHandler } from '../../types/tools.ts';
-import type { ExtractionDocType } from '../../schemas/extraction.ts';
-import { EXTRACTION_DOC_TYPES } from '../../schemas/extraction.ts';
 import {
-  patientId as makePatientId,
-  siteId as makeSiteId,
-  userId as makeUserId,
-} from '../../types/ids.ts';
+    EXTRACTION_DOC_TYPES,
+    type ExtractionDocType,
+} from '../../schemas/extraction.ts';
+import type { ExtractionResult, ExtractionSessionStore } from '../../extraction/types.ts';
+import type { PdfExtractor } from '../../extraction/pdf-extractor.ts';
+import { requirePrincipal } from '../middleware/auth.ts';
 
 export interface ExtractRoutesDeps {
-  /** The attach_and_extract handler built by the orchestrator. */
-  attachAndExtract: ToolHandler;
-  /** Default site id when X-Site-Id is absent. */
-  defaultSiteId: string;
-  /** Build a per-request ToolContext that the handler can consume.
-   *  Production wires this to the same builder used by /chat so the
-   *  extraction sees the patient bundle, FHIR client, etc. */
-  buildToolContext(args: {
-    patientId: string;
-    userId: string;
-    siteId: string;
-    authToken: string;
-  }): Promise<ToolContext>;
+    /** Production: Anthropic-backed PDF extractor. Tests/dev: stub. */
+    extractor: PdfExtractor;
+    /** Optional: when present, populate session-store on extract success. */
+    sessionStore?: ExtractionSessionStore;
+    /** Default site id when X-Site-Id is absent (kept for parity with /chat). */
+    defaultSiteId: string;
+    /** Body limit for the inline-base64 PDF payload. Defaults to 12mb. */
+    bodyLimit?: string;
 }
 
 interface ExtractBody {
-  patient_id?: unknown;
-  file_path?: unknown;
-  doc_type?: unknown;
-  conversation_id?: unknown;
+    patient_id?: unknown;
+    doc_type?: unknown;
+    document_id?: unknown;
+    conversation_id?: unknown;
+    file_bytes_base64?: unknown;
 }
 
 function isDocType(value: unknown): value is ExtractionDocType {
-  return typeof value === 'string' && (EXTRACTION_DOC_TYPES as readonly string[]).includes(value);
+    return typeof value === 'string' && (EXTRACTION_DOC_TYPES as readonly string[]).includes(value);
+}
+
+function decodeBase64(b64: string): Uint8Array | null {
+    try {
+        const buf = Buffer.from(b64, 'base64');
+        if (buf.length === 0) return null;
+        return new Uint8Array(buf);
+    } catch {
+        return null;
+    }
 }
 
 export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
-  const router = Router();
+    const router = Router();
+    // The /extract body may carry a multi-MB base64 payload; opt this route
+    // out of the global 1mb JSON limit so PHP can post real PDFs. Mounted
+    // BEFORE the post handler so Express picks the per-route parser.
+    const limit = deps.bodyLimit ?? '12mb';
+    router.use('/extract', express.json({ limit }));
 
-  router.post(
-    '/extract',
-    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-      try {
-        const body = (req.body ?? {}) as ExtractBody;
-        if (
-          typeof body.patient_id !== 'string'
-          || typeof body.file_path !== 'string'
-          || !isDocType(body.doc_type)
-        ) {
-          res.status(400).json({ status: 'error', error: 'invalid_input' });
-          return;
-        }
+    router.post(
+        '/extract',
+        async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+            try {
+                const body = (req.body ?? {}) as ExtractBody;
+                if (
+                    typeof body.patient_id !== 'string'
+                    || !isDocType(body.doc_type)
+                    || typeof body.document_id !== 'string'
+                    || typeof body.file_bytes_base64 !== 'string'
+                    || body.file_bytes_base64.length === 0
+                ) {
+                    res.status(400).json({ status: 'error', error: 'invalid_input' });
+                    return;
+                }
 
-        // Authorization: principal from auth middleware MUST match the
-        // patient_id in the body. The middleware exposes the principal
-        // as req.user (added by buildAuthMiddleware).
-        const principal = (req as unknown as { user?: { userId: string; patientId?: string } }).user;
-        if (!principal) {
-          res.status(401).json({ status: 'error', error: 'unauthenticated' });
-          return;
-        }
-        if (principal.patientId !== undefined && principal.patientId !== body.patient_id) {
-          res.status(403).json({ status: 'error', error: 'patient_mismatch' });
-          return;
-        }
+                let principal: { userId: string; patientId?: string };
+                try {
+                    principal = requirePrincipal(req);
+                } catch {
+                    res.status(401).json({ status: 'error', error: 'unauthenticated' });
+                    return;
+                }
+                if (principal.patientId !== undefined && principal.patientId !== body.patient_id) {
+                    res.status(403).json({ status: 'error', error: 'patient_mismatch' });
+                    return;
+                }
+                // `principal` is read for the auth + ACL gate; explicit
+                // void to keep TS unused-var checks quiet on the userId
+                // we don't currently log.
+                void principal.userId;
 
-        const authToken = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
-        const ctx = await deps.buildToolContext({
-          patientId: String(makePatientId(body.patient_id)),
-          userId: String(makeUserId(principal.userId)),
-          siteId: String(makeSiteId(req.header('X-Site-Id') ?? deps.defaultSiteId)),
-          authToken,
-        });
+                const pdfBytes = decodeBase64(body.file_bytes_base64);
+                if (!pdfBytes) {
+                    res.status(400).json({ status: 'error', error: 'invalid_pdf_bytes' });
+                    return;
+                }
 
-        const result = await deps.attachAndExtract.execute(
-          {
-            patient_id: body.patient_id,
-            file_path: body.file_path,
-            doc_type: body.doc_type,
-          },
-          ctx,
-        );
+                const result = await deps.extractor.extract({
+                    pdfBytes,
+                    documentId: body.document_id,
+                    docType: body.doc_type,
+                });
 
-        const httpStatus = result.status === 'ok' ? 200 : result.status === 'denied' ? 403 : 400;
-        res.status(httpStatus).json(result);
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
+                // Best-effort: when the caller supplies a conversation_id and we
+                // have a sessionStore, mirror the extraction into Redis so
+                // subsequent chat turns can reference it before the user has
+                // explicitly clicked Accept-for-Conversation. Failure here
+                // never blocks the response — the DB row is the source of
+                // truth; sessionStore is just a chat-context shortcut.
+                const conversationId = typeof body.conversation_id === 'string' && body.conversation_id.length > 0
+                    ? body.conversation_id
+                    : null;
+                if (deps.sessionStore && conversationId && result.validationErrors.length === 0) {
+                    const sessionResult: ExtractionResult = {
+                        docType: body.doc_type,
+                        documentId: body.document_id,
+                        data: result.data,
+                        humanReviewed: false,
+                        tier: 'vlm',
+                    };
+                    try {
+                        await deps.sessionStore.put({
+                            conversationId,
+                            documentId: body.document_id,
+                            result: sessionResult,
+                        });
+                    } catch {
+                        /* swallow — sessionStore is non-blocking */
+                    }
+                }
 
-  return router;
+                res.status(200).json({
+                    status: 'ok',
+                    data: {
+                        document_id: body.document_id,
+                        doc_type: body.doc_type,
+                        extraction_json: result.data,
+                        validation_errors: result.validationErrors,
+                        tier: 'vlm',
+                        tokens_in: result.tokensIn,
+                        tokens_out: result.tokensOut,
+                    },
+                });
+            } catch (err) {
+                next(err);
+            }
+        },
+    );
+
+    return router;
 }

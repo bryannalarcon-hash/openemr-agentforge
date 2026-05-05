@@ -164,9 +164,15 @@ async function setSessionPid(page: Page, pid: number): Promise<void> {
 }
 
 async function openPanelAndEnsurePatient(page: Page, options: { needSetPid: boolean }): Promise<void> {
-    if (options.needSetPid) {
-        await setSessionPid(page, SEED_PATIENT_PID);
-    }
+    // The original logic assumed dr_chen's prewarm worker auto-pins a
+    // scheduled patient. That depends on a fresh seed where appointment
+    // dates fall within the prewarm window — once the simulated date
+    // drifts past the seeded range, no patient gets auto-pinned and the
+    // status-text waitFor below times out. Pin pid=1 unconditionally so
+    // the test isn't coupled to the seed/clock alignment. Callers can
+    // still pass needSetPid:true for self-documentation.
+    void options.needSetPid;
+    await setSessionPid(page, SEED_PATIENT_PID);
     await page.goto(
         '/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?site=default',
         { waitUntil: 'domcontentloaded' },

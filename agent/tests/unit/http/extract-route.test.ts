@@ -1,5 +1,5 @@
 /**
- * Wave 1 Track A: HTTP route tests for /extract and /extraction/session.
+ * HTTP route tests for /extract and /extraction/session.
  *
  * Inner tests — drive the routes via supertest with stubbed deps so no
  * real Anthropic/Voyage/Cohere/Postgres is touched.
@@ -18,97 +18,87 @@ import request from 'supertest';
 import { buildExtractRoutes } from '../../../src/http/routes/extract.ts';
 import { buildExtractionSessionRoutes } from '../../../src/http/routes/extraction-session.ts';
 import { buildExtractionSessionStore } from '../../../src/extraction/session-store.ts';
-import type { ToolHandler, ToolContext } from '../../../src/types/tools.ts';
-import {
-    appointmentId as makeApptId,
-    patientId as makePatientId,
-    siteId as makeSiteId,
-    userId as makeUserId,
-} from '../../../src/types/ids.ts';
+import { buildStubPdfExtractor } from '../../../src/extraction/pdf-extractor.ts';
+import { patientId as makePatientId, userId as makeUserId } from '../../../src/types/ids.ts';
 
-void makeApptId;
+function pdfB64(): string {
+    // Any non-empty bytes — the stub extractor doesn't actually decode the
+    // PDF. Tests that assert real Anthropic shape live in the smoke suite.
+    return Buffer.from('%PDF-1.1\n%%EOF\n').toString('base64');
+}
 
-function makeApp(opts: { withPrincipal?: { userId: string; patientId?: string }; handler: ToolHandler }) {
+function makeApp(opts: { withPrincipal?: { userId: string; patientId?: string } }) {
     const app = express();
-    app.use(express.json());
     if (opts.withPrincipal) {
         const principal = opts.withPrincipal;
         app.use((req, _res, next) => {
-            (req as unknown as { user: { userId: string; patientId?: string } }).user = principal;
+            // Mirror buildAuthMiddleware: production sets req.locals.auth
+            // with branded ids. The route reads it via requirePrincipal().
+            req.locals = {
+                ...(req.locals ?? {}),
+                auth: principal.patientId !== undefined
+                    ? { userId: makeUserId(principal.userId), patientId: makePatientId(principal.patientId) }
+                    : { userId: makeUserId(principal.userId) },
+            };
             next();
         });
     }
     app.use(
         buildExtractRoutes({
-            attachAndExtract: opts.handler,
+            extractor: buildStubPdfExtractor(),
             defaultSiteId: 'default',
-            async buildToolContext(args) {
-                return {
-                    patientId: makePatientId(args.patientId),
-                    userId: makeUserId(args.userId),
-                    siteId: makeSiteId(args.siteId),
-                    bundle: { } as unknown,
-                    authToken: args.authToken,
-                    fhir: { } as unknown,
-                    knowledge: { } as unknown,
-                } as unknown as ToolContext;
-            },
         }),
     );
     return app;
 }
 
-const okHandler: ToolHandler = {
-    definition: { name: 'attach_and_extract', description: 'stub', input_schema: { type: 'object' } },
-    async execute(input: unknown) {
-        return {
-            status: 'ok',
-            data: {
-                docType: (input as { doc_type: string }).doc_type,
-                documentId: 'doc-stub',
-                tier: 'vlm',
-                data: { schema_version: 'lab_pdf.v1', fields: [], validation_errors: [] },
-                humanReviewed: false,
-            },
-        };
-    },
-};
-
 test('POST /extract: 401 when no principal on request', async () => {
-    const app = makeApp({ handler: okHandler });
+    const app = makeApp({});
     const res = await request(app)
         .post('/extract')
-        .send({ patient_id: '7', file_path: '/p.pdf', doc_type: 'lab_pdf' });
+        .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
     assert.equal(res.status, 401);
     assert.equal(res.body.error, 'unauthenticated');
 });
 
-test('POST /extract: 400 on invalid input', async () => {
-    const app = makeApp({ withPrincipal: { userId: 'u1', patientId: '7' }, handler: okHandler });
+test('POST /extract: 400 on invalid input (missing bytes)', async () => {
+    const app = makeApp({ withPrincipal: { userId: 'u1', patientId: '7' } });
     const res = await request(app)
         .post('/extract')
-        .send({ patient_id: '7', file_path: '/p.pdf', doc_type: 'not_a_type' });
+        .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf' });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error, 'invalid_input');
+});
+
+test('POST /extract: 400 on invalid doc_type', async () => {
+    const app = makeApp({ withPrincipal: { userId: 'u1', patientId: '7' } });
+    const res = await request(app)
+        .post('/extract')
+        .send({ patient_id: '7', document_id: 'd1', doc_type: 'not_a_type', file_bytes_base64: pdfB64() });
     assert.equal(res.status, 400);
     assert.equal(res.body.error, 'invalid_input');
 });
 
 test('POST /extract: 403 on patient mismatch', async () => {
-    const app = makeApp({ withPrincipal: { userId: 'u1', patientId: '99' }, handler: okHandler });
+    const app = makeApp({ withPrincipal: { userId: 'u1', patientId: '99' } });
     const res = await request(app)
         .post('/extract')
-        .send({ patient_id: '7', file_path: '/p.pdf', doc_type: 'lab_pdf' });
+        .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
     assert.equal(res.status, 403);
     assert.equal(res.body.error, 'patient_mismatch');
 });
 
-test('POST /extract: 200 happy path', async () => {
-    const app = makeApp({ withPrincipal: { userId: 'u1', patientId: '7' }, handler: okHandler });
+test('POST /extract: 200 happy path returns multi-row extraction', async () => {
+    const app = makeApp({ withPrincipal: { userId: 'u1', patientId: '7' } });
     const res = await request(app)
         .post('/extract')
-        .send({ patient_id: '7', file_path: '/p.pdf', doc_type: 'lab_pdf' });
+        .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
     assert.equal(res.status, 200);
     assert.equal(res.body.status, 'ok');
-    assert.equal(res.body.data.docType, 'lab_pdf');
+    assert.equal(res.body.data.doc_type, 'lab_pdf');
+    assert.ok(Array.isArray(res.body.data.extraction_json.fields));
+    assert.ok(res.body.data.extraction_json.fields.length >= 2,
+        'stub extractor must return multi-row output (review modal would otherwise show one big block)');
 });
 
 function buildSessionApp(redis: IORedisInstance) {

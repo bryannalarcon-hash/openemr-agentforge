@@ -33,6 +33,11 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import { buildCacheLayer } from './cache/index.ts';
 import { buildExtractionSessionStore } from './extraction/session-store.ts';
+import {
+  buildAnthropicPdfExtractor,
+  buildStubPdfExtractor,
+  type PdfExtractor,
+} from './extraction/pdf-extractor.ts';
 import { httpAclResolver, trustingAclResolver } from './cache/acl-gate.ts';
 import { defaultKnowledgeAssets } from './clinical/index.ts';
 import { type Config, loadConfig } from './config.ts';
@@ -285,6 +290,22 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // into the LLM context (Bug #10).
   const sessionStore = buildExtractionSessionStore({ redis: cache.redis });
 
+  // W2 upload-time PDF extractor — used by /extract when the OpenEMR
+  // upload.php posts a fresh document. Stub variant is gated by
+  // EXTRACT_PROVIDER=stub so smoke tests run hermetically; the real
+  // variant calls Claude with the PDF as a `document` content block.
+  const useStubExtractor = process.env['EXTRACT_PROVIDER'] === 'stub';
+  const pdfExtractor: PdfExtractor = useStubExtractor
+    ? buildStubPdfExtractor()
+    : buildAnthropicPdfExtractor({
+        anthropic,
+        // Use a vision-capable model. Haiku 4.5 is the cheapest option
+        // that handles PDF document blocks; fall back to the orchestrator
+        // model if the operator overrides via EXTRACT_MODEL.
+        model: process.env['EXTRACT_MODEL'] ?? 'claude-haiku-4-5-20251001',
+        maxTokens: parseInt(process.env['EXTRACT_MAX_TOKENS'] ?? '2048', 10),
+      });
+
   const serverDeps: BuildServerDeps = {
     orchestrator,
     tracer,
@@ -301,6 +322,7 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     ...(keys ? { jwks: keys.jwks } : {}),
     ...(corsOrigins ? { corsOrigins } : {}),
     sessionStore,
+    pdfExtractor,
   };
 
   return {

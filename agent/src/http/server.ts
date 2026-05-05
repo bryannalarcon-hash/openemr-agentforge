@@ -22,9 +22,12 @@ import { buildErrorHandler } from './middleware/error-handler.ts';
 import { buildTracingMiddleware } from './middleware/tracing.ts';
 import { buildBriefingRoutes } from './routes/briefing.ts';
 import { buildChatRoutes } from './routes/chat.ts';
+import { buildExtractRoutes } from './routes/extract.ts';
+import { buildExtractionSessionRoutes } from './routes/extraction-session.ts';
 import { buildHealthRoutes, type RedisProbe } from './routes/health.ts';
 import { buildInvalidateRoutes } from './routes/invalidate.ts';
 import { buildJwksRoutes } from './routes/jwks.ts';
+import type { PdfExtractor } from '../extraction/pdf-extractor.ts';
 import type { RedisBundleCache } from '../cache/bundle-cache.ts';
 import type { RedisSummaryCache } from '../cache/summary-cache.ts';
 import type { AgentJwks } from '../fhir/keys.ts';
@@ -48,6 +51,11 @@ export interface BuildServerDeps {
    *  enriches the user message with summaries of any Accept-for-
    *  Conversation attachments the client sends in the request body. */
   sessionStore?: import('../extraction/types.ts').ExtractionSessionStore;
+  /** Upload-time PDF extractor. When supplied, mounts /extract for the
+   *  PHP upload pipeline. Without it the route 404s (back-compat). */
+  pdfExtractor?: PdfExtractor;
+  /** Body limit for the /extract base64-PDF payload. Defaults to '12mb'. */
+  extractBodyLimit?: string;
   /** JSON body size limit. Defaults to `1mb` (Express default). */
   jsonLimit?: string;
   /**
@@ -138,6 +146,17 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
     ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
   }));
   protectedRouter.use(buildBriefingRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
+  if (deps.pdfExtractor) {
+    protectedRouter.use(buildExtractRoutes({
+      extractor: deps.pdfExtractor,
+      defaultSiteId,
+      ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
+      ...(deps.extractBodyLimit ? { bodyLimit: deps.extractBodyLimit } : {}),
+    }));
+  }
+  if (deps.sessionStore) {
+    protectedRouter.use(buildExtractionSessionRoutes({ sessionStore: deps.sessionStore }));
+  }
   if (deps.bundleCache && deps.summaryCache) {
     protectedRouter.use(buildInvalidateRoutes({
       bundleCache: deps.bundleCache,

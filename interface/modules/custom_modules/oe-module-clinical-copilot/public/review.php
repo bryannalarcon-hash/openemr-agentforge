@@ -27,10 +27,13 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../../../../globals.php';
+require_once __DIR__ . '/agent_bridge.php';
 
-// Form submit path. Wave 1: stub responses (200) for each action; Wave 2
-// wires accept_db -> OpenEMR services, accept_session -> agent
-// /extraction/session, deny -> mark row only.
+// Form submit path. Wave 2 wires accept_session → agent
+// /extraction/session so the chat handler can read the extraction from
+// Redis and inject it into the LLM context. Without that step the
+// agent's reply is a content-free generic acknowledgment because
+// `attachedDocs` references a Redis key that was never populated.
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET['submit'])) {
     header('content-type: application/json; charset=utf-8');
     $pendingId = isset($_POST['pending_id']) ? (int) $_POST['pending_id'] : 0;
@@ -46,16 +49,52 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET['submit'])) {
         'accept_session' => 'accepted_session',
         'deny' => 'denied',
     ];
+    $editedJson = isset($_POST['edited_json']) ? (string) $_POST['edited_json'] : null;
     sqlStatement(
         'UPDATE pending_extraction SET status = ?, edited_json = ?, reviewed_at = NOW(), reviewer_id = ? WHERE id = ?',
         [
             $statusByAction[$action],
-            isset($_POST['edited_json']) ? (string) $_POST['edited_json'] : null,
+            $editedJson,
             (int) ($_SESSION['authUserID'] ?? 0),
             $pendingId,
         ],
     );
-    echo json_encode(['status' => 'ok', 'action' => $action]);
+
+    // accept_session: mirror the (possibly edited) JSON into the agent's
+    // Redis-backed session store so the chat path can summarise the doc
+    // for the LLM. Best-effort — DB row is authoritative.
+    $sessionMeta = ['attempted' => false, 'ok' => false];
+    if ($action === 'accept_session') {
+        $row = sqlQuery(
+            'SELECT document_id, doc_type, conversation_id, extraction_json FROM pending_extraction WHERE id = ?',
+            [$pendingId],
+        );
+        $convId = isset($_POST['conversation_id']) && $_POST['conversation_id'] !== ''
+            ? (string) $_POST['conversation_id']
+            : (is_array($row) ? (string) ($row['conversation_id'] ?? '') : '');
+        $documentId = is_array($row) ? (string) ($row['document_id'] ?? '') : '';
+        $docType    = is_array($row) ? (string) ($row['doc_type'] ?? '') : '';
+        $jsonStr = $editedJson;
+        if ($jsonStr === null && is_array($row) && $row['extraction_json'] !== null) {
+            $jsonStr = (string) $row['extraction_json'];
+        }
+        $extraction = $jsonStr !== null ? json_decode($jsonStr, true) : null;
+        if ($convId !== '' && $documentId !== '' && is_array($extraction)) {
+            $sessionMeta['attempted'] = true;
+            $sessionMeta['ok'] = w2_agent_session_put(
+                $convId,
+                $documentId,
+                $docType,
+                $extraction,
+                true,
+            );
+        }
+    }
+    echo json_encode([
+        'status'  => 'ok',
+        'action'  => $action,
+        'session' => $sessionMeta,
+    ]);
     exit;
 }
 
