@@ -1855,7 +1855,7 @@ window.addEventListener('message', (event) => {
     : action === 'accept_session'
       ? 'Document attached to this conversation.'
       : 'Document discarded.';
-  const log = document.getElementById('chat-log');
+  const log = document.getElementById('messages-container');
   if (log) {
     const sys = document.createElement('div');
     sys.className = 'chat-message chat-message--system';
@@ -1898,7 +1898,7 @@ const conversationAttachedDocs = new Map();
 /** Render (or refresh) a clickable doc card in the chat log. The card
  *  carries data-w2-attached-doc=<docId> so tests can locate it. */
 function renderAttachedDocCard(attachment) {
-  const log = document.getElementById('chat-log');
+  const log = document.getElementById('messages-container');
   if (!log) return;
   // Idempotent — drop a previous card for the same doc id, append fresh.
   log.querySelectorAll(`[data-w2-attached-doc="${attachment.documentId}"]`).forEach((n) => n.remove());

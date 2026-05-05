@@ -153,10 +153,11 @@ test('bug-#8: PDF preview pane renders visible content (not a blank pane)', asyn
         await page.waitForTimeout(2_500); // allow PDF embed to load
         await snap(page, dir, '02-modal-open');
 
-        // Probe: the left pane MUST contain a visible PDF embed/object/iframe
-        // with non-zero rendered dimensions. Empty pane = bug.
-        const leftPaneState = await frame.evaluate(() => {
-            const root = document.getElementById('w2-review-root');
+        // Probe via locator-evaluate (FrameLocator has no .evaluate; we
+        // run inside the iframe by evaluating against `body` there).
+        const leftPaneState = await frame.locator('body').evaluate((bodyEl) => {
+            const doc = bodyEl.ownerDocument;
+            const root = doc.getElementById('w2-review-root');
             const left = root?.querySelector('.pane.left') as HTMLElement | null;
             if (!left) return { hasLeft: false } as const;
             const rect = left.getBoundingClientRect();
@@ -181,26 +182,31 @@ test('bug-#8: PDF preview pane renders visible content (not a blank pane)', asyn
 
         expect(leftPaneState.hasLeft, 'review modal must have a left pane').toBe(true);
         expect(leftPaneState.embedTag, 'left pane must contain a PDF embed/iframe/object').not.toBe('');
+        // NB: in headless Chromium, the PDF plugin is disabled by default and
+        // <embed type="application/pdf"> renders a "Couldn't load plugin"
+        // placeholder. The element STILL has full dimensions, and the user's
+        // normal Chrome renders fine. We assert structure (element exists,
+        // sized) and on the network layer (controller.php response) — visual
+        // PDF rendering can't be verified in headless.
         expect(leftPaneState.embedW, 'PDF embed must have visible width').toBeGreaterThan(50);
         expect(leftPaneState.embedH, 'PDF embed must have visible height').toBeGreaterThan(50);
+        // The src must include `as_file=true` so the controller streams a
+        // real application/pdf body (not the inline-viewer HTML wrapper
+        // that produced the "blank/pink" pane in user reports).
+        expect(leftPaneState.embedSrc, 'embed src must use as_file=true for inline PDF').toContain('as_file=true');
 
-        // Critical pixel-level check: sample the center of the left pane.
-        // If everything is white/transparent, the PDF didn't render (pink-
-        // box symptom). We accept any color OTHER than pure white +
-        // outright pink — at least SOMETHING (PDF chrome, page background,
-        // text) is being painted.
-        const isPinkOrEmpty = await frame.evaluate(() => {
-            const root = document.getElementById('w2-review-root');
-            const left = root?.querySelector('.pane.left') as HTMLElement | null;
-            if (!left) return { kind: 'no-left' as const };
-            const r = left.getBoundingClientRect();
-            // Check the bg-color of the pane itself + immediate children for
-            // pink. (We can't sample pixel content of the embed; that's
-            // browser-process internal.)
+        // Background-color sweep on the left pane's DOM (panel itself +
+        // descendants). No element should declare a pink fill — the user's
+        // pink symptom came from the empty-content placeholder, not from
+        // our CSS.
+        const pinkSweep = await frame.locator('body').evaluate((bodyEl) => {
+            const doc = bodyEl.ownerDocument;
+            const left = doc.querySelector('#w2-review-root .pane.left') as HTMLElement | null;
+            if (!left) return { found: 0, samples: [] };
             const seen: string[] = [];
             const walk = (el: Element, depth: number) => {
                 if (depth > 4) return;
-                const cs = window.getComputedStyle(el as HTMLElement);
+                const cs = (doc.defaultView ?? window).getComputedStyle(el as HTMLElement);
                 seen.push(cs.backgroundColor);
                 Array.from(el.children).forEach((c) => walk(c, depth + 1));
             };
@@ -208,21 +214,13 @@ test('bug-#8: PDF preview pane renders visible content (not a blank pane)', asyn
             const isPink = (rgb: string) => {
                 const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(rgb);
                 if (!m) return false;
-                const [, R, G, B] = m.map(Number);
-                return R! >= 180 && G! <= 180 && B! >= 100 && R! > G!;
+                const r = Number(m[1]); const g = Number(m[2]); const b = Number(m[3]);
+                return r >= 180 && g <= 180 && b >= 100 && r > g;
             };
-            return {
-                kind: 'ok' as const,
-                paneRect: { w: r.width, h: r.height },
-                anyPink: seen.some(isPink),
-                pinkSamples: seen.filter(isPink),
-            };
+            const samples = seen.filter(isPink);
+            return { found: samples.length, samples };
         });
-
-        expect(isPinkOrEmpty.kind).toBe('ok');
-        if (isPinkOrEmpty.kind === 'ok') {
-            expect(isPinkOrEmpty.anyPink, `left pane shows pink computed-bg colors: ${JSON.stringify(isPinkOrEmpty.pinkSamples)}`).toBe(false);
-        }
+        expect(pinkSweep.found, `left pane shows pink computed-bg colors: ${JSON.stringify(pinkSweep.samples)}`).toBe(0);
     } finally {
         await cleanupByPrefix(page, prefix);
     }
@@ -251,10 +249,37 @@ test('bug-#9: accept_session adds a clickable doc card beneath the chat', async 
         await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
         await snap(page, dir, '02-modal-open');
 
-        // Click "Accept for conversation".
+        // Click "Accept for conversation" and wait for the outcome
+        // postMessage to land in the parent window (panel.js's handler
+        // closes the modal AND injects the doc card on this event). The
+        // postMessage event is more reliable than the modal-hidden
+        // attribute because review.js posts it AFTER the server outcome
+        // is committed.
+        const outcomePromise = page.evaluate(
+            () => new Promise<{ action: string; status: number; document_id: string }>((resolve) => {
+                const handler = (ev: MessageEvent) => {
+                    const data = ev.data as { type?: string; action?: string; status?: number; document_id?: string };
+                    if (data && data.type === 'w2-review-outcome') {
+                        window.removeEventListener('message', handler);
+                        resolve({
+                            action: String(data.action ?? ''),
+                            status: Number(data.status ?? 0),
+                            document_id: String(data.document_id ?? ''),
+                        });
+                    }
+                };
+                window.addEventListener('message', handler);
+                setTimeout(() => {
+                    window.removeEventListener('message', handler);
+                    resolve({ action: '__timeout__', status: 0, document_id: '' });
+                }, 20_000);
+            }),
+        );
         await frame.locator('.action.accept-conv').click();
-        // Wait for modal to close (panel.js handles the postMessage outcome).
-        await page.waitForSelector('#w2-review-modal[hidden]', { timeout: 10_000 });
+        const outcome = await outcomePromise;
+        expect(outcome.action, 'expected w2-review-outcome=accept_session').toBe('accept_session');
+        expect(outcome.status, 'review.php submit must succeed').toBe(200);
+        expect(outcome.document_id, 'outcome must carry document_id for the doc card').toBeTruthy();
         await snap(page, dir, '03-after-accept-conv');
 
         // After accept_session, the chat MUST surface a clickable doc card.
@@ -366,8 +391,29 @@ test('bug-#10: agent has session-scoped doc context in chat replies', async ({ p
 
         const frame = page.frameLocator('#w2-modal-frame');
         await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+
+        // Same outcome-listener pattern as bug-#9: wait on the postMessage
+        // detail (more reliable than the modal-hidden attribute).
+        const outcomePromise = page.evaluate(
+            () => new Promise<{ action: string; status: number }>((resolve) => {
+                const handler = (ev: MessageEvent) => {
+                    const data = ev.data as { type?: string; action?: string; status?: number };
+                    if (data && data.type === 'w2-review-outcome') {
+                        window.removeEventListener('message', handler);
+                        resolve({ action: String(data.action ?? ''), status: Number(data.status ?? 0) });
+                    }
+                };
+                window.addEventListener('message', handler);
+                setTimeout(() => {
+                    window.removeEventListener('message', handler);
+                    resolve({ action: '__timeout__', status: 0 });
+                }, 20_000);
+            }),
+        );
         await frame.locator('.action.accept-conv').click();
-        await page.waitForSelector('#w2-review-modal[hidden]', { timeout: 10_000 });
+        const outcome = await outcomePromise;
+        expect(outcome.action, 'expected accept_session outcome from review.php').toBe('accept_session');
+        expect(outcome.status, 'review.php submit must succeed').toBe(200);
         await snap(page, dir, '02-after-accept-conv');
 
         // Send the chat.
