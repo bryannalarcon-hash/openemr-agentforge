@@ -192,6 +192,20 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // 10. Orchestrator (S9). summaryCache wired in so briefing() reads
   // from Layer-2 cache before re-minting — without this, prewarm
   // entries were write-only and every briefing was cold (~6s).
+  //
+  // Production /chat path = THIS loop runner. The W2 supervisor +
+  // worker graph (`agent/src/graph/supervisor.ts`) is implemented
+  // and unit-tested but NOT wired here — see W2_ARCHITECTURE.md §2
+  // "scaffold-only" note. To switch /chat over to the graph:
+  //   1. import { buildSupervisorGraph, runSupervisorGraph } from './graph/supervisor.ts'
+  //   2. Build the SupervisorDecider (Haiku 4.5 JSON) + AnswererInvocation
+  //      (wraps this loop runner). Pass the same tools / verifier / contextLoader.
+  //   3. In agent/src/http/routes/chat.ts, gate on W2_SUPERVISOR_GRAPH=enabled
+  //      and call `runSupervisorGraph(...)` instead of `orchestrator.chat(...)`,
+  //      using `streamEvents` to keep the SSE token-streaming UX intact.
+  //   4. Add an end-to-end smoke that asserts a `graph.supervisor` span +
+  //      ≥ 1 `graph.worker.*` child appear in the chat trace tree.
+  // Briefing stays on the loop runner regardless.
   const orchestrator = buildOrchestrator(
     {
       anthropic,
