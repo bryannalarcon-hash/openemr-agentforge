@@ -77,9 +77,11 @@ class RecordingTracer implements Tracer {
   startSpan(name: string, attrs: Record<string, unknown> = {}): Span {
     const record: RecordedSpan = { name, attrs: { ...attrs }, ended: false };
     this.spans.push(record);
+    const self = this;
     return {
       setAttribute(key, value) { record.attrs[key] = value; },
       setStatus(status, message) { record.status = { status, message }; },
+      startChild(childName, childAttrs = {}) { return self.startSpan(childName, childAttrs); },
       end() { record.ended = true; },
     };
   }
@@ -95,6 +97,9 @@ class RecordingTracer implements Tracer {
     } finally {
       span.end();
     }
+  }
+  async span<T>(name: string, fn: (span: Span) => Promise<T>): Promise<T> {
+    return this.trace(name, fn);
   }
 }
 

@@ -1,9 +1,17 @@
 /**
- * Unit tests for the Anthropic SDK LLM middleware.
- * Covers: input + output recorded, token counts, cache token counts,
- * scrubbing of PHI from input/output.
+ * Unit tests for the Anthropic SDK pass-through wrapper + the PHI-safe
+ * generation-summary builder. The wrapper used to auto-record every call
+ * as a leaf generation; that shape is incompatible with nesting tool
+ * dispatches under the LLM call that emitted them, so the wrapper is now
+ * a pass-through and recording is the caller's responsibility (via
+ * `tracer.generationFrame` for nesting or `tracer.recordGeneration` for
+ * leaves).
  *
- * Uses a stub implementation of AnthropicMessages so no real API key is needed.
+ * What we now test:
+ *   - The wrapper passes the call through and returns the response unmodified.
+ *   - The wrapper does NOT auto-record a generation on the tracer.
+ *   - `summarizeForGeneration` produces the PHI-safe shape callers ship to
+ *     the tracer instead of raw messages.
  *
  * @package   AgentForge
  */
@@ -13,6 +21,7 @@ import { describe, it } from 'node:test';
 
 import { MockTracer } from '../../../src/fixtures/mocks/mock-tracer.ts';
 import {
+  summarizeForGeneration,
   wrapAnthropicMessages,
   type AnthropicCreateParams,
   type AnthropicMessage,
@@ -44,69 +53,10 @@ const BASE_RESPONSE: AnthropicMessage = {
 };
 
 // ---------------------------------------------------------------------------
-// Tests
+// wrapAnthropicMessages — pass-through behavior
 // ---------------------------------------------------------------------------
 
-describe('wrapAnthropicMessages — input + output recorded', () => {
-  it('records the model name', async () => {
-    const tracer = new MockTracer();
-    const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
-
-    await wrapped({
-      model: 'claude-haiku-4-5-20251001',
-      messages: [{ role: 'user', content: 'What is the answer?' }],
-      max_tokens: 100,
-    });
-
-    assert.equal(tracer.generations.length, 1);
-    assert.equal(tracer.generations[0]!.model, 'claude-haiku-4-5-20251001');
-  });
-
-  it('records the input shape (PHI-safe summary, not raw messages)', async () => {
-    const tracer = new MockTracer();
-    const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
-    const userMessage = { role: 'user' as const, content: 'Hello' };
-
-    await wrapped({
-      model: 'claude-haiku-4-5-20251001',
-      system: 'system prompt with PHI in it',
-      messages: [userMessage, userMessage],
-    });
-
-    const gen = tracer.generations[0]!;
-    const input = gen.input as { systemChars: number; messageCount: number };
-    assert.equal(input.messageCount, 2);
-    assert.equal(input.systemChars, 'system prompt with PHI in it'.length);
-    // Critically, raw messages must NOT be present.
-    assert.equal((input as Record<string, unknown>)['messages'], undefined);
-  });
-
-  it('records the output shape (block types + tool names, not text)', async () => {
-    const tracer = new MockTracer();
-    const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
-
-    await wrapped({
-      model: 'claude-haiku-4-5-20251001',
-      messages: [{ role: 'user', content: 'hi' }],
-    });
-
-    const gen = tracer.generations[0]!;
-    const output = gen.output as {
-      blockCount: number;
-      blockTypes: string[];
-      toolCalls: string[];
-      textChars: number;
-      stopReason: string | null;
-    };
-    assert.equal(output.blockCount, 1);
-    assert.deepEqual(output.blockTypes, ['text']);
-    assert.deepEqual(output.toolCalls, []);
-    assert.equal(output.textChars, 'The answer is 42.'.length);
-    assert.equal(output.stopReason, 'end_turn');
-    // Raw text content must NOT be present.
-    assert.equal((output as Record<string, unknown>)['text'], undefined);
-  });
-
+describe('wrapAnthropicMessages — pass-through', () => {
   it('returns the original response unmodified', async () => {
     const tracer = new MockTracer();
     const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
@@ -119,114 +69,114 @@ describe('wrapAnthropicMessages — input + output recorded', () => {
     assert.equal(result.id, 'msg-001');
     assert.equal(result.stop_reason, 'end_turn');
   });
-});
 
-describe('wrapAnthropicMessages — token counts captured', () => {
-  it('records inputTokens and outputTokens', async () => {
+  it('does NOT auto-record a generation (recording is the caller\'s job)', async () => {
     const tracer = new MockTracer();
     const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
 
-    await wrapped({ model: 'claude-haiku-4-5-20251001', messages: [] });
-
-    const gen = tracer.generations[0]!;
-    assert.equal(gen.inputTokens, 20);
-    assert.equal(gen.outputTokens, 10);
-  });
-
-  it('records cacheReadTokens when present', async () => {
-    const tracer = new MockTracer();
-    const response: AnthropicMessage = {
-      ...BASE_RESPONSE,
-      usage: {
-        ...BASE_RESPONSE.usage,
-        cache_read_input_tokens: 15,
-      },
-    };
-    const wrapped = wrapAnthropicMessages(makeStubMessages(response), tracer);
-
-    await wrapped({ model: 'claude-haiku-4-5-20251001', messages: [] });
-
-    const gen = tracer.generations[0]!;
-    assert.equal(gen.cacheReadTokens, 15);
-  });
-
-  it('records cacheWriteTokens when present', async () => {
-    const tracer = new MockTracer();
-    const response: AnthropicMessage = {
-      ...BASE_RESPONSE,
-      usage: {
-        ...BASE_RESPONSE.usage,
-        cache_creation_input_tokens: 8,
-      },
-    };
-    const wrapped = wrapAnthropicMessages(makeStubMessages(response), tracer);
-
-    await wrapped({ model: 'claude-haiku-4-5-20251001', messages: [] });
-
-    const gen = tracer.generations[0]!;
-    assert.equal(gen.cacheWriteTokens, 8);
-  });
-
-  it('records both cache token types simultaneously', async () => {
-    const tracer = new MockTracer();
-    const response: AnthropicMessage = {
-      ...BASE_RESPONSE,
-      usage: {
-        input_tokens: 50,
-        output_tokens: 25,
-        cache_read_input_tokens: 30,
-        cache_creation_input_tokens: 20,
-      },
-    };
-    const wrapped = wrapAnthropicMessages(makeStubMessages(response), tracer);
-
-    await wrapped({ model: 'claude-haiku-4-5-20251001', messages: [] });
-
-    const gen = tracer.generations[0]!;
-    assert.equal(gen.inputTokens, 50);
-    assert.equal(gen.outputTokens, 25);
-    assert.equal(gen.cacheReadTokens, 30);
-    assert.equal(gen.cacheWriteTokens, 20);
-  });
-
-  it('leaves cache tokens undefined when not in response', async () => {
-    const tracer = new MockTracer();
-    const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
-
-    await wrapped({ model: 'claude-haiku-4-5-20251001', messages: [] });
-
-    const gen = tracer.generations[0]!;
-    assert.equal(gen.cacheReadTokens, undefined);
-    assert.equal(gen.cacheWriteTokens, undefined);
-  });
-});
-
-describe('wrapAnthropicMessages — PHI scrubbing via recordGeneration', () => {
-  it('records scrubbed input — PHI fields in messages are dropped via payload scrub', async () => {
-    const tracer = new MockTracer();
-    const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
-
-    // The input is wrapped in { system, messages } — scrubPayload only removes
-    // PHI keys it recognises at object level. The key "messages" itself matches
-    // the PHI_KEY_PATTERN (contains "message"), so it will be dropped.
     await wrapped({
       model: 'claude-haiku-4-5-20251001',
-      messages: [{ role: 'user', content: 'What medications is John Doe on?' }],
+      messages: [{ role: 'user', content: 'hi' }],
     });
 
-    // The generation is still recorded (middleware doesn't gate on PHI)
-    assert.equal(tracer.generations.length, 1);
-    // model is always safe at the generation level
-    assert.equal(tracer.generations[0]!.model, 'claude-haiku-4-5-20251001');
+    // Auto-recording would force tools to appear as siblings of the
+    // generation under orchestrator.turn instead of as children of the
+    // generation itself. The orchestrator now emits a generationFrame
+    // explicitly with the response data; this wrapper stays out of it.
+    assert.equal(tracer.generations.length, 0,
+      'wrapper must not auto-record — orchestrator/briefing emit the generation themselves');
   });
 
-  it('does not throw when wrapping with NoOpTracer equivalent', async () => {
-    // Use MockTracer but verify it records without error
+  it('propagates errors from the underlying messages.create', async () => {
     const tracer = new MockTracer();
-    const wrapped = wrapAnthropicMessages(makeStubMessages(BASE_RESPONSE), tracer);
-
-    await assert.doesNotReject(() =>
-      wrapped({ model: 'claude-haiku-4-5-20251001', messages: [] }),
+    const failing: AnthropicMessages = {
+      async create(): Promise<AnthropicMessage> {
+        throw new Error('upstream-boom');
+      },
+    };
+    const wrapped = wrapAnthropicMessages(failing, tracer);
+    await assert.rejects(
+      () => wrapped({ model: 'claude-haiku-4-5-20251001', messages: [] }),
+      /upstream-boom/,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// summarizeForGeneration — PHI-safe shape summary
+// ---------------------------------------------------------------------------
+
+describe('summarizeForGeneration — input shape', () => {
+  it('counts messages and system-prompt characters; drops raw content', () => {
+    const params: AnthropicCreateParams = {
+      model: 'claude-haiku-4-5-20251001',
+      system: 'system prompt with PHI in it',
+      messages: [
+        { role: 'user', content: 'Hello' },
+        { role: 'assistant', content: 'Hi' },
+      ],
+    };
+    const { input } = summarizeForGeneration(params, BASE_RESPONSE);
+    assert.equal(input.messageCount, 2);
+    assert.equal(input.systemChars, 'system prompt with PHI in it'.length);
+    // Raw messages must NOT be present.
+    assert.equal((input as unknown as Record<string, unknown>)['messages'], undefined);
+  });
+
+  it('handles a structured (block-array) system prompt', () => {
+    const params: AnthropicCreateParams = {
+      model: 'claude-haiku-4-5-20251001',
+      system: [
+        { type: 'text', text: 'aaa' },
+        { type: 'text', text: 'bbbbb' },
+      ],
+      messages: [{ role: 'user', content: 'q' }],
+    };
+    const { input } = summarizeForGeneration(params, BASE_RESPONSE);
+    assert.equal(input.systemChars, 8);
+  });
+
+  it('treats undefined system prompt as zero chars', () => {
+    const params: AnthropicCreateParams = {
+      model: 'claude-haiku-4-5-20251001',
+      messages: [{ role: 'user', content: 'q' }],
+    };
+    const { input } = summarizeForGeneration(params, BASE_RESPONSE);
+    assert.equal(input.systemChars, 0);
+  });
+});
+
+describe('summarizeForGeneration — output shape', () => {
+  it('records block types + text length without leaking text', () => {
+    const params: AnthropicCreateParams = {
+      model: 'claude-haiku-4-5-20251001',
+      messages: [{ role: 'user', content: 'hi' }],
+    };
+    const { output } = summarizeForGeneration(params, BASE_RESPONSE);
+    assert.equal(output.blockCount, 1);
+    assert.deepEqual(output.blockTypes, ['text']);
+    assert.deepEqual(output.toolCalls, []);
+    assert.equal(output.textChars, 'The answer is 42.'.length);
+    assert.equal(output.stopReason, 'end_turn');
+    assert.equal((output as unknown as Record<string, unknown>)['text'], undefined);
+  });
+
+  it('records tool names from a tool_use response', () => {
+    const params: AnthropicCreateParams = {
+      model: 'claude-haiku-4-5-20251001',
+      messages: [{ role: 'user', content: 'q' }],
+    };
+    const response: AnthropicMessage = {
+      ...BASE_RESPONSE,
+      content: [
+        { type: 'text', text: 'I will fetch labs.' },
+        { type: 'tool_use', id: 't1', name: 'get_recent_labs', input: {} } as unknown as AnthropicMessage['content'][number],
+      ],
+      stop_reason: 'tool_use',
+    };
+    const { output } = summarizeForGeneration(params, response);
+    assert.deepEqual(output.blockTypes, ['text', 'tool_use']);
+    assert.deepEqual(output.toolCalls, ['get_recent_labs']);
+    assert.equal(output.stopReason, 'tool_use');
   });
 });

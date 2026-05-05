@@ -126,6 +126,13 @@ class CapturingTracer implements LlmTracer {
         record.status = status;
         if (message !== undefined) record.statusMessage = message;
       },
+      startChild: (childName, childAttrs = {}) => {
+        // Reuse the tracer's startSpan but tag the parent name explicitly.
+        const child = self.startSpan(childName, childAttrs);
+        const childRecord = self.spans[self.spans.length - 1]!;
+        childRecord.parentName = record.name;
+        return child;
+      },
       end() {
         record.ended = true;
         record.endedAt = Date.now();
@@ -148,8 +155,18 @@ class CapturingTracer implements LlmTracer {
     }
   }
 
+  async span<T>(name: string, fn: (span: Span) => Promise<T>): Promise<T> {
+    // Eval-shape tests don't assert nesting; reuse trace() semantics.
+    return this.trace(name, fn);
+  }
+
   recordGeneration(args: RecordedGeneration): void {
     this.generations.push({ ...args });
+  }
+
+  async generationFrame<T>(args: RecordedGeneration, fn: () => Promise<T>): Promise<T> {
+    this.generations.push({ ...args });
+    return fn();
   }
 
   currentTraceId(): string {
@@ -199,42 +216,53 @@ async function executeCase(c: TraceShapeCase): Promise<CaseExecution> {
       route: 'chat',
     },
     async () => {
-      // Drive each scripted round of the loop.
+      // Drive each scripted round of the loop. Mirrors the production
+      // shape introduced when the wrapper became a pass-through: each
+      // round opens a generationFrame, the resulting tool/verifier spans
+      // run INSIDE the frame so they nest under the generation in the
+      // Langfuse waterfall (see loop-runner.ts:runOneTurn).
       for (let round = 0; round < c.script.length; round += 1) {
-        // Open the llm-call child span; the wrapped anthropic records
-        // a generation inside this span as a side-effect.
-        const response = await withSpan(
-          tracer,
-          'llm-call',
-          { model: 'claude-haiku-4-5-20251001' },
+        const response = await wrapped({
+          model: 'claude-haiku-4-5-20251001',
+          messages: [{ role: 'user', content: c.userMessage }],
+        });
+        const usage = response.usage;
+        await tracer.generationFrame(
+          {
+            name: 'llm-call',
+            model: 'claude-haiku-4-5-20251001',
+            input: { messageCount: 1 },
+            output: { blockCount: response.content.length },
+            inputTokens: usage.input_tokens,
+            outputTokens: usage.output_tokens,
+            ...(usage.cache_read_input_tokens !== undefined
+              ? { cacheReadTokens: usage.cache_read_input_tokens }
+              : {}),
+            ...(usage.cache_creation_input_tokens !== undefined
+              ? { cacheWriteTokens: usage.cache_creation_input_tokens }
+              : {}),
+          },
           async () => {
-            return await wrapped({
-              model: 'claude-haiku-4-5-20251001',
-              messages: [{ role: 'user', content: c.userMessage }],
-            });
+            for (const block of response.content) {
+              if (block.type !== 'tool_use') continue;
+              const toolName = (block as unknown as { name: string }).name;
+              await withSpan(
+                tracer,
+                `tool:${toolName}`,
+                { toolName },
+                async () => undefined,
+              );
+              if (toolName === 'submit_final_answer') {
+                await withSpan(
+                  tracer,
+                  'verifier',
+                  { verificationPass: true },
+                  async () => undefined,
+                );
+              }
+            }
           },
         );
-
-        // Open a tool span for each tool_use block, plus a verifier
-        // span for submit_final_answer.
-        for (const block of response.content) {
-          if (block.type !== 'tool_use') continue;
-          const toolName = (block as unknown as { name: string }).name;
-          await withSpan(
-            tracer,
-            `tool:${toolName}`,
-            { toolName },
-            async () => undefined,
-          );
-          if (toolName === 'submit_final_answer') {
-            await withSpan(
-              tracer,
-              'verifier',
-              { verificationPass: true },
-              async () => undefined,
-            );
-          }
-        }
       }
     },
   );
@@ -341,11 +369,17 @@ function judgeDefault(actual: unknown): boolean {
   }
 
   // 2. Each expected child span present.
+  // Cases historically listed 'llm-call' as a span; with the new shape
+  // (tools nest under the generation that emitted them) llm-call is now
+  // a GENERATION, not a span, so accept either source.
   const spanNames = tracer.spans.map((s) => s.name);
+  const generationNames = tracer.generations.map((g) => g.name ?? 'llm-call');
+  const observedNames = new Set([...spanNames, ...generationNames]);
   for (const child of c.expected.childSpans) {
-    if (!spanNames.includes(child)) {
+    if (!observedNames.has(child)) {
       throw new Error(
-        `expected child span "${child}" not found in captured spans: [${spanNames.join(', ')}]`,
+        `expected child span "${child}" not found in captured spans: [${spanNames.join(', ')}] ` +
+        `or generations: [${generationNames.join(', ')}]`,
       );
     }
   }

@@ -41,6 +41,15 @@ export interface BuildToolRegistryDeps {
     readonly verifier: Verifier;
     /** Judge LLM (Haiku) — required by the verifier for class-B claims. */
     readonly judgeLlm: JudgeLlm;
+    /**
+     * W2 extension: additional tool handlers to register alongside the W1
+     * core 9. Used to inject `attach_and_extract` and `retrieve_evidence`
+     * (the LangGraph intake-extractor / evidence-retriever workers) at
+     * boot without re-touching this factory each time a new tool lands.
+     *
+     * Names must not collide with the W1 core 9 (factory throws on dup).
+     */
+    readonly extraTools?: ReadonlyArray<ToolHandler>;
 }
 
 export class InMemoryToolRegistry implements ToolRegistry {
@@ -85,7 +94,7 @@ export function buildToolRegistry(deps: BuildToolRegistryDeps): ToolRegistry {
         verifier: deps.verifier,
         judgeLlm: deps.judgeLlm,
     });
-    return new InMemoryToolRegistry([
+    const core: ReadonlyArray<ToolHandler> = [
         getPatientSummary,
         getActiveProblems,
         getActiveMedications,
@@ -95,5 +104,7 @@ export function buildToolRegistry(deps: BuildToolRegistryDeps): ToolRegistry {
         getLabTrend,
         getEncounterNote,
         submitFinalAnswer,
-    ]);
+    ];
+    const extras = deps.extraTools ?? [];
+    return new InMemoryToolRegistry([...core, ...extras]);
 }

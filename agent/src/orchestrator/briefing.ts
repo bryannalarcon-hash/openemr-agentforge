@@ -21,12 +21,14 @@ import type { KnowledgeAssets } from '../types/knowledge.ts';
 import type { PatientBundle } from '../types/bundle.ts';
 import type { CodedValue } from '../types/fhir.ts';
 import type { PatientId, UserId } from '../types/ids.ts';
+import type { LlmTracer } from '../types/observability.ts';
 import type { JudgeLlm, Verifier } from '../types/verify.ts';
 import type {
   AnthropicCreateParams,
   AnthropicMessage,
   AnthropicMessages,
 } from '../observability/llm-middleware.ts';
+import { summarizeForGeneration } from '../observability/llm-middleware.ts';
 
 import { buildSummaryCard } from './context-builder.ts';
 import { buildSystemPrompt } from './system-prompt.ts';
@@ -41,6 +43,9 @@ export interface BriefingDeps {
   readonly judgeLlm: JudgeLlm;
   readonly fhir: FhirClient;
   readonly knowledge: KnowledgeAssets;
+  /** Optional tracer; when present the briefing's LLM call + verifier
+   *  pass are grouped under one generation observation in Langfuse. */
+  readonly tracer?: LlmTracer;
 }
 
 export interface BriefingInputs {
@@ -197,6 +202,7 @@ export async function renderBriefing(
     messages: [{ role: 'user', content: BRIEFING_USER_INSTRUCTION }],
   };
 
+  const startTime = new Date();
   const response = await deps.anthropic.create(params);
   const parsed = parseBriefingResponse(response);
 
@@ -206,15 +212,42 @@ export async function renderBriefing(
     confidence: parsed.confidence,
   };
 
-  // Inline verification pass.
-  const verifyResult = await deps.verifier.verify(draft, {
-    patientId: input.patientId,
-    userId: input.userId,
-    authToken: input.authToken,
-    fhir: deps.fhir,
-    knowledge: deps.knowledge,
-    judgeLlm: deps.judgeLlm,
-  });
+  // Inline verification pass. Wrap in a generation frame so the verifier's
+  // class-* spans nest under the briefing's LLM call in the Langfuse trace.
+  const runVerify = (): ReturnType<Verifier['verify']> =>
+    deps.verifier.verify(draft, {
+      patientId: input.patientId,
+      userId: input.userId,
+      authToken: input.authToken,
+      fhir: deps.fhir,
+      knowledge: deps.knowledge,
+      judgeLlm: deps.judgeLlm,
+    });
+
+  let verifyResult: Awaited<ReturnType<Verifier['verify']>>;
+  if (deps.tracer) {
+    const summary = summarizeForGeneration(params, response);
+    verifyResult = await deps.tracer.generationFrame(
+      {
+        name: 'briefing.llm-call',
+        model: params.model,
+        input: summary.input,
+        output: summary.output,
+        inputTokens: response.usage.input_tokens,
+        outputTokens: response.usage.output_tokens,
+        ...(response.usage.cache_read_input_tokens !== undefined
+          ? { cacheReadTokens: response.usage.cache_read_input_tokens }
+          : {}),
+        ...(response.usage.cache_creation_input_tokens !== undefined
+          ? { cacheWriteTokens: response.usage.cache_creation_input_tokens }
+          : {}),
+        startTime,
+      },
+      runVerify,
+    );
+  } else {
+    verifyResult = await runVerify();
+  }
 
   if (verifyResult.pass) {
     return draft;

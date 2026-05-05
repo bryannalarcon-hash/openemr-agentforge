@@ -26,7 +26,7 @@ import { MockFhirClient } from '../../../src/fixtures/mocks/mock-fhir-client.ts'
 import { MockOrchestrator } from '../../../src/fixtures/mocks/mock-orchestrator.ts';
 import { MockSummaryCache } from '../../../src/fixtures/mocks/mock-summary-cache.ts';
 import { MockTokenSource } from '../../../src/fixtures/mocks/mock-token-source.ts';
-import { NoOpTracer } from '../../../src/fixtures/mocks/mock-tracer.ts';
+import { MockTracer, NoOpTracer } from '../../../src/fixtures/mocks/mock-tracer.ts';
 import {
   appointmentId,
   patientId,
@@ -343,6 +343,111 @@ test('start() schedules a tick at the configured interval; stop() clears it', as
     assert.equal(cleared, true);
   } finally {
     await w.redis.quit();
+  }
+});
+
+test('tick() with NO candidates and NO evictions does NOT create a Langfuse trace', async () => {
+  // Empty panel — no appointments, no encounters. Pre-flight finds zero
+  // work; tick() should skip the tracer.trace('prewarm.tick', ...) call so
+  // the dashboard isn't flooded with empty ticks. Verified by using a
+  // MockTracer (which records every trace as a span entry) and asserting
+  // no 'prewarm.tick' span was created.
+  const fhir = new MockFhirClient();
+  const tokens = new MockTokenSource();
+  const summaryCache = new MockSummaryCache();
+  const redis = createInMemoryRedisClient();
+  const tracer = new MockTracer();
+  try {
+    const bundleCache = new RedisBundleCache(redis);
+    const orchestrator = new MockOrchestrator();
+    fhir.search = async () => bundleOf();
+    const worker = new DefaultPrewarmWorker({
+      fhir, tokens, bundleCache, summaryCache, orchestrator, tracer,
+      site: SITE, projector: projectBundle, now: () => FROZEN_NOW,
+    });
+
+    const result = await worker.tick();
+
+    assert.equal(result.candidatesFound, 0);
+    assert.equal(result.bundlesWarmed, 0);
+    assert.equal(result.briefingsWarmed, 0);
+    assert.equal(result.errors, 0);
+
+    const traceSpan = tracer.spans.find((s) => s.name === 'prewarm.tick');
+    assert.equal(traceSpan, undefined,
+      'idle tick must NOT create a prewarm.tick trace; got: ' +
+      JSON.stringify(tracer.spans.map((s) => s.name)));
+  } finally {
+    await redis.quit();
+  }
+});
+
+test('tick() with at least one cache miss DOES create a Langfuse trace', async () => {
+  // One upcoming appointment for an uncached patient → real work →
+  // trace must be emitted so the warming activity shows up in the dash.
+  const fhir = new MockFhirClient();
+  const tokens = new MockTokenSource();
+  const summaryCache = new MockSummaryCache();
+  const redis = createInMemoryRedisClient();
+  const tracer = new MockTracer();
+  try {
+    const bundleCache = new RedisBundleCache(redis);
+    const orchestrator = new MockOrchestrator();
+    fhir.search = async (resourceType) => {
+      if (resourceType === 'Appointment') {
+        return bundleOf(makeAppointmentResource('appt-1', 'patient-elena-rivera'));
+      }
+      return bundleOf();
+    };
+    const worker = new DefaultPrewarmWorker({
+      fhir, tokens, bundleCache, summaryCache, orchestrator, tracer,
+      site: SITE, projector: projectBundle, now: () => FROZEN_NOW,
+    });
+
+    const result = await worker.tick();
+
+    assert.ok(result.candidatesFound > 0, 'expected real work');
+    const traceSpan = tracer.spans.find((s) => s.name === 'prewarm.tick');
+    assert.ok(traceSpan, 'work-bearing tick must emit a prewarm.tick trace');
+  } finally {
+    await redis.quit();
+  }
+});
+
+test('tick() with everything already cached does NOT trace (idempotent re-tick)', async () => {
+  // First tick warms; second tick against the same panel finds everything
+  // already cached → no work → no second trace.
+  const fhir = new MockFhirClient();
+  const tokens = new MockTokenSource();
+  const summaryCache = new MockSummaryCache();
+  const redis = createInMemoryRedisClient();
+  const tracer = new MockTracer();
+  try {
+    const bundleCache = new RedisBundleCache(redis);
+    const orchestrator = new MockOrchestrator();
+    fhir.search = async (resourceType) => {
+      if (resourceType === 'Appointment') {
+        return bundleOf(makeAppointmentResource('appt-1', 'patient-elena-rivera'));
+      }
+      return bundleOf();
+    };
+    const worker = new DefaultPrewarmWorker({
+      fhir, tokens, bundleCache, summaryCache, orchestrator, tracer,
+      site: SITE, projector: projectBundle, now: () => FROZEN_NOW,
+    });
+
+    await worker.tick();
+    const tracesAfterFirst = tracer.spans.filter((s) => s.name === 'prewarm.tick').length;
+    assert.equal(tracesAfterFirst, 1, 'first tick warms → one trace');
+
+    tracer.reset();
+
+    await worker.tick();
+    const tracesAfterSecond = tracer.spans.filter((s) => s.name === 'prewarm.tick').length;
+    assert.equal(tracesAfterSecond, 0,
+      'second tick is fully cached → no trace emitted (signal-not-noise)');
+  } finally {
+    await redis.quit();
   }
 });
 

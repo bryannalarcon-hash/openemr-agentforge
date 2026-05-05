@@ -4,16 +4,37 @@
  * without throwing. When configured, all attribute writes pass through the
  * PHI scrubber before being sent to Langfuse.
  *
+ * Nesting: a parallel `currentSpanStorage` AsyncLocalStorage tracks the
+ * innermost active span. `startSpan` and `recordGeneration` consult it to
+ * choose a parent — if a span is active, the new span/generation parents
+ * under that span (using the SDK's `span.span(...)` / `span.generation(...)`
+ * methods); otherwise it parents under the trace root. `trace(...)` and
+ * `span(...)` push the new span onto `currentSpanStorage` for the duration
+ * of their fn, so anything created downstream nests naturally.
+ *
  * @package   AgentForge
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import type { LangfuseSpanClient, LangfuseTraceClient } from 'langfuse';
+import type {
+  LangfuseGenerationClient,
+  LangfuseSpanClient,
+  LangfuseTraceClient,
+} from 'langfuse';
 import { Langfuse } from 'langfuse';
 
-import type { LlmTracer, Span, Tracer } from '@agent/types';
+import type { GenerationArgs, LlmTracer, Span, Tracer } from '@agent/types';
 import { scrubAttrs, scrubPayload } from './scrubber.ts';
+
+/**
+ * Common base type for Langfuse observation clients (both spans and
+ * generations expose `.span()` / `.generation()` for nesting children).
+ * Used as the value type of `currentSpanStorage` so a generation can be
+ * the active parent — necessary for `generationFrame()` to make tool
+ * spans nest under the LLM call that triggered them.
+ */
+type LangfuseParent = LangfuseSpanClient | LangfuseGenerationClient;
 
 /**
  * Per-async-chain trace context. Concurrent HTTP requests each enter their
@@ -23,6 +44,14 @@ import { scrubAttrs, scrubPayload } from './scrubber.ts';
  * requests, scattering spans across unrelated traces.
  */
 const traceStorage = new AsyncLocalStorage<LangfuseTraceClient>();
+
+/**
+ * Per-async-chain innermost span context. When a span is active, nested
+ * `startSpan(...)` / `recordGeneration(...)` calls use it as parent so the
+ * Langfuse waterfall renders a proper tree (loop-runner → tool → fhir →
+ * resource fetch) instead of a flat list under the trace root.
+ */
+const currentSpanStorage = new AsyncLocalStorage<LangfuseParent>();
 
 /**
  * Sentinel placed in `traceStorage` when the current trace was sampled
@@ -63,6 +92,17 @@ class LangfuseSpan implements Span {
     this._span = span;
   }
 
+  /** Package-private accessor used by the tracer to push this span onto AsyncLocalStorage. */
+  _sdkSpan(): LangfuseSpanClient {
+    return this._span;
+  }
+
+  /** Internal: get span id (for parent-id assertions in tests). */
+  _spanId(): string {
+    // langfuse-core's LangfuseSpanClient inherits `id` from LangfuseObjectClient
+    return (this._span as unknown as { id: string }).id;
+  }
+
   setAttribute(key: string, value: unknown): void {
     const scrubbed = scrubAttrs({ [key]: value });
     if (Object.prototype.hasOwnProperty.call(scrubbed, key)) {
@@ -78,6 +118,15 @@ class LangfuseSpan implements Span {
     }
   }
 
+  startChild(name: string, attrs: Record<string, unknown> = {}): Span {
+    const scrubbed = scrubAttrs(attrs);
+    const child = this._span.span({
+      name,
+      ...(Object.keys(scrubbed).length > 0 ? { metadata: scrubbed } : {}),
+    });
+    return new LangfuseSpan(child);
+  }
+
   end(): void {
     // Set endTime via update() before end() — the SDK's end() params type
     // omits endTime (it auto-stamps internally), but observed behavior
@@ -85,6 +134,49 @@ class LangfuseSpan implements Span {
     // Setting it via update() forces it onto the wire.
     this._span.update({ endTime: new Date() });
     this._span.end();
+  }
+}
+
+/**
+ * Span-shaped proxy over a Langfuse Trace. Returned by `trace(name, fn)` so
+ * callers can `setAttribute`/`setStatus` on the trace itself instead of a
+ * redundant root span. Without this, Langfuse rendered "http.POST /chat"
+ * (the trace) with a same-named child span "http.POST /chat" before any
+ * real children, which looked like a double-wrap in the UI.
+ */
+class TraceProxySpan implements Span {
+  private readonly _trace: LangfuseTraceClient;
+
+  constructor(trace: LangfuseTraceClient) {
+    this._trace = trace;
+  }
+
+  setAttribute(key: string, value: unknown): void {
+    const scrubbed = scrubAttrs({ [key]: value });
+    if (Object.prototype.hasOwnProperty.call(scrubbed, key)) {
+      this._trace.update({ metadata: { [key]: scrubbed[key] } });
+    }
+  }
+
+  setStatus(status: 'ok' | 'error', message?: string): void {
+    if (status === 'error') {
+      this._trace.update({ output: { status: 'error', message: message ?? 'error' } });
+    } else {
+      this._trace.update({ output: { status: 'ok', ...(message !== undefined ? { message } : {}) } });
+    }
+  }
+
+  startChild(name: string, attrs: Record<string, unknown> = {}): Span {
+    const scrubbed = scrubAttrs(attrs);
+    const child = this._trace.span({
+      name,
+      ...(Object.keys(scrubbed).length > 0 ? { metadata: scrubbed } : {}),
+    });
+    return new LangfuseSpan(child);
+  }
+
+  end(): void {
+    // Trace lifecycle is closed by trace.update() in trace(); no-op here.
   }
 }
 
@@ -123,15 +215,21 @@ class LangfuseTracer implements LlmTracer {
   startSpan(name: string, attrs: Record<string, unknown> = {}): Span {
     // If we're inside a sampled-OUT trace, the AsyncLocalStorage holds
     // a NoOpTrace marker — return a NoOp span so nothing reaches the
-    // SDK. Otherwise use the real Langfuse trace.
+    // SDK. Otherwise pick a parent: innermost active span if one is in
+    // scope, else the active trace's root.
     const fromContext = traceStorage.getStore();
     if ((fromContext as unknown) === NOOP_TRACE_MARKER) return new NoOpSpan();
-    const trace = fromContext ?? this._client.trace({ name });
     const scrubbed = scrubAttrs(attrs);
-    const lfSpan = trace.span({
-      name,
-      metadata: Object.keys(scrubbed).length > 0 ? scrubbed : undefined,
-    });
+    const metadata = Object.keys(scrubbed).length > 0 ? { metadata: scrubbed } : {};
+
+    const parentSpan = currentSpanStorage.getStore();
+    let lfSpan: LangfuseSpanClient;
+    if (parentSpan !== undefined) {
+      lfSpan = parentSpan.span({ name, ...metadata });
+    } else {
+      const trace = fromContext ?? this._client.trace({ name });
+      lfSpan = trace.span({ name, ...metadata });
+    }
     return new LangfuseSpan(lfSpan);
   }
 
@@ -147,24 +245,25 @@ class LangfuseTracer implements LlmTracer {
     }
     const trace = this._client.trace({ name });
     const startTime = Date.now();
-    const lfSpan = trace.span({ name });
-    const span = new LangfuseSpan(lfSpan);
-    // Run fn inside an AsyncLocalStorage scope holding this trace. All
-    // startSpan / recordGeneration calls during fn (including transitively
-    // through awaits) attach to `trace`, never to a new top-level trace.
+    // The trace itself is the top-level container in Langfuse — we used to
+    // also create a same-named root span on it which made the UI render a
+    // duplicate "http.POST /chat → http.POST /chat" wrapping every request.
+    // Now we pass a TraceProxySpan (setAttribute → trace.update metadata,
+    // setStatus → trace.update output). Nothing is pushed into
+    // currentSpanStorage; the first span/startSpan inside fn becomes the
+    // first level of children directly under the trace.
+    const span = new TraceProxySpan(trace);
     return traceStorage.run(trace, async () => {
       try {
         const result = await fn(span);
-        lfSpan.end({ statusMessage: 'ok' });
         trace.update({
           output: { status: 'ok', durationMs: Date.now() - startTime },
         });
         return result;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        lfSpan.end({ statusMessage: message, level: 'ERROR' });
         trace.update({
-          output: { status: 'error', durationMs: Date.now() - startTime },
+          output: { status: 'error', message, durationMs: Date.now() - startTime },
         });
         throw err;
       } finally {
@@ -174,19 +273,111 @@ class LangfuseTracer implements LlmTracer {
     });
   }
 
-  recordGeneration(args: {
-    model: string;
-    input: unknown;
-    output: unknown;
-    inputTokens: number;
-    outputTokens: number;
-    cacheReadTokens?: number;
-    cacheWriteTokens?: number;
-    startTime?: Date;
-  }): void {
+  async span<T>(
+    name: string,
+    fn: (span: Span) => Promise<T>,
+    attrs: Record<string, unknown> = {},
+  ): Promise<T> {
+    const fromContext = traceStorage.getStore();
+    // Sampled out — run fn with a NoOp span; do NOT touch the SDK.
+    if ((fromContext as unknown) === NOOP_TRACE_MARKER) {
+      return fn(new NoOpSpan());
+    }
+
+    // Pick a parent: active span, else active trace, else create an ad-hoc trace.
+    const scrubbed = scrubAttrs(attrs);
+    const metadata = Object.keys(scrubbed).length > 0 ? { metadata: scrubbed } : {};
+
+    const parentSpan = currentSpanStorage.getStore();
+    let lfSpan: LangfuseSpanClient;
+    if (parentSpan !== undefined) {
+      lfSpan = parentSpan.span({ name, ...metadata });
+    } else {
+      const trace = fromContext ?? this._client.trace({ name });
+      lfSpan = trace.span({ name, ...metadata });
+    }
+    const span = new LangfuseSpan(lfSpan);
+
+    // Push this span onto currentSpanStorage so anything created inside fn
+    // auto-parents under it. NOT pushed onto traceStorage — that's the
+    // trace's job; spans don't need to override the trace.
+    //
+    // Status semantics: span() auto-sets 'error' when fn throws so callers
+    // don't have to repeat the try/catch boilerplate, but does NOT auto-set
+    // 'ok' on success. Callers that want a specific status (e.g., verifier
+    // distinguishes verify-fail vs crashed) call setStatus inside fn; status
+    // stays as whatever the caller last set, or unset/DEFAULT otherwise.
+    return currentSpanStorage.run(lfSpan, async () => {
+      try {
+        const result = await fn(span);
+        return result;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        span.setStatus('error', message);
+        throw err;
+      } finally {
+        span.end();
+      }
+    });
+  }
+
+  recordGeneration(args: GenerationArgs): void {
     const fromContext = traceStorage.getStore();
     if ((fromContext as unknown) === NOOP_TRACE_MARKER) return; // sampled out — skip
-    const trace = fromContext ?? this._client.trace({ name: 'generation' });
+    const generationArgs = this._buildGenerationArgs(args, /*open=*/ false);
+    const parentSpan = currentSpanStorage.getStore();
+    if (parentSpan !== undefined) {
+      parentSpan.generation(generationArgs);
+    } else {
+      const trace = fromContext ?? this._client.trace({ name: 'generation' });
+      trace.generation(generationArgs);
+    }
+  }
+
+  async generationFrame<T>(args: GenerationArgs, fn: () => Promise<T>): Promise<T> {
+    const fromContext = traceStorage.getStore();
+    // Sampled out — run fn with no observation; preserves request semantics.
+    if ((fromContext as unknown) === NOOP_TRACE_MARKER) return fn();
+
+    const generationArgs = this._buildGenerationArgs(args, /*open=*/ true);
+
+    // Pick a parent: active span (or generation), else active trace.
+    const parentSpan = currentSpanStorage.getStore();
+    let gen: LangfuseGenerationClient;
+    if (parentSpan !== undefined) {
+      gen = parentSpan.generation(generationArgs);
+    } else {
+      const trace = fromContext ?? this._client.trace({ name: args.name ?? 'llm-call' });
+      gen = trace.generation(generationArgs);
+    }
+
+    // Push the generation onto currentSpanStorage so any spans/generations
+    // created inside fn auto-parent under it. The Langfuse SDK supports
+    // nesting under a generation: LangfuseGenerationClient extends
+    // LangfuseObjectClient which exposes .span() / .generation().
+    return currentSpanStorage.run(gen, async () => {
+      try {
+        const result = await fn();
+        gen.end({ statusMessage: 'ok' });
+        return result;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        gen.end({ statusMessage: message, level: 'ERROR' });
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Shared body builder. When `open=true` the generation will be ended
+   * later by generationFrame.end() and we omit endTime; when false (leaf
+   * recordGeneration) we stamp endTime now so the row renders with a
+   * positive duration even if the SDK doesn't auto-stamp it.
+   */
+  private _buildGenerationArgs(
+    args: GenerationArgs,
+    open: boolean,
+  ): Record<string, unknown> {
     const usage: Record<string, number> = {
       input: args.inputTokens,
       output: args.outputTokens,
@@ -198,29 +389,16 @@ class LangfuseTracer implements LlmTracer {
     if (args.cacheWriteTokens !== undefined) {
       usage['cacheCreationInputTokens'] = args.cacheWriteTokens;
     }
-
-    // recordGeneration is called AFTER the LLM call returns. We don't
-    // know the actual startTime here (the tracer is called post-hoc by
-    // wrapAnthropicMessages); the best approximation is "endTime minus a
-    // tiny epsilon" so latency renders as ~0 instead of being null. For
-    // accurate per-generation latency, wrapAnthropicMessages would need
-    // to pass startTime through — left as a follow-up.
-    //
-    // Caller (wrapAnthropicMessages) is responsible for passing a
-    // PHI-safe SUMMARY in `args.input`/`args.output`. The scrubber here
-    // is a backstop — it walks objects and drops PHI-named keys but does
-    // not redact arbitrary string values, so untrusted callers could
-    // still leak PHI through a `system: '...'` string.
-    const endTime = new Date();
-    trace.generation({
-      name: 'llm-call',
+    const out: Record<string, unknown> = {
+      name: args.name ?? 'llm-call',
       model: args.model,
       input: scrubPayload(args.input),
       output: scrubPayload(args.output),
       usage,
-      ...(args.startTime ? { startTime: args.startTime } : {}),
-      endTime,
-    });
+    };
+    if (args.startTime) out['startTime'] = args.startTime;
+    if (!open) out['endTime'] = new Date();
+    return out;
   }
 
   /** Returns the ID of the currently active trace, or undefined. */
@@ -260,6 +438,9 @@ class LangfuseTracer implements LlmTracer {
 class NoOpSpan implements Span {
   setAttribute(): void {}
   setStatus(): void {}
+  startChild(): Span {
+    return this;
+  }
   end(): void {}
 }
 
@@ -272,7 +453,15 @@ class _NoOpTracer implements LlmTracer {
     return fn(new NoOpSpan());
   }
 
+  async span<T>(_name: string, fn: (span: Span) => Promise<T>): Promise<T> {
+    return fn(new NoOpSpan());
+  }
+
   recordGeneration(): void {}
+
+  async generationFrame<T>(_args: GenerationArgs, fn: () => Promise<T>): Promise<T> {
+    return fn();
+  }
 
   currentTraceId(): undefined {
     return undefined;

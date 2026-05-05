@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deploy/langfuse/apply-ttl.sh — Apply 30-day TTL to Langfuse ClickHouse tables
+# deploy/langfuse/apply-ttl.sh — Apply 5-day TTL to Langfuse ClickHouse tables
 #
 # Langfuse self-hosted has no built-in retention policy; without a TTL the
 # event tables (traces, observations, scores, event_log, blob_storage_file_log)
@@ -10,12 +10,12 @@
 #
 # Usage:
 #   bash deploy/langfuse/apply-ttl.sh
-#   TTL_DAYS=7 bash deploy/langfuse/apply-ttl.sh   # override the default 30
+#   TTL_DAYS=10 bash deploy/langfuse/apply-ttl.sh   # override the default 5
 
 set -euo pipefail
 
 CONTAINER="${LANGFUSE_CLICKHOUSE_CONTAINER:-langfuse-clickhouse}"
-TTL_DAYS="${TTL_DAYS:-30}"
+TTL_DAYS="${TTL_DAYS:-5}"
 
 if ! docker ps --format '{{.Names}}' | grep -q "^${CONTAINER}$"; then
     echo "[apply-ttl] ClickHouse container '${CONTAINER}' is not running — skipping TTL apply." >&2

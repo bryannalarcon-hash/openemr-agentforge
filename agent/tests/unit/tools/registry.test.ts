@@ -65,3 +65,49 @@ test('InMemoryToolRegistry: get(unknown) returns undefined; has(unknown) is fals
     assert.equal(registry.get('does_not_exist'), undefined);
     assert.equal(registry.has('does_not_exist'), false);
 });
+
+test('buildToolRegistry: extraTools are appended after the W1 core 9', () => {
+    const w2Stub: ToolHandler = {
+        definition: { name: 'attach_and_extract', description: 'W2 stub', input_schema: { type: 'object' } },
+        execute: async () => ({ status: 'ok' }),
+    };
+    const registry = buildToolRegistry({
+        verifier: new MockVerifier(),
+        judgeLlm: new MockJudgeLlm(),
+        extraTools: [w2Stub],
+    });
+    assert.equal(registry.list().length, EXPECTED_TOOLS.length + 1);
+    assert.ok(registry.has('attach_and_extract'));
+    // Order: core first, extras last.
+    const names = registry.list().map((d) => d.name);
+    assert.equal(names.at(-1), 'attach_and_extract');
+});
+
+test('buildToolRegistry: extraTools that collide with W1 core 9 throw', () => {
+    const collision: ToolHandler = {
+        definition: { name: 'get_recent_labs', description: 'collision', input_schema: { type: 'object' } },
+        execute: async () => ({ status: 'ok' }),
+    };
+    assert.throws(
+        () =>
+            buildToolRegistry({
+                verifier: new MockVerifier(),
+                judgeLlm: new MockJudgeLlm(),
+                extraTools: [collision],
+            }),
+        /Duplicate tool/,
+    );
+});
+
+test('buildToolRegistry: omitting extraTools matches the W1 default behavior', () => {
+    const a = buildToolRegistry({ verifier: new MockVerifier(), judgeLlm: new MockJudgeLlm() });
+    const b = buildToolRegistry({
+        verifier: new MockVerifier(),
+        judgeLlm: new MockJudgeLlm(),
+        extraTools: [],
+    });
+    assert.deepEqual(
+        a.list().map((d) => d.name),
+        b.list().map((d) => d.name),
+    );
+});

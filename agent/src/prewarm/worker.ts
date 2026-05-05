@@ -82,6 +82,8 @@ export interface PrewarmLogger {
   info(payload: Record<string, unknown>): void;
   warn(payload: Record<string, unknown>): void;
   error(payload: Record<string, unknown>): void;
+  /** Optional — when omitted, debug breadcrumbs are dropped silently. */
+  debug?(payload: Record<string, unknown>): void;
 }
 
 /** PSR-3-style no-op logger; injectable for tests. */
@@ -226,8 +228,12 @@ export class DefaultPrewarmWorker implements PrewarmWorker {
     if (this.inFlightTick !== null) {
       return this.inFlightTick;
     }
-    const promise = this.tracer
-      .trace('prewarm.tick', async () => this.runTick())
+    // Pre-flight scan + classify happens OUTSIDE the Langfuse trace so we
+    // can skip the trace entirely on idle ticks (every appointment already
+    // cached, no terminal-status evictions). This used to emit a fresh
+    // `prewarm.tick` trace + an info log on every cycle even when no
+    // patient was placed into cache, drowning real activity in the dash.
+    const promise = this.tickWithConditionalTrace()
       .finally(() => {
         this.inFlightTick = null;
       });
@@ -235,12 +241,8 @@ export class DefaultPrewarmWorker implements PrewarmWorker {
     return promise;
   }
 
-  private async runTick(): Promise<TickResult> {
+  private async tickWithConditionalTrace(): Promise<TickResult> {
     const started = Date.now();
-    let candidatesFound = 0;
-    let bundlesWarmed = 0;
-    let briefingsWarmed = 0;
-    let errors = 0;
 
     let scan: PanelScanResult;
     try {
@@ -256,10 +258,75 @@ export class DefaultPrewarmWorker implements PrewarmWorker {
       };
     }
 
+    const evictableAppointments = scan.appointments.filter((a) =>
+      isTerminalAppointment(a.status),
+    );
+    const bundleCandidates = await this.collectBundleCandidates(scan);
+    const briefingCandidates = await this.collectBriefingCandidates(scan);
+    const totalWork =
+      evictableAppointments.length +
+      bundleCandidates.length +
+      briefingCandidates.length;
+
+    if (totalWork === 0) {
+      // Nothing to evict, no cache misses — skip both the trace upload
+      // and the info log. Still run the end-of-shift sweep silently so
+      // tracked briefings whose appointments rolled off the panel get
+      // dropped from the in-memory tracking set (sweep does no LLM/FHIR
+      // work, just Redis DELs).
+      await this.endOfShiftSweepSilent(scan);
+      this.logger.debug?.({
+        event: 'prewarm.tick.idle',
+        apptsScanned: scan.appointments.length,
+        encsScanned: scan.activeEncounters.length,
+        durationMs: Date.now() - started,
+      });
+      return {
+        candidatesFound: 0,
+        bundlesWarmed: 0,
+        briefingsWarmed: 0,
+        errors: 0,
+        durationMs: Date.now() - started,
+      };
+    }
+
+    return this.tracer.trace('prewarm.tick', () =>
+      this.runWork(scan, evictableAppointments, bundleCandidates, briefingCandidates, started),
+    );
+  }
+
+  /** Run the trackedBriefings sweep without logging — used on idle ticks. */
+  private async endOfShiftSweepSilent(scan: PanelScanResult): Promise<void> {
+    const activePanel: SummaryCacheKeyParts[] = scan.appointments
+      .filter((a) => !isTerminalAppointment(a.status))
+      .map((a) => ({
+        site: this.site,
+        userId: userIdForPractitioner(a.practitionerId),
+        patientId: a.patientId,
+        appointmentId: a.id,
+      }));
+    const tracked = Array.from(this.trackedBriefings.values());
+    if (tracked.length === 0) return;
+    const sweep = await endOfShiftSweep(this.summaryCache, { activePanel, tracked });
+    for (const key of sweep.evicted) {
+      this.trackedBriefings.delete(key);
+    }
+  }
+
+  private async runWork(
+    scan: PanelScanResult,
+    evictableAppointments: AppointmentSummary[],
+    bundleCandidates: PatientId[],
+    briefingCandidates: AppointmentSummary[],
+    started: number,
+  ): Promise<TickResult> {
+    let bundlesWarmed = 0;
+    let briefingsWarmed = 0;
+    let errors = 0;
+
     // Eviction first — appointments with terminal status are dropped from
     // the candidate set AND have their Layer-2 entries cleared.
-    for (const appointment of scan.appointments) {
-      if (!isTerminalAppointment(appointment.status)) continue;
+    for (const appointment of evictableAppointments) {
       const uid = userIdForPractitioner(appointment.practitionerId);
       try {
         const cleared = await evictForAppointment(this.summaryCache, {
@@ -280,9 +347,6 @@ export class DefaultPrewarmWorker implements PrewarmWorker {
       }
     }
 
-    // Build the candidate list.
-    const bundleCandidates = await this.collectBundleCandidates(scan);
-    const briefingCandidates = this.collectBriefingCandidates(scan);
     const candidates: Candidate[] = [
       ...bundleCandidates.map<Candidate>((patientId) => ({ kind: 'bundle', patientId })),
       ...briefingCandidates.map<Candidate>((appt) => ({
@@ -291,7 +355,7 @@ export class DefaultPrewarmWorker implements PrewarmWorker {
         userId: userIdForPractitioner(appt.practitionerId),
       })),
     ];
-    candidatesFound = candidates.length;
+    const candidatesFound = candidates.length;
 
     if (candidates.length > 0) {
       const sysToken = await this.tokens.getSystemToken();
@@ -324,6 +388,18 @@ export class DefaultPrewarmWorker implements PrewarmWorker {
         });
       }
     }
+    void candidatesFound;
+    return this.completeTick(scan, started, candidatesFound, bundlesWarmed, briefingsWarmed, errors);
+  }
+
+  private async completeTick(
+    scan: PanelScanResult,
+    started: number,
+    candidatesFound: number,
+    bundlesWarmed: number,
+    briefingsWarmed: number,
+    errors: number,
+  ): Promise<TickResult> {
 
     // End-of-shift sweep: drop tracked briefings no longer in the panel.
     const activePanel: SummaryCacheKeyParts[] = scan.appointments
@@ -391,8 +467,27 @@ export class DefaultPrewarmWorker implements PrewarmWorker {
     return out;
   }
 
-  private collectBriefingCandidates(scan: PanelScanResult): AppointmentSummary[] {
-    return scan.appointments.filter((a) => !isTerminalAppointment(a.status));
+  private async collectBriefingCandidates(
+    scan: PanelScanResult,
+  ): Promise<AppointmentSummary[]> {
+    const open = scan.appointments.filter((a) => !isTerminalAppointment(a.status));
+    // Filter out appointments whose Layer-2 briefing is already cached.
+    // Without this, every tick reports `briefingsWarmed === N` for the same
+    // N appointments — warmBriefing's early return is silent, so the
+    // counters and the corresponding Langfuse trace look like real work
+    // when nothing was actually written.
+    const out: AppointmentSummary[] = [];
+    for (const appt of open) {
+      const userId = userIdForPractitioner(appt.practitionerId);
+      const cached = await this.summaryCache.get(
+        this.site,
+        userId,
+        appt.patientId,
+        appt.id,
+      );
+      if (cached === null) out.push(appt);
+    }
+    return out;
   }
 
   private async warmBundle(patientId: PatientId, token: string): Promise<void> {

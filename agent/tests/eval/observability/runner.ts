@@ -23,6 +23,7 @@ import { type ExecuteResult, judgeSelector } from '../../../src/eval/runner.ts';
 import { MockTracer } from '../../../src/fixtures/mocks/mock-tracer.ts';
 import { currentSpan, withSpan } from '../../../src/observability/context.ts';
 import {
+  summarizeForGeneration,
   wrapAnthropicMessages,
   type AnthropicCreateParams,
   type AnthropicMessage,
@@ -181,8 +182,26 @@ async function execute(rawInput: unknown): Promise<unknown | ExecuteResult> {
       cacheWriteTokens,
     });
 
+    // Wrapper is now a pass-through; recording is the caller's job. Mirror
+    // what the orchestrator does (summarize the call, record the generation)
+    // so the eval still validates the end-to-end recording surface.
     const wrapped = wrapAnthropicMessages(stub, tracer);
-    await wrapped({ model, messages });
+    const params = { model, messages };
+    const response = await wrapped(params);
+    const summary = summarizeForGeneration(params, response);
+    tracer.recordGeneration({
+      model,
+      input: summary.input,
+      output: summary.output,
+      inputTokens: response.usage.input_tokens,
+      outputTokens: response.usage.output_tokens,
+      ...(response.usage.cache_read_input_tokens !== undefined
+        ? { cacheReadTokens: response.usage.cache_read_input_tokens }
+        : {}),
+      ...(response.usage.cache_creation_input_tokens !== undefined
+        ? { cacheWriteTokens: response.usage.cache_creation_input_tokens }
+        : {}),
+    });
 
     const gen = tracer.generations[0];
     return {

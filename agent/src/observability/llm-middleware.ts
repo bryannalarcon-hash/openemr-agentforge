@@ -1,13 +1,25 @@
 /**
- * Anthropic SDK middleware for observability. Wraps `messages.create` calls
- * to record each invocation as a Langfuse generation with model, scrubbed
- * input/output, and token counts (including prompt-cache accounting).
+ * Anthropic SDK middleware shim. Originally this wrapper auto-recorded
+ * each `messages.create` call as a leaf Langfuse generation. That
+ * shape doesn't allow the LLM call's resulting tool dispatches to nest
+ * under the generation — they end up as siblings under the
+ * surrounding span instead.
  *
- * Usage: instead of calling `client.messages.create(params)` directly,
- * call `wrapAnthropicMessages(client.messages, tracer)(params)`.
+ * The wrapper is now a pass-through. Callers that want a generation
+ * observation are responsible for emitting one explicitly:
  *
- * The wrapper is deliberately NOT applied via monkey-patching the SDK — the
- * orchestrator calls it explicitly to keep the dependency boundary visible.
+ *   - `tracer.generationFrame(args, fn)` — opens a generation, runs
+ *     `fn` in its scope (so spans created inside auto-nest under the
+ *     generation), then closes it. Use when subsequent work like
+ *     tool dispatch or verification should be tied to this LLM call.
+ *
+ *   - `tracer.recordGeneration(args)` — records a leaf generation,
+ *     no children. Use when the LLM call has no subsequent work
+ *     (e.g., the verifier judge).
+ *
+ * The wrapper still exposes the structural Anthropic types and the
+ * helper `summarizeForGeneration` callers use to build the PHI-safe
+ * `{ input, output }` summary for either recording API.
  *
  * @package   AgentForge
  */
@@ -53,69 +65,79 @@ export interface AnthropicMessages {
 }
 
 // ---------------------------------------------------------------------------
-// Wrapper
+// PHI-safe summary builder (shared by wrapper, generationFrame callers, and
+// recordGeneration callers — system prompt + raw messages are PHI; we ship a
+// shape summary instead).
+// ---------------------------------------------------------------------------
+
+export interface GenerationInputSummary {
+  systemChars: number;
+  messageCount: number;
+}
+
+export interface GenerationOutputSummary {
+  blockCount: number;
+  blockTypes: string[];
+  toolCalls: string[];
+  textChars: number;
+  stopReason: string | null;
+}
+
+/**
+ * Build the PHI-safe `{ input, output }` shape summary that gets attached
+ * to a Langfuse generation observation. The summary intentionally drops
+ * raw message text and system-prompt content (PHI) and keeps only
+ * structural fields (counts, block types, tool names from a closed enum).
+ */
+export function summarizeForGeneration(
+  params: AnthropicCreateParams,
+  response: AnthropicMessage,
+): { input: GenerationInputSummary; output: GenerationOutputSummary } {
+  const systemLen = typeof params.system === 'string'
+    ? params.system.length
+    : Array.isArray(params.system)
+      ? params.system.reduce((sum, b) => sum + (typeof b.text === 'string' ? b.text.length : 0), 0)
+      : 0;
+  const blockTypes = response.content.map((b) => b.type);
+  const toolCalls = response.content
+    .filter((b) => b.type === 'tool_use')
+    .map((b) => (b as unknown as { name: string }).name);
+  const textLen = response.content
+    .filter((b) => b.type === 'text')
+    .reduce((sum, b) => sum + (typeof b.text === 'string' ? b.text.length : 0), 0);
+  return {
+    input: { systemChars: systemLen, messageCount: params.messages.length },
+    output: {
+      blockCount: response.content.length,
+      blockTypes,
+      toolCalls,
+      textChars: textLen,
+      stopReason: response.stop_reason,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Wrapper (pass-through)
 // ---------------------------------------------------------------------------
 
 /**
- * Returns a decorated `messages.create` function that records every call as a
- * Langfuse generation on the provided `tracer`. Input and output are passed
- * through the tracer's scrubber (via `recordGeneration`, which itself calls
- * `scrubPayload`).
+ * Pass-through wrapper around `messages.create`. Previously auto-recorded a
+ * leaf generation on every call; that shape forced tool dispatches to
+ * appear as siblings of the LLM call instead of nested under it. Recording
+ * is now the caller's responsibility — see `summarizeForGeneration` plus
+ * `tracer.generationFrame` (for nesting) or `tracer.recordGeneration`
+ * (leaf).
  *
  * @param messages - The `client.messages` object from `@anthropic-ai/sdk`.
- * @param tracer   - An `LlmTracer` (real Langfuse or NoOp).
+ * @param _tracer  - Reserved for future per-call instrumentation (kept on
+ *                   the signature to avoid downstream churn at every call site).
  * @returns A function with the same signature as `messages.create`.
  */
 export function wrapAnthropicMessages(
   messages: AnthropicMessages,
-  tracer: LlmTracer,
+  _tracer: LlmTracer,
 ): (params: AnthropicCreateParams) => Promise<AnthropicMessage> {
-  return async (params: AnthropicCreateParams): Promise<AnthropicMessage> => {
-    // Stamp before issuing the call so the generation row in Langfuse shows
-    // real LLM latency (not the ~0ms it'd show using only endTime).
-    const startTime = new Date();
-    const response = await messages.create(params);
-
-    const usage = response.usage;
-    // Pass a PHI-safe SUMMARY of input/output to the tracer instead of raw
-    // payloads. The system prompt + assistant messages contain patient
-    // names, MRNs, DOBs, allergies — anything we forward becomes a PHI
-    // disclosure to the observability backend. Shape info (message count,
-    // block types, tool names from a closed enum) is enough to debug the
-    // call structure without leaking the content.
-    const systemLen = typeof params.system === 'string'
-      ? params.system.length
-      : Array.isArray(params.system)
-        ? params.system.reduce((sum, b) => sum + (typeof b.text === 'string' ? b.text.length : 0), 0)
-        : 0;
-    const blockTypes = response.content.map((b) => b.type);
-    const toolCalls = response.content
-      .filter((b) => b.type === 'tool_use')
-      .map((b) => (b as unknown as { name: string }).name);
-    const textLen = response.content
-      .filter((b) => b.type === 'text')
-      .reduce((sum, b) => sum + (typeof b.text === 'string' ? b.text.length : 0), 0);
-
-    tracer.recordGeneration({
-      model: params.model,
-      input: {
-        systemChars: systemLen,
-        messageCount: params.messages.length,
-      },
-      output: {
-        blockCount: response.content.length,
-        blockTypes,
-        toolCalls,
-        textChars: textLen,
-        stopReason: response.stop_reason,
-      },
-      inputTokens: usage.input_tokens,
-      outputTokens: usage.output_tokens,
-      cacheReadTokens: usage.cache_read_input_tokens,
-      cacheWriteTokens: usage.cache_creation_input_tokens,
-      startTime,
-    });
-
-    return response;
-  };
+  return (params: AnthropicCreateParams): Promise<AnthropicMessage> =>
+    messages.create(params);
 }

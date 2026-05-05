@@ -388,20 +388,23 @@ export function wrapValidatorWithTracing(
   authMethod: 'introspect' | 'local-jwt' | 'hmac',
 ): ValidateToken {
   return async (bearer: string) => {
-    const span = tracer.startSpan('auth.validate', { authMethod });
-    const start = Date.now();
-    try {
-      const principal = await inner(bearer);
-      span.setAttribute('durationMs', Date.now() - start);
-      span.setStatus('ok');
-      return principal;
-    } catch (err) {
-      span.setAttribute('durationMs', Date.now() - start);
-      span.setStatus('error', err instanceof Error ? err.message : 'auth_failed');
-      throw err;
-    } finally {
-      span.end();
-    }
+    return tracer.span(
+      'auth.validate',
+      async (span) => {
+        const start = Date.now();
+        try {
+          const principal = await inner(bearer);
+          span.setAttribute('durationMs', Date.now() - start);
+          span.setStatus('ok');
+          return principal;
+        } catch (err) {
+          span.setAttribute('durationMs', Date.now() - start);
+          span.setStatus('error', err instanceof Error ? err.message : 'auth_failed');
+          throw err;
+        }
+      },
+      { authMethod },
+    );
   };
 }
 
@@ -506,7 +509,15 @@ export function buildLocalJwtValidator(args: {
     // which port the agent talks to. We log a mismatch but don't reject — the
     // trust boundary is already the local machine.
     const iss = typeof payload['iss'] === 'string' ? payload['iss'] : '';
-    if (iss !== args.expectedIssuer && process.env['DEBUG_AUTH']) {
+    // PHI/log hygiene: only emit the iss-mismatch debug line when explicitly
+    // opted-in AND not in production. Issuer values can leak deployment
+    // topology but not patient data; still, gating prevents accidental
+    // production logging of any auth diagnostics.
+    if (
+      iss !== args.expectedIssuer &&
+      process.env['DEBUG_AUTH'] === '1' &&
+      process.env['NODE_ENV'] !== 'production'
+    ) {
       // eslint-disable-next-line no-console
       console.warn(`[auth] dev-bypass: iss=${iss} expected=${args.expectedIssuer}`);
     }

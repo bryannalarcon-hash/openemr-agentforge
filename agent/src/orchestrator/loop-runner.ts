@@ -42,6 +42,7 @@ import type {
   AnthropicMessage,
   AnthropicMessages,
 } from '../observability/llm-middleware.ts';
+import { summarizeForGeneration } from '../observability/llm-middleware.ts';
 import { hashCall } from '../tools/loop-guard.ts';
 
 import { refreshOn401, type TokenRefreshHooks } from './refresh-token.ts';
@@ -81,7 +82,7 @@ export interface LoopRunnerInputs {
    * `tool.<name>` span so the Langfuse waterfall shows tool latency next
    * to the LLM generations they fall between.
    */
-  readonly tracer?: import('../types/observability.ts').Tracer;
+  readonly tracer?: import('../types/observability.ts').LlmTracer;
 }
 
 interface ToolCallTurn {
@@ -273,57 +274,99 @@ export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<Orchest
       tools: toolDefs,
     };
 
-    let response: AnthropicMessage;
-    try {
-      response = await anthropic.create(params);
-    } catch (err) {
-      yield { type: 'stop', reason: `llm_call_failed:${err instanceof Error ? err.message : String(err)}` };
+    // One round = one orchestrator.turn span. The LLM generation and any
+    // tool spans that result from its tool_use blocks all nest under this
+    // span, giving the Langfuse waterfall a per-turn group instead of a
+    // flat list under the request trace. Yields happen AFTER the span
+    // ends because async generators can't yield from inside an async fn
+    // passed to tracer.span; the work is done inside, events are
+    // collected on the result, and the generator emits them next.
+    type TurnExec =
+      | { kind: 'llm-error'; message: string }
+      | { kind: 'ok'; response: AnthropicMessage; submitted: ProcessToolUsesResult };
+
+    const runOneTurn = async (): Promise<TurnExec> => {
+      const startTime = new Date();
+      let response: AnthropicMessage;
+      try {
+        response = await anthropic.create(params);
+      } catch (err) {
+        return {
+          kind: 'llm-error',
+          message: err instanceof Error ? err.message : String(err),
+        };
+      }
+      const blocks = asContentBlocks(response);
+      state.messages.push({
+        role: 'assistant',
+        content: blocks,
+        timestamp: nowIso(),
+      });
+      state.lastActivityAt = nowIso();
+
+      // Open a generation frame around tool dispatch so each tool span auto-
+      // nests under the generation that emitted it. The frame's args carry
+      // the PHI-safe summary plus token usage; tools dispatched inside fn
+      // become children of the generation in the Langfuse waterfall.
+      const dispatch = (): Promise<ProcessToolUsesResult> =>
+        processToolUses(blocks, {
+          registry,
+          toolContext,
+          guard,
+          state,
+          revisionAttempted,
+          opts,
+          tokenRefresh: inputs.tokenRefresh,
+          ...(inputs.tracer ? { tracer: inputs.tracer } : {}),
+        });
+
+      let submitted: ProcessToolUsesResult;
+      if (inputs.tracer) {
+        const summary = summarizeForGeneration(params, response);
+        submitted = await inputs.tracer.generationFrame(
+          {
+            name: 'llm-call',
+            model: params.model,
+            input: summary.input,
+            output: summary.output,
+            inputTokens: response.usage.input_tokens,
+            outputTokens: response.usage.output_tokens,
+            ...(response.usage.cache_read_input_tokens !== undefined
+              ? { cacheReadTokens: response.usage.cache_read_input_tokens }
+              : {}),
+            ...(response.usage.cache_creation_input_tokens !== undefined
+              ? { cacheWriteTokens: response.usage.cache_creation_input_tokens }
+              : {}),
+            startTime,
+          },
+          dispatch,
+        );
+      } else {
+        submitted = await dispatch();
+      }
+      return { kind: 'ok', response, submitted };
+    };
+
+    const turn: TurnExec = inputs.tracer
+      ? await inputs.tracer.span('orchestrator.turn', runOneTurn, { round })
+      : await runOneTurn();
+
+    if (turn.kind === 'llm-error') {
+      yield { type: 'stop', reason: `llm_call_failed:${turn.message}` };
       return;
     }
 
-    const blocks = asContentBlocks(response);
-    state.messages.push({
-      role: 'assistant',
-      content: blocks,
-      timestamp: nowIso(),
-    });
-    state.lastActivityAt = nowIso();
+    const { response, submitted } = turn;
+    yield* submitted.events;
 
     // Stop reason #3: max_tokens.
     if (response.stop_reason === 'max_tokens') {
-      // Still attempt to surface any final answer in this turn before
-      // bailing — but if there isn't one, terminate per §4.11 #3.
-      const submitted = await processToolUses(blocks, {
-        registry,
-        toolContext,
-        guard,
-        state,
-        revisionAttempted,
-        opts,
-        tokenRefresh: inputs.tokenRefresh,
-        ...(inputs.tracer ? { tracer: inputs.tracer } : {}),
-      });
-      yield* submitted.events;
-      if (submitted.terminate) {
-        if (submitted.finalAnswer) yield { type: 'final', answer: submitted.finalAnswer };
-        yield { type: 'stop', reason: 'max_tokens' };
-        return;
+      if (submitted.terminate && submitted.finalAnswer) {
+        yield { type: 'final', answer: submitted.finalAnswer };
       }
       yield { type: 'stop', reason: 'max_tokens' };
       return;
     }
-
-    const submitted = await processToolUses(blocks, {
-      registry,
-      toolContext,
-      guard,
-      state,
-      revisionAttempted,
-      opts,
-      tokenRefresh: inputs.tokenRefresh,
-      ...(inputs.tracer ? { tracer: inputs.tracer } : {}),
-    });
-    yield* submitted.events;
 
     // Hard termination from a tool failure / loop-guard event:
     if (submitted.terminate) {
@@ -428,7 +471,7 @@ interface ProcessToolUsesContext {
   readonly revisionAttempted: boolean;
   readonly opts: { disableSoftRepetitionInjection: boolean };
   readonly tokenRefresh?: TokenRefreshHooks;
-  readonly tracer?: import('../types/observability.ts').Tracer;
+  readonly tracer?: import('../types/observability.ts').LlmTracer;
 }
 
 interface ProcessToolUsesResult {
@@ -610,12 +653,6 @@ async function executeTool(
     };
   }
 
-  // Wrap the dispatch in a tool span so the Langfuse waterfall shows each
-  // tool call next to the LLM generations it sits between. Span name uses
-  // the tool name (already in SAFE_KEYS as `toolName`); inputs/outputs are
-  // intentionally omitted because tool I/O frequently contains PHI.
-  const span = ctx.tracer?.startSpan(`tool.${turn.name}`, { toolName: turn.name });
-
   const dispatch = async (): Promise<ToolResult> => {
     try {
       return await handler.execute(turn.input, ctx.toolContext);
@@ -627,33 +664,51 @@ async function executeTool(
     }
   };
 
-  let result: ToolResult;
-  try {
-    if (ctx.tokenRefresh) {
-      result = await refreshOn401(dispatch, ctx.tokenRefresh);
-    } else {
-      result = await dispatch();
+  // Wrap the dispatch in a tool span so the Langfuse waterfall shows each
+  // tool call next to the LLM generations it sits between, and so any
+  // FHIR / cache spans created inside `handler.execute` nest under this
+  // tool span via AsyncLocalStorage. Span name uses the tool name (already
+  // in SAFE_KEYS as `toolName`); inputs/outputs are intentionally omitted
+  // because tool I/O frequently contains PHI.
+  const runWithSpan = async (): Promise<ToolResult> => {
+    let result: ToolResult;
+    try {
+      if (ctx.tokenRefresh) {
+        result = await refreshOn401(dispatch, ctx.tokenRefresh);
+      } else {
+        result = await dispatch();
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      result = { status: 'error', error: `upstream:${message}` };
     }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    result = { status: 'error', error: `upstream:${message}` };
-  }
+    return result;
+  };
 
-  const durationMs = Date.now() - startedAt;
-  if (span !== undefined) {
-    span.setAttribute('durationMs', durationMs);
-    if (isErroredResult(result)) {
-      span.setStatus('error', `tool_${turn.name}_failed`);
-    } else {
-      span.setStatus('ok');
-    }
-    span.end();
+  let result: ToolResult;
+  if (ctx.tracer !== undefined) {
+    result = await ctx.tracer.span(
+      `tool.${turn.name}`,
+      async (span) => {
+        const r = await runWithSpan();
+        span.setAttribute('durationMs', Date.now() - startedAt);
+        if (isErroredResult(r)) {
+          span.setStatus('error', `tool_${turn.name}_failed`);
+        } else {
+          span.setStatus('ok');
+        }
+        return r;
+      },
+      { toolName: turn.name },
+    );
+  } else {
+    result = await runWithSpan();
   }
 
   return {
     turn,
     result,
     errored: isErroredResult(result),
-    durationMs,
+    durationMs: Date.now() - startedAt,
   };
 }

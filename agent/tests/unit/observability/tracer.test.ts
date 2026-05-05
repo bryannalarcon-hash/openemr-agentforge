@@ -73,6 +73,126 @@ describe('MockTracer.trace — nested spans', () => {
     assert.ok(names.includes('parent'), 'parent span missing');
     assert.ok(names.includes('child'), 'child span missing');
   });
+
+  it('child span records parentName when nested inside trace()', async () => {
+    const tracer = new MockTracer();
+    await tracer.trace('outer', async () => {
+      await tracer.trace('inner', async () => 'r');
+    });
+    const inner = tracer.spans.find((s) => s.name === 'inner')!;
+    assert.equal(inner.parentName, 'outer', 'inner.parentName should point at outer');
+    const outer = tracer.spans.find((s) => s.name === 'outer')!;
+    assert.equal(outer.parentName, undefined, 'top-level trace has no parent');
+  });
+});
+
+describe('MockTracer.span — auto-nesting', () => {
+  it('span() inside span() records parentName', async () => {
+    const tracer = new MockTracer();
+    await tracer.trace('root', async () => {
+      await tracer.span('tool.fhir', async () => {
+        await tracer.span('fhir.Patient', async () => 'ok');
+      });
+    });
+    const fhirPatient = tracer.spans.find((s) => s.name === 'fhir.Patient')!;
+    const toolFhir = tracer.spans.find((s) => s.name === 'tool.fhir')!;
+    assert.equal(fhirPatient.parentName, 'tool.fhir', 'fhir.Patient should nest under tool.fhir');
+    assert.equal(toolFhir.parentName, 'root', 'tool.fhir should nest under root');
+  });
+
+  it('startSpan() inside span() records parentName via async-local context', async () => {
+    const tracer = new MockTracer();
+    await tracer.trace('root', async () => {
+      await tracer.span('parent-via-span', async () => {
+        const child = tracer.startSpan('child-via-startSpan');
+        child.setStatus('ok');
+        child.end();
+      });
+    });
+    const child = tracer.spans.find((s) => s.name === 'child-via-startSpan')!;
+    assert.equal(child.parentName, 'parent-via-span',
+      'startSpan should auto-nest under enclosing span');
+  });
+
+  it('span() auto-ends on success without forcing status to ok', async () => {
+    const tracer = new MockTracer();
+    await tracer.span('p', async (span) => {
+      // caller deliberately leaves status unset — span() must NOT clobber.
+      void span;
+    });
+    const span = tracer.spans[0]!;
+    assert.ok(span.ended, 'span must be ended');
+    assert.equal(span.status, 'unset',
+      'span() must not auto-set ok; callers manage their own success status');
+  });
+
+  it('span() auto-ends and sets error on throw', async () => {
+    const tracer = new MockTracer();
+    await assert.rejects(
+      () => tracer.span('p', async () => { throw new Error('explode'); }),
+      /explode/,
+    );
+    const span = tracer.spans[0]!;
+    assert.ok(span.ended);
+    assert.equal(span.status, 'error');
+    assert.equal(span.statusMessage, 'explode');
+  });
+
+  it('respects explicit setStatus inside fn (verifier-style verify-fail)', async () => {
+    const tracer = new MockTracer();
+    await tracer.span('verify.class-b', async (span) => {
+      span.setStatus('error', 'verify-fail:paraphrase');
+    });
+    const span = tracer.spans[0]!;
+    assert.equal(span.status, 'error');
+    assert.equal(span.statusMessage, 'verify-fail:paraphrase');
+  });
+});
+
+describe('MockTracer — startChild explicit parent', () => {
+  it('startChild creates a child of the receiver regardless of context', async () => {
+    const tracer = new MockTracer();
+    let outerSpan: import('../../../src/types/observability.ts').Span | undefined;
+    await tracer.span('outer', async (span) => {
+      outerSpan = span;
+    });
+    // outer has now ended; create a child anyway via the held reference.
+    const grandchild = outerSpan!.startChild('outer.child');
+    grandchild.end();
+    const recorded = tracer.spans.find((s) => s.name === 'outer.child')!;
+    assert.equal(recorded.parentName, 'outer');
+  });
+});
+
+describe('MockTracer.recordGeneration — nesting', () => {
+  it('records parentName when called inside a span', async () => {
+    const tracer = new MockTracer();
+    await tracer.trace('root', async () => {
+      await tracer.span('verify.class-b.batch', async () => {
+        tracer.recordGeneration({
+          model: 'haiku',
+          input: 'p',
+          output: 'r',
+          inputTokens: 10,
+          outputTokens: 5,
+        });
+      });
+    });
+    assert.equal(tracer.generations.length, 1);
+    assert.equal(tracer.generations[0]!.parentName, 'verify.class-b.batch');
+  });
+
+  it('records no parentName when called outside any span', () => {
+    const tracer = new MockTracer();
+    tracer.recordGeneration({
+      model: 'haiku',
+      input: 'p',
+      output: 'r',
+      inputTokens: 1,
+      outputTokens: 1,
+    });
+    assert.equal(tracer.generations[0]!.parentName, undefined);
+  });
 });
 
 describe('MockTracer.startSpan — attribute set', () => {

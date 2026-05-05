@@ -11,7 +11,16 @@ import type { FhirClient } from './fhir-client.ts';
 import type { PatientId, UserId } from './ids.ts';
 import type { KnowledgeAssets } from './knowledge.ts';
 
-export type ClaimClass = 'class-a-direct' | 'class-b-derived' | 'class-c-rule';
+export type ClaimClass =
+  | 'class-a-direct'
+  | 'class-b-derived'
+  | 'class-c-rule'
+  /** W2: claim cited from an extracted document fact (verify against
+   *  the persisted OpenEMR row joined with bbox/quote, then judge). */
+  | 'class-document'
+  /** W2: claim cited from a RAG-retrieved guideline chunk (re-fetch the
+   *  chunk by id, then judge that the claim is supported by the chunk). */
+  | 'class-guideline';
 
 export interface ClaimVerification {
   citation: Citation;

@@ -104,22 +104,26 @@ export class OpenEmrFhirClient implements FhirClient {
     fn: () => Promise<T>,
   ): Promise<T> {
     if (this.tracer === undefined) return fn();
-    const span = this.tracer.startSpan(`fhir.${resourceType}`, {
-      resourceType,
-    });
-    const start = Date.now();
-    try {
-      const result = await fn();
-      span.setAttribute('durationMs', Date.now() - start);
-      span.setStatus('ok');
-      return result;
-    } catch (err) {
-      span.setAttribute('durationMs', Date.now() - start);
-      span.setStatus('error', err instanceof Error ? err.message : 'fhir_fetch_failed');
-      throw err;
-    } finally {
-      span.end();
-    }
+    return this.tracer.span(
+      `fhir.${resourceType}`,
+      async (span) => {
+        const start = Date.now();
+        try {
+          const result = await fn();
+          span.setAttribute('durationMs', Date.now() - start);
+          span.setStatus('ok');
+          return result;
+        } catch (err) {
+          span.setAttribute('durationMs', Date.now() - start);
+          // tracer.span auto-records 'error' from the thrown message; set our
+          // domain-specific message (some non-Error throws fall back to a
+          // generic label) before rethrowing for cleaner UI text.
+          span.setStatus('error', err instanceof Error ? err.message : 'fhir_fetch_failed');
+          throw err;
+        }
+      },
+      { resourceType },
+    );
   }
 
   /**

@@ -353,6 +353,7 @@ export class DefaultOrchestrator implements Orchestrator {
         judgeLlm: this.deps.judgeLlm,
         fhir: this.deps.fhir,
         knowledge: this.deps.knowledge,
+        tracer: this.deps.tracer,
       },
       {
         bundle,

@@ -100,32 +100,33 @@ export class DefaultVerifier implements Verifier {
     fn: () => Promise<ClaimVerification>,
   ): Promise<ClaimVerification> {
     if (this.tracer === undefined) return fn();
-    const span = this.tracer.startSpan(`verify.class-${verifierClass.toLowerCase()}`, {
-      verifierClass,
-    });
-    const start = this.now();
-    try {
-      const result = await fn();
-      span.setAttribute('durationMs', this.now() - start);
-      span.setAttribute('verificationPass', result.pass);
-      // Surface failures as orange in the Langfuse waterfall (not red,
-      // because a class-A failure is a verifier rejecting an unverifiable
-      // claim — that's the verifier doing its job, not an internal error).
-      if (result.pass) {
-        span.setStatus('ok');
-      } else {
-        span.setStatus('error', `verify-fail:${result.reason ?? 'unknown'}`);
-      }
-      return result;
-    } catch (err) {
-      // Real internal error — verifier itself crashed, not a claim being
-      // rejected. Distinct from a normal verify-fail.
-      span.setAttribute('durationMs', this.now() - start);
-      span.setStatus('error', err instanceof Error ? err.message : 'verify_failed');
-      throw err;
-    } finally {
-      span.end();
-    }
+    return this.tracer.span(
+      `verify.class-${verifierClass.toLowerCase()}`,
+      async (span) => {
+        const start = this.now();
+        try {
+          const result = await fn();
+          span.setAttribute('durationMs', this.now() - start);
+          span.setAttribute('verificationPass', result.pass);
+          // Surface failures as orange in the Langfuse waterfall (not red,
+          // because a class-A failure is a verifier rejecting an unverifiable
+          // claim — that's the verifier doing its job, not an internal error).
+          if (result.pass) {
+            span.setStatus('ok');
+          } else {
+            span.setStatus('error', `verify-fail:${result.reason ?? 'unknown'}`);
+          }
+          return result;
+        } catch (err) {
+          // Real internal error — verifier itself crashed, not a claim being
+          // rejected. Distinct from a normal verify-fail.
+          span.setAttribute('durationMs', this.now() - start);
+          span.setStatus('error', err instanceof Error ? err.message : 'verify_failed');
+          throw err;
+        }
+      },
+      { verifierClass },
+    );
   }
 
   async verify(answer: FinalAnswer, ctx: VerificationContext): Promise<VerificationResult> {
@@ -233,39 +234,39 @@ export class DefaultVerifier implements Verifier {
   /**
    * Wrap the batched Class B dispatch in a single span. Reports
    * batchSize, pass count, and durationMs. The judge LLM call(s) made
-   * inside attach to the trace via AsyncLocalStorage — they appear as
-   * sibling generations in Langfuse, not as descendants of this span.
+   * inside nest under this span via AsyncLocalStorage so the Langfuse
+   * waterfall renders judge generations as descendants, not siblings.
    */
   private async withClassBBatchSpan(
     batchSize: number,
     fn: () => Promise<ClaimVerification[]>,
   ): Promise<ClaimVerification[]> {
     if (this.tracer === undefined) return fn();
-    const span = this.tracer.startSpan('verify.class-b.batch', {
-      verifierClass: 'B',
-      batchSize,
-    });
-    const startMs = this.now();
-    try {
-      const verdicts = await fn();
-      const passCount = verdicts.filter((v) => v.pass).length;
-      span.setAttribute('durationMs', this.now() - startMs);
-      span.setAttribute('passCount', passCount);
-      span.setAttribute('failCount', verdicts.length - passCount);
-      span.setAttribute('verificationPass', passCount === verdicts.length);
-      if (passCount === verdicts.length) {
-        span.setStatus('ok');
-      } else {
-        span.setStatus('error', `verify-fail:${verdicts.length - passCount}-of-${verdicts.length}`);
-      }
-      return verdicts;
-    } catch (err) {
-      span.setAttribute('durationMs', this.now() - startMs);
-      span.setStatus('error', err instanceof Error ? err.message : 'verify_failed');
-      throw err;
-    } finally {
-      span.end();
-    }
+    return this.tracer.span(
+      'verify.class-b.batch',
+      async (span) => {
+        const startMs = this.now();
+        try {
+          const verdicts = await fn();
+          const passCount = verdicts.filter((v) => v.pass).length;
+          span.setAttribute('durationMs', this.now() - startMs);
+          span.setAttribute('passCount', passCount);
+          span.setAttribute('failCount', verdicts.length - passCount);
+          span.setAttribute('verificationPass', passCount === verdicts.length);
+          if (passCount === verdicts.length) {
+            span.setStatus('ok');
+          } else {
+            span.setStatus('error', `verify-fail:${verdicts.length - passCount}-of-${verdicts.length}`);
+          }
+          return verdicts;
+        } catch (err) {
+          span.setAttribute('durationMs', this.now() - startMs);
+          span.setStatus('error', err instanceof Error ? err.message : 'verify_failed');
+          throw err;
+        }
+      },
+      { verifierClass: 'B', batchSize },
+    );
   }
 }
 
