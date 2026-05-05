@@ -15,7 +15,7 @@
 #   "we will introduce a small regression and confirm your CI gate fails."
 
 default:
-  image: node:20-alpine
+  image: node:22-alpine
   cache:
     key:
       files:
