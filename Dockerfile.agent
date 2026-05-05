@@ -27,7 +27,7 @@ WORKDIR /build
 COPY agent/package.json agent/package-lock.json ./
 
 # Install ALL dependencies (dev deps needed for tsc).
-RUN npm ci --include=dev
+RUN npm ci --include=dev --legacy-peer-deps
 
 
 # ─── Stage 2: build ──────────────────────────────────────────────────────────
@@ -56,7 +56,7 @@ WORKDIR /app
 
 # Copy only production node_modules (re-install from lockfile, no devDeps).
 COPY agent/package.json agent/package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --legacy-peer-deps
 
 # Copy compiled output from build stage.
 COPY --from=build /build/dist ./dist

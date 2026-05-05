@@ -631,3 +631,75 @@ relevant cliffs:
   so adding agent replicas doesn't multiply FHIR + LLM load by N.
 - ~10K concurrent: read-replica routing for OpenEMR's MariaDB. The agent
   itself doesn't talk to MariaDB so this is purely an OpenEMR concern.
+
+---
+
+## Week 2 additions (Wave 5)
+
+The W2 build adds three new infra surfaces. None require a new Railway
+*service*; all reuse existing ones (Postgres for pgvector, the agent
+container for new HTTP routes, OpenEMR's MariaDB for the
+`pending_extraction` lifecycle table).
+
+### New env vars (set on the agent service)
+
+| Var | Required | Default | Source |
+|---|---|---|---|
+| `VOYAGE_API_KEY` | yes | — | voyageai.com |
+| `VOYAGE_MODEL` | no | `voyage-3-lite` | — |
+| `COHERE_API_KEY` | recommended (identity-rerank fallback otherwise) | — | dashboard.cohere.com |
+| `COHERE_RERANK_MODEL` | no | `rerank-english-v3.0` | — |
+| `RAG_PG_URL` | yes | — | reuse the Langfuse Postgres host; create a separate `rag` database |
+| `RAG_INDEX_VERSION` | yes | `1` | bump to invalidate the chunk store |
+| `EXTRACT_VLM_MODEL` | no | `claude-haiku-4-5-20251001` | — |
+| `EXTRACT_TIMEOUT_MS` | no | `30000` | — |
+| `CONV_EXTRACTION_TTL_SEC` | no | `86400` | — |
+
+Full env runbook: [`agent/.env.example`](../agent/.env.example).
+
+### One-time DDL (run during the W2 deployment)
+
+```bash
+# pgvector schema on the existing Postgres (separate db, e.g. `rag`)
+psql -d $RAG_PG_URL -f agent/scripts/sql/rag-init.sql
+
+# pending_extraction table on OpenEMR's MariaDB
+mysql -u openemr -p openemr < agent/scripts/sql/pending-extraction-init.sql
+```
+
+### One-shot Railway job — corpus indexer
+
+After the agent service is up:
+
+```bash
+railway run --service agent \
+  node --experimental-strip-types agent/scripts/rag-build.ts
+```
+
+The script is idempotent (chunk_id-keyed upsert). Re-run any time you
+edit `agent/rag/corpus/*.md` and bump `RAG_INDEX_VERSION`.
+
+### Dockerfile.agent
+
+The Wave 5 commit updates `Dockerfile.agent` to install the new deps
+with `npm ci --legacy-peer-deps` (langfuse-langchain has a peer-dep
+constraint on `langchain<0.4.0`; the resolution is safe but npm strict
+mode rejects it).
+
+### CI gate
+
+The `.github/workflows/agent-eval.yml` workflow runs the 50-case eval
+gate on every PR that touches `agent/**`. CI artifacts include the gate
+report on failure. The job runs in ~3 minutes against pre-recorded
+traces (no live LLM calls; deterministic and free).
+
+### Rollout backlog (post-deploy)
+
+* Wire the dual-tracer pattern into `/chat`: open a Langfuse trace via
+  the existing custom tracer, pass `metadata.langfuseTraceId` into
+  `graph.invoke({ callbacks: [new LangfuseCallbackHandler({...})], metadata })`
+  so graph spans nest under the HTTP envelope.
+* Implement `accept_db` service-side writes (per-doc-type write logic
+  via `ProcedureService` / `ConditionService` / `PrescriptionService` /
+  `patient_data`).
+* Re-record eval traces against the live agent and bump baseline.json.

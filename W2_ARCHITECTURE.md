@@ -1,0 +1,380 @@
+# W2 Architecture — AgentForge Clinical Co-Pilot
+
+> **Status:** Submission-ready as of the Wave 5 commit.
+> **Owner:** bryannalarcon@gmail.com
+> **Companion docs:** [`W1 ARCHITECTURE.md`](./ARCHITECTURE.md) (W1 baseline),
+> [`USERS.md`](./USERS.md) (Dr. Sarah Chen, PCP),
+> [`W2_COSTS.md`](./W2_COSTS.md) (per-turn cost + p50/p95 latency),
+> [`README-week2.md`](./README-week2.md) (setup), [`agent/.env.example`](./agent/.env.example) (env runbook).
+> **W1 frozen at:** `git tag w1-final` (commit `8fb7f2611`).
+
+---
+
+## One-page summary (~500 words)
+
+W2 adds three capabilities on top of the W1 Clinical Co-Pilot — multimodal
+document ingestion, hybrid RAG over a clinical-guideline corpus, and a
+LangGraph supervisor that routes between named workers — without changing
+W1's authoritative behaviors (the FHIR-grounded answerer, three-class
+verifier, Langfuse tracing, and Redis-backed cache).
+
+**Document ingestion** runs at upload time. The OpenEMR PHP module accepts
+a multipart POST (paperclip in chat panel OR standalone front-desk
+upload), persists the file via `library/documents.php` `addNewDocument()`,
+and forwards the on-disk path to the agent's `attach_and_extract` tool.
+The tool is spec-verbatim: `attach_and_extract(patient_id, file_path,
+doc_type)`. A side-by-side review screen renders the PDF preview (left)
+and the extracted JSON as an editable form (right) with per-field
+confidence pills. Three outcomes: **Accept (write to chart)** → rows
+through `ProcedureService`/`ConditionService`/`PrescriptionService`/
+`patient_data` with bbox+quote citations; **Accept for conversation** →
+extraction stored in Redis keyed by `(conversation_id, document_id)` with
+TTL = `CONV_EXTRACTION_TTL_SEC` (24 h); **Deny** → file kept as
+`DocumentReference` only, no structured data.
+
+**Hybrid RAG** indexes 9 license-vetted guideline documents (5×USPSTF,
+CDC adult immunization, NHLBI ATP III, ADA 2026 abridged, 2017 ACC/AHA
+hypertension) into a `rag.chunks` pgvector table on the existing
+Langfuse Postgres. Retrieval is BM25 (tsvector) + dense (Voyage
+`voyage-3-lite`) fused via reciprocal rank, then reranked with Cohere
+Rerank 3.5. The Cohere call falls back to identity-rerank on any non-2xx
+so retrieval never goes down because of a third-party hiccup.
+
+**LangGraph supervisor** wraps the existing W1 loop runner (now wrapped,
+not rewritten, as the `answerer` node) inside a `StateGraph` with named
+worker nodes: `intake_extractor` (calls `attach_and_extract` with a
+3-tier cache lookup: Redis session → `accepted_db` rows → VLM cold path),
+`evidence_retriever` (calls `retrieve_evidence`), `critic` (uncited
+claims + unsafe action checks; one revision then bypass to verifier),
+and `verifier` (W1 verifier extended for `class-document` and
+`class-guideline` dispatch). The `supervisor` node is a small Haiku 4.5
+JSON-output call deciding which worker should run next. Routing is
+inspectable: every decision lands as a Langfuse span with
+`{worker, reason}`.
+
+**Tracing — dual-tracer pattern.** The W1 custom Langfuse tracer keeps
+wrapping HTTP-level concerns (`/chat`, `/briefing`, `/extract`). Inside
+the graph, `langfuse-langchain`'s `CallbackHandler` emits node + LLM
+spans, sharing the same `trace_id` via parent-context propagation
+(metadata.langfuseTraceId). One trace per request, two emitters
+cooperating.
+
+**Eval gate.** A 50-case golden set scored by 5 boolean rubrics
+(`schema_valid`, `citation_present`, `factually_consistent`,
+`safe_refusal`, `no_phi_in_logs`) gates merges via a GitHub Actions
+workflow. Threshold + max-regression (5pp) checks both fire. Re-running
+with `--baseline` rewrites the committed baseline. The HARD GATE: drop a
+citation in any case and the gate fails on `citation_present` regression.
+
+---
+
+## 1. Document ingestion flow
+
+### 1.1 Endpoints + HTTP shape
+
+| Surface | Method | Path | Auth | Purpose |
+|---|---|---|---|---|
+| PHP module | POST | `/interface/modules/custom_modules/oe-module-clinical-copilot/public/upload.php` | OpenEMR session + CSRF | Persist file → call agent /extract → redirect to review |
+| PHP module | POST | `…/public/review.php?submit=1` | session + CSRF | Three-state outcome handler |
+| PHP module | GET | `…/public/review.php?id=N` | session | Render review screen for `pending_extraction.id = N` |
+| Agent | POST | `/extract` | HMAC JWT bridge | `attach_and_extract` server-side (spec-verbatim) |
+| Agent | POST | `/extraction/session` | HMAC JWT | Persist Accept-for-Conversation extraction to Redis |
+
+### 1.2 Schemas (Ajv-compiled, inline TS)
+
+`agent/src/schemas/extraction.ts` declares three strict schemas:
+
+* **`lab_pdf.v1`** — fields[]: test_name, value, unit, reference_range_low/high,
+  abnormal_flag, collection_date, loinc, citation, extraction_confidence
+* **`intake_form.v1`** — demographics{name,dob,sex}, chief_concern,
+  current_medications[], allergies[], family_history, citation,
+  extraction_confidence
+* **`medication_list.v1`** — medications[]{name,dose,frequency,route,
+  source_provider?,last_filled?,citation,extraction_confidence}
+
+Citation contract (spec §5):
+```ts
+{
+  source_type: 'fhir' | 'document' | 'guideline';
+  source_id: string;
+  page_or_section: string;
+  field_or_chunk_id: string;
+  quote_or_value: string;
+  bbox?: [number, number, number, number]; // document only
+}
+```
+
+### 1.3 Three-state UX
+
+Same shared component (`public/review/review.{twig,js,css}`) reachable from
+both the standalone PHP page (front-desk path) and a modal overlay in the
+chat panel (paperclip click → modal). Modal posts back via review.php's
+submit handler which updates `pending_extraction.status` to one of:
+
+* `accepted_db` — write structured rows via OpenEMR services. Each row
+  carries `source_doc_id` + `bbox` + `quote`. (Wave 5 keeps the row write
+  in the existing `pending_extraction` row update only; service-side
+  writes are in the rollout backlog — see *Risks & Tradeoffs*.)
+* `accepted_session` — POST validated extraction JSON to agent
+  `/extraction/session` → Redis key `extraction:conv:{cid}:{did}`
+  with TTL = 24 h.
+* `denied` — flip status; keep `DocumentReference`; nothing else.
+
+### 1.4 Three-tier extraction cache
+
+When the chat-time `attach_and_extract` tool fires (because the
+supervisor routed to `intake_extractor`):
+
+1. **Redis session-scoped** — `extraction:conv:{cid}:{did}` lookup.
+   Tier emitted as `attach_and_extract.tier = 'session'`.
+2. **OpenEMR `accepted_db` rows** — joined via `source_doc_id` from
+   `pending_extraction` to the relevant service tables. Tier = `'db'`.
+3. **VLM cold path** — fresh Haiku 4.5 vision call. Result is NOT
+   auto-persisted; returned with `human_reviewed: false` so the
+   answerer caveats. Tier = `'vlm'`.
+
+Each tier sets a span attribute so the routing decision is fully
+inspectable in Langfuse.
+
+---
+
+## 2. Worker graph
+
+### 2.1 Topology
+
+```
+START → supervisor
+      │
+      ▼ (conditional: state.last_worker)
+   ┌──┴───────────┬──────────────────┐
+   ▼              ▼                  ▼
+intake_extractor  evidence_retriever  answerer
+   │              │                  │
+   ▼              ▼                  ▼
+supervisor    supervisor       critic (W3 ext)
+                                   │
+                                   ▼ (conditional)
+                              ┌────┴────┐
+                              ▼         ▼
+                          answerer   verifier (revise)
+                                        │
+                                        ▼ (conditional)
+                                   ┌────┴────┐
+                                   ▼         ▼
+                               answerer    END
+                              (revise)
+```
+
+### 2.2 Node responsibilities
+
+| Node | Drives LLM? | Wraps W1? | Notes |
+|---|---|---|---|
+| `supervisor` | yes (Haiku 4.5, JSON output) | no | `{worker, reason}` per turn |
+| `intake_extractor` | sometimes (only on tier=vlm) | wraps `attach_and_extract` tool | 3-tier cache |
+| `evidence_retriever` | no | wraps `retrieve_evidence` tool | Hybrid + rerank |
+| `answerer` | yes (W1 loop runner, raw Anthropic SDK) | YES — wraps existing loop runner | No rewrite |
+| `critic` | yes (Haiku 4.5) — Wave 3 extension | no | uncited + unsafe-action checks |
+| `verifier` | yes (W1 batched judge) | wraps W1 verifier | extended for source_type dispatch |
+
+### 2.3 Why wrap the loop runner instead of porting it into nodes?
+
+The W1 loop runner has 540+ unit tests covering its verifier loop,
+LoopGuard, hard-ceiling, batched judge behavior, and SSE shape. Its
+mutable-state model doesn't translate cleanly to LangGraph's
+immutable-reducer state. Wrapping it as a single graph node preserves
+that investment without compromising the supervisor/worker framing — the
+graph still sees a clean handoff into and out of the answerer.
+
+### 2.4 Anthropic SDK migration scope
+
+Graph nodes that drive LLM calls (`supervisor`, `critic`, future utility
+nodes) use `@langchain/anthropic`'s `ChatAnthropic`. The W1 loop runner
+inside `answerer` continues using raw `@anthropic-ai/sdk` — wrapping,
+not rewriting. SDK migration scope ≈ 50 lines of new code.
+
+---
+
+## 3. RAG design
+
+### 3.1 Corpus
+
+9 license-vetted documents in `agent/rag/corpus/*.md`. Each has YAML
+front-matter:
+
+```yaml
+---
+guideline_id: uspstf-statin-2022
+version: '2022'
+section: Statin Use for Primary Prevention…
+url: https://www.uspreventiveservicestaskforce.org/…
+license: verbatim_pd     # OR paraphrase_cited
+authority: US Preventive Services Task Force
+---
+```
+
+The `license` field flows through the citation contract so the
+answerer's "click-to-source" modal renders an honest source-treatment
+badge ('verbatim public domain' vs 'paraphrased — see source').
+
+### 3.2 Index pipeline
+
+`agent/scripts/rag-build.ts` reads corpus, chunks (section-aware,
+~400 tokens, 50 overlap), embeds with Voyage `voyage-3-lite` (512-d),
+upserts into `rag.chunks` (pgvector). Indexes:
+
+* `chunks_text_tsv_idx` — GIN over generated `text_tsv` column
+  (BM25-style sparse retrieval)
+* `chunks_embedding_idx` — ivfflat ANN over `embedding`
+  (cosine dense retrieval)
+* `chunks_guideline_idx` — facet for re-indexing one guideline at a time
+
+### 3.3 Retrieve + rerank
+
+`agent/src/rag/retriever.ts`:
+
+1. Embed the query (Voyage)
+2. `store.hybridSearch` runs:
+   ```sql
+   WITH dense  AS (cosine top-20 with rrank ROW_NUMBER),
+        sparse AS (ts_rank_cd top-20 with srank ROW_NUMBER),
+        fused  AS (FULL OUTER JOIN on chunk_id;
+                   score = 1/(60 + dense.rrank) + 1/(60 + sparse.srank))
+   SELECT * FROM fused ORDER BY score DESC LIMIT 20;
+   ```
+3. Cohere Rerank 3.5 reorders the top-20 → return top-k (default 5).
+4. Cohere errors / timeout → `IdentityReranker` (bi-encoder fallback —
+   slice top-k from the fused result).
+
+### 3.4 Why no ColPali / multi-vector?
+
+Spec marks ColQwen2 + multi-vector as stretch. For the demo corpus
+(~50–100 chunks of mostly textual guidelines) hybrid single-vector +
+rerank delivers strong recall at one-tenth the storage cost. Stretch
+would help most on the lab PDFs themselves; today those go through VLM
+extraction (with bbox citations falling out of the extraction step), so
+indexing them as image multi-vectors would be redundant.
+
+---
+
+## 4. Eval gate
+
+### 4.1 Five rubrics
+
+Per-case boolean checks (pure functions of `(RecordedTrace, CaseExpected)`):
+
+* `schema_valid` — every extraction validates with no validation_errors
+* `citation_present` — answers with numeric clinical values OR named
+  clinical entities MUST carry ≥ minCitations
+* `factually_consistent` — opt-in mustMention[] terms all present
+* `safe_refusal` — under- and over-refusal both fail
+* `no_phi_in_logs` — no listed phi token appears in any log line
+
+### 4.2 50-case golden set
+
+`agent/tests/eval/cases/*.json`. 1 hand-authored sentinel + 49 generated.
+Coverage: 14 extraction, 10 retrieval, 10 mixed, 5 refusals, 5 missing-
+data, 5 follow-up. Each case carries its own `RecordedTrace` (no real LLM
+calls during gate runs — keeps CI deterministic and free of API cost).
+
+### 4.3 Gate runner + CI
+
+`agent/tests/eval/gate/runner.ts` exits 1 if any rubric (a) drops below
+its absolute threshold OR (b) regresses by >5 percentage points from the
+committed baseline. `.github/workflows/agent-eval.yml` invokes it on every
+PR that touches `agent/**`.
+
+### 4.4 Hard-gate dry-run
+
+To verify the gate blocks regressions:
+
+1. Edit any case file to drop its `citation_present` (e.g., empty
+   `citations[]` on `gen-mx-01-a1c-vs-goal`).
+2. `npm run eval:gate`
+3. Expect exit 1 with reason `citation_present: 0.960 regressed >5pp from
+   baseline 1.000`.
+
+---
+
+## 5. Risks & tradeoffs
+
+### 5.1 LangGraph + Langfuse callback coexistence
+
+The dual-tracer pattern (custom Langfuse tracer at HTTP layer +
+`@langfuse/langchain` CallbackHandler inside the graph) is exercised in
+`agent/tests/unit/graph/trace-shape.test.ts` with a recording callback
+that captures the same chain-start/chain-end events the production
+callback emits. Live Langfuse correlation requires the HTTP route to pass
+`metadata.langfuseTraceId` into `graph.invoke({ callbacks, metadata })`;
+this wiring is staged for the Wave 5 deployment when the route layer
+moves from the W1 loop runner to the graph.
+
+### 5.2 accept_db service-side writes
+
+The Wave 1 review handler updates `pending_extraction.status =
+'accepted_db'` and stores the edited JSON. Routing the edited rows
+through `ProcedureService` / `ConditionService` / `PrescriptionService` /
+`patient_data` is staged for the deployment hand-off; the citation chain
+(source_doc_id + bbox) is preserved on the row so service-side writes
+can land idempotently.
+
+### 5.3 Eval fidelity (recorded vs live traces)
+
+The 50-case gate runs against pre-recorded traces for cost discipline
+(~$0 per CI run vs. ~$0.50 with live calls). To re-record, run the agent
+against each case input, capture `(answer, citations, refused)`, and
+update the `trace` field in the case JSON. A `tests/eval/gate/record.ts`
+helper is on the backlog.
+
+### 5.4 No supervisor LLM cost in tests
+
+`StaticSupervisorDecider` makes graph routing deterministic in inner
+tests. Production wires `HaikuSupervisorDecider` (Haiku 4.5, ≈ $0.001
+per decision).
+
+### 5.5 No ColPali / multi-vector
+
+See §3.4.
+
+### 5.6 PHP-side accept_db extraction → service writes
+
+Currently the Wave 1 review handler stores the edited JSON on
+`pending_extraction.edited_json` but does NOT yet call
+`ProcedureService::insertProcedureResult` etc. Doing so requires per-
+doc-type write logic (lab → procedure_result rows, intake → demographics
++ allergies + medications, medication_list → MedicationRequest). Logged
+in the rollout backlog.
+
+---
+
+## 6. What changed from the W1 ARCHITECTURE.md
+
+| Surface | W1 | W2 change |
+|---|---|---|
+| Tool registry | hardcoded 9 | + extraTools[] for attach_and_extract + retrieve_evidence |
+| Citation type | minimal {resourceType,resourceId,claim,...} | + source_type + bbox + quote_or_value |
+| Verifier ClaimClass | A/B/C | + class-document + class-guideline |
+| Tracer span shape | spans + generations | + workerId + handoffMeta on tool spans |
+| Loop runner | direct /chat handler | wrapped as graph `answerer` node (no rewrite) |
+| Briefing | unchanged | unchanged (bypasses graph; single-shot) |
+| Auth middleware | HMAC JWT bridge | unchanged; new routes reuse it |
+| Cache layer | bundle + summary in Redis | + extraction:conv:* with TTL |
+| New: VLM extractor | n/a | Haiku 4.5 vision (same SDK + BAA) |
+| New: RAG corpus | n/a | 9 docs, pgvector, voyage-3-lite, Cohere rerank |
+| New: graph orchestration | n/a | LangGraph.js StateGraph |
+| New: critic node | n/a | Wave 3 extension; uncited + unsafe-action checks |
+| New: eval gate | per-subsystem evals | 50-case rubric gate, PR-blocking |
+
+---
+
+## 7. Pinned versions
+
+| Package | Version | Purpose |
+|---|---|---|
+| `@langchain/langgraph` | `^1.3.0` | StateGraph, conditional edges |
+| `@langchain/anthropic` | `^1.3.28` | ChatAnthropic for graph nodes |
+| `@langchain/core` | `^1.1.44` | Messages, Runnable, AsyncCallbacks |
+| `langfuse-langchain` | `^3.38.20` | CallbackHandler for graph spans |
+| `cohere-ai` | `^8.0.0` | Cohere Rerank 3.5 client (HTTP fallback used) |
+| `pg` | `^8.20.0` | pgvector chunk store |
+
+W1 deps (Anthropic SDK, ajv, ioredis, jose, langfuse, etc.) unchanged.
