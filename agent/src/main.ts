@@ -591,11 +591,45 @@ export interface RunningApp {
 }
 
 /**
+ * Refuse to start when a production-marked deploy has the test-only
+ * stub override flag enabled. Smoke tests run with
+ * `EXTRACT_TEST_OVERRIDE=allow` so they can route /extract through
+ * the canned stub without burning Anthropic spend; that flag MUST
+ * NEVER be enabled in a production deploy because an attacker who
+ * learned the X-Extract-Mode header could coerce the agent into
+ * returning fake extractions for real charts.
+ *
+ * We check `AGENT_DEPLOYMENT=prod` rather than `NODE_ENV=production`
+ * because the local install (deploy/install-local.sh) writes
+ * `NODE_ENV=production` in the env file even on dev boxes — gating
+ * on NODE_ENV alone would refuse to start the local agent. Production
+ * deployments must add `AGENT_DEPLOYMENT=prod` explicitly.
+ *
+ * Exported for unit testing; callers should never need to invoke it
+ * directly — start() runs it as the first thing.
+ */
+export function refuseProdWithTestOverride(env: NodeJS.ProcessEnv = process.env): void {
+    const deployment = env['AGENT_DEPLOYMENT'] ?? '';
+    const override = env['EXTRACT_TEST_OVERRIDE'] ?? '';
+    if (deployment === 'prod' && override === 'allow') {
+        // eslint-disable-next-line no-console
+        console.error(JSON.stringify({
+            level: 'fatal',
+            event: 'startup.refused',
+            msg: 'AGENT_DEPLOYMENT=prod is incompatible with EXTRACT_TEST_OVERRIDE=allow. Refusing to start.',
+            hint: 'Production deploys must NOT set EXTRACT_TEST_OVERRIDE. The override exists only for hermetic smoke runs.',
+        }));
+        process.exit(1);
+    }
+}
+
+/**
  * Boot the full app: build collaborators, optionally start pre-warm, bind
  * HTTP listener, and register signal handlers. Returns a handle so the
  * caller (or a graceful-shutdown test) can drive teardown explicitly.
  */
 export async function start(config: Config): Promise<RunningApp> {
+  refuseProdWithTestOverride();
   // Bootstrap the agent's signing keys (load from disk or generate).
   // SMART Backend Services: OpenEMR will fetch these via /.well-known/jwks.json
   // to verify the client_assertion JWT we send for system-token mints.

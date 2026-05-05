@@ -166,3 +166,25 @@
     display: inline-block;
     margin-right: 4px;
 }
+
+/*
+ * Stub-fixture banner. Red — louder than the patient-mismatch yellow
+ * because accepting stub data into a real chart is a worse outcome
+ * than missing one mismatched name. Visible only when the agent's
+ * X-Extract-Mode override fired (test/CI path).
+ */
+#w2-review-root .stub-fixture-banner {
+    margin: 8px 0 12px;
+    padding: 10px 12px;
+    background: #ffe7e7;
+    border: 1px solid #d99090;
+    border-left: 4px solid #b34243;
+    border-radius: 4px;
+    color: #6a1b1b;
+    font-size: 0.9rem;
+    line-height: 1.4;
+}
+#w2-review-root .stub-fixture-banner strong {
+    display: inline-block;
+    margin-right: 4px;
+}

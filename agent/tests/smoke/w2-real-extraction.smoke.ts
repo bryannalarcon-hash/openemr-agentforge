@@ -398,6 +398,47 @@ test('real-upload: accept_session populates Redis session-store + chat sends att
     }
 });
 
+// ─── Stub-fixture banner ────────────────────────────────────────────────────
+//
+// Task 5 hardening: when the agent's X-Extract-Mode override fires
+// (gated on EXTRACT_TEST_OVERRIDE=allow), the response carries
+// tier='stub' and the review modal renders a red disclaimer so a
+// clinician never mistakes canned data for clinical truth.
+
+test('stub override: review modal shows the red "test fixture data" banner', async ({ page }) => {
+    const dir = screenshotDir('stub-fixture-banner');
+    const prefix = uniquePrefix();
+    await login(page);
+    await openPanel(page); // openPanel sets __W2_TEST.extractMode='stub'
+    await snap(page, dir, '01-panel-loaded');
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+    try {
+        await Promise.all([
+            page.waitForResponse(
+                (r) => r.url().includes('/oe-module-clinical-copilot/public/upload.php')
+                    && r.request().method() === 'POST',
+                { timeout: 60_000 },
+            ),
+            page.setInputFiles('#w2-upload-input', fixturePath),
+        ]);
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+        await snap(page, dir, '02-modal-open');
+
+        const stubBanner = frame.locator('[data-testid="stub-fixture-banner"]');
+        await expect(stubBanner,
+            'stub banner must render when extraction was produced via X-Extract-Mode: stub').toBeVisible({ timeout: 10_000 });
+        const txt = (await stubBanner.innerText()).trim();
+        expect(txt.toLowerCase(),
+            'banner text must say it is test/fixture data').toContain('test fixture');
+        expect(txt.toLowerCase()).toMatch(/do not accept/);
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
 // ─── Test 3 — patient-name mismatch banner ──────────────────────────────────
 //
 // User report 2026-05-05: "There should be a small disclaimer if the

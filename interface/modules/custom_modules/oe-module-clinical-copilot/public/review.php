@@ -142,7 +142,8 @@ if ($pendingId <= 0) {
 }
 
 $row = sqlQuery(
-    'SELECT id, document_id, patient_id, doc_type, status, extraction_json, edited_json, conversation_id '
+    'SELECT id, document_id, patient_id, doc_type, status, extraction_json, edited_json, conversation_id, '
+    . 'COALESCE(extraction_tier, "vlm") AS extraction_tier '
     . 'FROM pending_extraction WHERE id = ?',
     [$pendingId],
 );
@@ -210,6 +211,11 @@ $boot = [
     'conversation_id'      => $row['conversation_id'],
     'document_url'         => $documentUrl,
     'active_patient_name'  => $activePatientName,
+    // 'vlm' (real Anthropic), 'stub' (test fixture override fired), or
+    // 'session' / 'db' for cached paths. review.js shows a banner when
+    // tier === 'stub' so a clinician never mistakes canned data for a
+    // real extraction.
+    'extraction_tier'      => (string) $row['extraction_tier'],
 ];
 
 ?><!DOCTYPE html>
