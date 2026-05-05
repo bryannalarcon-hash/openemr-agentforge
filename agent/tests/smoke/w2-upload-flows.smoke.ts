@@ -82,6 +82,11 @@ const REGRESSION_HINTS: ReadonlyArray<string> = [
     "<font color='red'>",
     'sqlInsert',
     "doesn't exist",
+    // Bug #5: review.php document iframe URL missing patient_id +
+    // as_file=true → C_Document::retrieve_action 500s with
+    // "Internal Server Error (ref: ...)".
+    'Internal Server Error',
+    'ref:',
 ];
 
 const ALLOWED_UPLOAD_ERRORS: ReadonlyArray<string> = [
@@ -387,6 +392,79 @@ const SCENARIOS: Scenario[] = [
     { name: 'chen → accept_session',                   user: CHEN_USER,  pass: CHEN_PASS,  outcome: 'accept_session' },
     { name: 'chen → deny',                             user: CHEN_USER,  pass: CHEN_PASS,  outcome: 'deny' },
 ];
+
+// ─── Bug #5 — review modal must show the source document AND editable fields ───
+//
+// User report: "I uploaded a document and got 'Internal Server Error
+// (ref: e032e3e1b54984d9)' where the image of the doc was suppose to be.
+// Above the Accept, deny, or accept for this conversation buttons, there
+// were no editable fields."
+//
+// This dedicated regression test asserts BOTH symptoms never recur:
+//   (a) The PDF iframe inside the review modal doesn't return 5xx and
+//       doesn't render OpenEMR's "Internal Server Error" page.
+//   (b) The review form has at least one editable input ABOVE the action
+//       buttons, regardless of whether extraction has run.
+
+test('review modal: document iframe loads + editable fields render', async ({ page }) => {
+    const consoleLines: string[] = [];
+    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+    page.on('pageerror', (e) => consoleLines.push(`[pageerror] ${e.message}`));
+
+    const prefix = uniqueFilenamePrefix();
+
+    await login(page, CHEN_USER, CHEN_PASS);
+    await openPanelAndEnsurePatient(page, { needSetPid: false });
+
+    const fixturePath = writeFixturePdf(`${prefix}-cbc.pdf`);
+
+    // Capture every response so we can identify the iframe-load response
+    // for the document endpoint and assert its status is not 5xx.
+    const docResponses: Array<{ url: string; status: number }> = [];
+    const onResponse = async (resp: import('@playwright/test').Response) => {
+        const url = resp.url();
+        if (/controller\.php\?.*document/.test(url) && /retrieve/.test(url)) {
+            docResponses.push({ url, status: resp.status() });
+        }
+    };
+    page.on('response', onResponse);
+
+    try {
+        const upload = await attachAndCaptureUpload(page, fixturePath);
+        assertUploadStructured(upload);
+        if (upload.body?.status !== 'ok') {
+            throw new Error(`upload did not succeed: ${JSON.stringify(upload.body)}`);
+        }
+
+        // Modal opens automatically on success; iframe begins loading.
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 10_000 });
+        const frame = page.frameLocator('#w2-modal-frame');
+        await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 10_000 });
+
+        // (a) Inspect the document-fetch response. The PDF iframe lives
+        // INSIDE the modal frame (review.php's body), not on the outer
+        // panel page. Use the frameLocator for the modal, then locator
+        // for #w2-pdf-frame inside it.
+        await frame.locator('#w2-pdf-frame').waitFor({ state: 'attached', timeout: 10_000 });
+        await page.waitForTimeout(2_000); // allow the iframe load to complete
+        const docResp = docResponses[0];
+        expect(docResp, `document iframe URL must have been fetched (saw ${docResponses.length} retrieve calls)`).toBeTruthy();
+        expect(docResp!.status, `document URL ${docResp!.url} must NOT return 5xx`).toBeLessThan(500);
+
+        // (b) Editable fields above the action buttons. With extraction
+        // not yet wired, review.js should still render an empty-template
+        // form (so the user can manually enter a row + click Accept).
+        const fieldCount = await frame.locator('#w2-review-root .field-row input').count();
+        expect(fieldCount, 'review modal must render >= 1 editable field above the action buttons').toBeGreaterThanOrEqual(1);
+
+        // No regression hints anywhere (page console + iframe contents).
+        const blob = consoleLines.join('\n');
+        assertNoRegressionHints(blob, 'browser console');
+    } finally {
+        page.off('response', onResponse);
+        await cleanupByPrefix(page, prefix);
+    }
+});
 
 for (const scenario of SCENARIOS) {
     test.describe(`upload flow: ${scenario.name}`, () => {

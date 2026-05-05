@@ -35,6 +35,59 @@ function confidencePillText(value) {
     return `${Math.round(value * 100)}%`;
 }
 
+/** Empty-template scaffolds per doc type. Rendered when there's no
+ *  extraction yet (Wave 1 ships without VLM wired up at upload time, so
+ *  every fresh upload starts here). The user can fill the fields in by
+ *  hand and Accept-DB / Accept-Conv writes them through. */
+function emptyTemplateFor(docType) {
+    if (docType === 'lab_pdf') {
+        return {
+            schema_version: 'lab_pdf.v1',
+            fields: [
+                {
+                    test_name: '',
+                    value: '',
+                    unit: '',
+                    abnormal_flag: '',
+                    collection_date: '',
+                    citation: { source_type: 'document', source_id: '', page_or_section: '', field_or_chunk_id: '', quote_or_value: '' },
+                    extraction_confidence: 0,
+                },
+            ],
+            validation_errors: [],
+        };
+    }
+    if (docType === 'intake_form') {
+        return {
+            schema_version: 'intake_form.v1',
+            demographics: { name: '', dob: '', sex: '' },
+            chief_concern: '',
+            current_medications: [{ name: '' }],
+            allergies: [{ substance: '' }],
+            family_history: '',
+            citation: { source_type: 'document', source_id: '', page_or_section: '', field_or_chunk_id: '', quote_or_value: '' },
+            extraction_confidence: 0,
+            validation_errors: [],
+        };
+    }
+    if (docType === 'medication_list') {
+        return {
+            schema_version: 'medication_list.v1',
+            medications: [
+                {
+                    name: '',
+                    dose: '',
+                    frequency: '',
+                    citation: { source_type: 'document', source_id: '', page_or_section: '', field_or_chunk_id: '', quote_or_value: '' },
+                    extraction_confidence: 0,
+                },
+            ],
+            validation_errors: [],
+        };
+    }
+    return null;
+}
+
 /** Walk the extraction JSON and produce flat rows for the editable form.
  *  Each row: { path, label, value, citation?, confidence? }.
  *  Path uses JSON-pointer-ish dot notation so edits round-trip back. */
@@ -141,7 +194,14 @@ function render() {
     heading.textContent = `Review: ${boot.doc_type || 'document'}`;
     right.appendChild(heading);
 
-    const data = boot.edited_json || boot.extraction_json || null;
+    // Fall back to an empty template when there's no extraction yet —
+    // the user can manually enter rows + accept. Without this, Wave 1
+    // uploads (no VLM call wired) would render an empty modal and the
+    // user reported "no editable fields above the buttons".
+    const data = boot.edited_json
+        || boot.extraction_json
+        || emptyTemplateFor(boot.doc_type)
+        || null;
     const rows = flattenExtraction(boot.doc_type, data);
 
     // Always render the action buttons. When there are no extracted fields

@@ -81,6 +81,18 @@ $webRoot = (string) ($GLOBALS['webroot'] ?? '');
 $publicPath = $webRoot . '/interface/modules/custom_modules/oe-module-clinical-copilot/public';
 
 // Bootstrap data passed to review.js via window.__W2_REVIEW_BOOT__.
+//
+// document_url MUST include `patient_id` AND `as_file=true` — without
+// them, OpenEMR's C_Document::retrieve_action 500s with "Internal
+// Server Error (ref: ...)". The pattern is borrowed from
+// interface/patient_file/summary/advancedirectives.php where the same
+// URL works against the same controller.
+$documentUrl = $webRoot
+    . '/controller.php?document&retrieve'
+    . '&patient_id=' . urlencode((string) $row['patient_id'])
+    . '&document_id=' . urlencode((string) $row['document_id'])
+    . '&as_file=true';
+
 $boot = [
     'pending_id'      => (int) $row['id'],
     'document_id'     => (string) $row['document_id'],
@@ -90,8 +102,7 @@ $boot = [
     'extraction_json' => $row['extraction_json'] !== null ? json_decode((string) $row['extraction_json'], true) : null,
     'edited_json'     => $row['edited_json'] !== null ? json_decode((string) $row['edited_json'], true) : null,
     'conversation_id' => $row['conversation_id'],
-    // Document download URL — uses OpenEMR's existing controller for documents.
-    'document_url'    => $webRoot . '/controller.php?document&retrieve&document_id=' . urlencode((string) $row['document_id']),
+    'document_url'    => $documentUrl,
 ];
 
 ?><!DOCTYPE html>
