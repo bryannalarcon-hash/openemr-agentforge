@@ -63,6 +63,7 @@ require_once __DIR__ . '/../../../../globals.php';
 require_once __DIR__ . '/../../../../../library/documents.php';
 
 use OpenEMR\Common\Csrf\CsrfUtils;
+use OpenEMR\Common\Session\SessionWrapperFactory;
 
 /**
  * Send a JSON response and terminate. Discards any buffered preamble.
@@ -86,10 +87,13 @@ try {
     }
 
     // CSRF — accept either the standard token field or the X-CSRF-Token header
-    // (the chat panel posts via fetch with the header form).
+    // (the chat panel posts via fetch with the header form). verifyCsrfToken
+    // requires the active session as its second argument; passing only the
+    // token throws ArgumentCountError on PHP 8+.
     $csrfToken = $_POST['csrf_token_form']
         ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-    if (!CsrfUtils::verifyCsrfToken((string) $csrfToken)) {
+    $session = SessionWrapperFactory::getInstance()->getActiveSession();
+    if (!CsrfUtils::verifyCsrfToken((string) $csrfToken, $session)) {
         w2_respond(403, ['status' => 'error', 'error' => 'csrf']);
     }
 
