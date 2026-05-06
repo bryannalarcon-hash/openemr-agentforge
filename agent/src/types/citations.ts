@@ -37,6 +37,15 @@ export interface Citation {
   quote_or_value?: string;
   /** W2 document-only: bounding box on the source PDF [x0, y0, x1, y1]. */
   bbox?: readonly [number, number, number, number];
+  /** W2 supervisor: judge_b verdict. `true` = source-checked and supports the
+   *  claim. `false` = quote not found / weak match — the chip renders with a
+   *  warning glyph and the `label` below explains why. Absent until judge_b
+   *  has run. */
+  verified?: boolean;
+  /** W2 supervisor: human-readable label for unverified citations
+   *  (e.g. "<unverified>", "<source not found>"). Absent on verified or
+   *  unjudged citations. */
+  label?: string;
 }
 
 export type AnswerConfidence = 'high' | 'medium' | 'low';

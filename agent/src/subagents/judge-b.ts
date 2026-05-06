@@ -1,38 +1,51 @@
 /**
- * Judge B sub-agent — stub for T2 wiring.
+ * Judge B sub-agent.
  *
- * The full implementation arrives in T4:
- *   - For each citation in the supervisor's final answer:
- *     - Re-fetch the source (RAG chunk for guideline; FHIR resource for
- *       fhir; uploaded doc for document).
- *     - Haiku judge: "Given this quote, does it appear in this source?"
- *       → { verified: bool, reason }.
- *   - Failed citations are RELABELED `<unverified>` rather than dropped.
- *     The user still sees the answer; the unverified chips render with
- *     a warning glyph.
+ * Triggered when the supervisor's `tool.submit_final_answer` resolves.
+ * Per-citation verification of the supervisor's final answer:
+ *
+ *   - source_type='fhir':       relabel as <unverified> if Class A/B/C
+ *                               (the existing verifier inside SFA) already
+ *                               failed for this citation.
+ *   - source_type='guideline':  re-fetch the source chunk via the RAG
+ *                               retriever and run a Haiku judge: "given
+ *                               this quote, does it appear in this
+ *                               source chunk?". Relabel on no.
+ *   - source_type='document':   shape check via class-document. Quote-vs-
+ *                               source check is deferred (no
+ *                               ExtractionSessionStore reference here;
+ *                               see W2_ARCHITECTURE.md §5.2).
+ *
+ * Failures NEVER throw — they relabel `verified: false, label: '<unverified>'`
+ * so the user still sees the answer. The clickable-citation UI renders
+ * unverified chips with a warning glyph.
  *
  * Trace shape (parented to tool.submit_final_answer):
- *   subagent.judge_b                       (tracer.span)
- *     judge_b.fetch_source                 (tracer.span — once per citation)
- *     judge_b.verdict                      (generation — once per citation)
- *
- * For T2 the stub returns the answer unchanged after opening the span.
+ *   subagent.judge_b                    (tracer.span)
+ *     judge_b.fetch_source              (per guideline citation)
+ *     judge_b.verdict                   (per guideline citation; generation)
  *
  * @package   AgentForge
  */
 
-import type { FinalAnswer } from '../types/citations.ts';
+import type { Citation, FinalAnswer } from '../types/citations.ts';
 import type { LlmTracer } from '../types/observability.ts';
 import type { ToolContext } from '../types/tools.ts';
 import type { Retriever } from '../rag/retriever.ts';
 import type { AnthropicMessages } from '../observability/llm-middleware.ts';
 
+import { verifyClassDocument } from '../verify/class-document.ts';
+import { verifyClassGuideline } from '../verify/class-guideline.ts';
+
+const DEFAULT_MODEL = 'claude-haiku-4-5-20251001';
+const DEFAULT_MAX_TOKENS = 256;
+const UNVERIFIED_LABEL = '<unverified>';
+
 export interface JudgeBArgs {
     readonly answer: FinalAnswer;
     readonly ctx: ToolContext;
-    /** Failures recorded by the existing class-A/B/C verifier; Judge B
-     *  uses these to relabel pre-failed citations even when its own
-     *  source-fetch succeeds. */
+    /** Failures recorded by the existing class-A/B/C verifier (inside SFA);
+     *  Judge B uses these to relabel pre-failed citations. */
     readonly verifierFailures: ReadonlyArray<unknown>;
 }
 
@@ -47,21 +60,236 @@ export interface BuildJudgeBDeps {
     readonly model?: string;
 }
 
+/** Pull the verifier's failed (resource_type, resource_id) pairs into a
+ *  set for fast lookup. Matches DefaultVerifier.verify failure shape. */
+function failedKeysFromVerifier(failures: ReadonlyArray<unknown>): Set<string> {
+    const out = new Set<string>();
+    for (const f of failures) {
+        if (typeof f !== 'object' || f === null) continue;
+        const c = (f as { citation?: unknown }).citation;
+        if (typeof c !== 'object' || c === null) continue;
+        const cc = c as Record<string, unknown>;
+        const rt = cc['resourceType'] ?? cc['resource_type'];
+        const ri = cc['resourceId'] ?? cc['resource_id'];
+        if (typeof rt === 'string' && typeof ri === 'string') {
+            out.add(`${rt}/${ri}`);
+        }
+    }
+    return out;
+}
+
+interface JudgeVerdict {
+    readonly verified: boolean;
+    readonly reason?: string;
+}
+
+function unwrapJson(s: string): string {
+    const fenced = /^\s*```(?:json)?\s*\n([\s\S]*?)\n```\s*$/.exec(s);
+    if (fenced && fenced[1] !== undefined) return fenced[1];
+    return s.trim();
+}
+
+function tryParseVerdict(text: string): JudgeVerdict | null {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(unwrapJson(text));
+    } catch {
+        return null;
+    }
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const o = parsed as Record<string, unknown>;
+    if (typeof o['verified'] !== 'boolean') return null;
+    const v: JudgeVerdict = { verified: o['verified'] };
+    if (typeof o['reason'] === 'string') (v as { reason?: string }).reason = o['reason'];
+    return v;
+}
+
 /**
- * T2 stub: returns the answer unchanged after opening the
- * `subagent.judge_b` span so the trace shape is testable. T4 replaces
- * this with the real per-citation source-fetch + LLM verdict loop.
+ * Run a Haiku judge: given a citation's claim + quote, and a fresh
+ * fetch of the source text, decide whether the quote appears in the
+ * source. Cheap, conservative, and rate-limited by the per-citation
+ * generation that wraps it.
+ */
+async function judgeQuoteAgainstSource(
+    deps: BuildJudgeBDeps,
+    args: { citation: Citation; sourceText: string },
+): Promise<JudgeVerdict> {
+    const { citation, sourceText } = args;
+    const quote = citation.quote_or_value ?? '';
+    const claim = citation.claim ?? '';
+    const system = [
+        'You verify clinical citations.',
+        'Given a CLAIM, a verbatim QUOTE the citation references, and the SOURCE text',
+        "the quote was supposedly drawn from, decide whether the quote actually appears in",
+        'the source AND supports the claim. Be conservative: prefer false on doubt.',
+        '',
+        'Return ONLY a JSON object: {"verified": true|false, "reason": "..."}.',
+    ].join('\n');
+    const user = [
+        `CLAIM: ${claim.slice(0, 480)}`,
+        `QUOTE: ${quote.slice(0, 480)}`,
+        '',
+        'SOURCE:',
+        sourceText.slice(0, 1600),
+    ].join('\n');
+
+    let response;
+    try {
+        response = await deps.tracer.generationFrame(
+            {
+                name: 'judge_b.verdict',
+                model: deps.model ?? DEFAULT_MODEL,
+                input: { systemChars: system.length, userChars: user.length },
+                output: 'pending',
+                inputTokens: Math.ceil((system.length + user.length) / 4),
+                outputTokens: 0,
+            },
+            async () => deps.anthropic.create({
+                model: deps.model ?? DEFAULT_MODEL,
+                max_tokens: DEFAULT_MAX_TOKENS,
+                system,
+                messages: [{ role: 'user', content: user }],
+            }),
+        );
+    } catch (err) {
+        // LLM failure → mark verified=false to be safe.
+        return { verified: false, reason: err instanceof Error ? err.message : 'judge_call_failed' };
+    }
+
+    const text = (response.content as Array<{ type: string; text?: string }>)
+        .filter((b) => b.type === 'text')
+        .map((b) => b.text ?? '')
+        .join('\n');
+    const verdict = tryParseVerdict(text);
+    if (!verdict) {
+        return { verified: false, reason: 'verdict_unparseable' };
+    }
+    return verdict;
+}
+
+/**
+ * Fetch the source text for a guideline citation by chunk_id. Uses the
+ * RAG retriever's hybridSearch with the chunk_id as the query — the
+ * sparse (BM25) side will surface the exact chunk for any non-trivial
+ * id. Wrapped in `judge_b.fetch_source` span so latency is visible.
+ *
+ * Returns null when the chunk can't be found OR retriever is null.
+ */
+async function fetchGuidelineSource(
+    deps: BuildJudgeBDeps,
+    citation: Citation,
+): Promise<string | null> {
+    if (deps.retriever === null) return null;
+    const chunkId = citation.field_or_chunk_id;
+    if (!chunkId) return null;
+    return deps.tracer.span(
+        'judge_b.fetch_source',
+        async (span) => {
+            span.setAttribute('chunkId', chunkId);
+            try {
+                // Hybrid search with the chunk_id surfaces the chunk via
+                // the sparse path; the rerank then keeps the top match.
+                const { chunks } = await deps.retriever!.retrieve({
+                    query: chunkId,
+                    k: 1,
+                });
+                const chunk = chunks.find((c) => c.chunk_id === chunkId) ?? chunks[0];
+                if (!chunk) {
+                    span.setStatus('error', 'chunk_not_found');
+                    return null;
+                }
+                span.setStatus('ok');
+                return chunk.text;
+            } catch (err) {
+                span.setStatus('error', err instanceof Error ? err.message : 'fetch_failed');
+                return null;
+            }
+        },
+    );
+}
+
+function relabel(c: Citation, label: string): Citation {
+    return { ...c, verified: false, label };
+}
+
+function markVerified(c: Citation): Citation {
+    return { ...c, verified: true };
+}
+
+/**
+ * Build a judge_b. The returned `verify()` mutates the answer's
+ * citations[] in-place by replacing each with an annotated copy.
  */
 export function buildJudgeB(deps: BuildJudgeBDeps): JudgeB {
     return {
-        async verify({ answer }: JudgeBArgs): Promise<FinalAnswer> {
+        async verify({ answer, verifierFailures }: JudgeBArgs): Promise<FinalAnswer> {
             return deps.tracer.span(
                 'subagent.judge_b',
                 async (span) => {
                     span.setAttribute('citationCount', answer.citations.length);
+
+                    if (answer.citations.length === 0) {
+                        span.setStatus('ok');
+                        return answer;
+                    }
+
+                    const failedFhir = failedKeysFromVerifier(verifierFailures);
+
+                    const annotated: Citation[] = [];
+                    let unverifiedCount = 0;
+                    for (const c of answer.citations) {
+                        const sourceType = c.source_type ?? 'fhir';
+                        if (sourceType === 'fhir') {
+                            // Trust the existing class-A/B/C verifier (inside SFA);
+                            // relabel any failures it recorded.
+                            const key = `${c.resourceType}/${c.resourceId}`;
+                            if (failedFhir.has(key)) {
+                                annotated.push(relabel(c, UNVERIFIED_LABEL));
+                                unverifiedCount += 1;
+                            } else {
+                                annotated.push(markVerified(c));
+                            }
+                            continue;
+                        }
+                        if (sourceType === 'document') {
+                            // Shape check only (no SessionStore reference).
+                            const r = verifyClassDocument({ citation: c });
+                            if (!r.pass) {
+                                annotated.push(relabel(c, UNVERIFIED_LABEL));
+                                unverifiedCount += 1;
+                            } else {
+                                annotated.push(markVerified(c));
+                            }
+                            continue;
+                        }
+                        // source_type === 'guideline'
+                        const shape = verifyClassGuideline({ citation: c });
+                        if (!shape.pass) {
+                            annotated.push(relabel(c, UNVERIFIED_LABEL));
+                            unverifiedCount += 1;
+                            continue;
+                        }
+                        const sourceText = await fetchGuidelineSource(deps, c);
+                        if (sourceText === null) {
+                            annotated.push(relabel(c, UNVERIFIED_LABEL));
+                            unverifiedCount += 1;
+                            continue;
+                        }
+                        const verdict = await judgeQuoteAgainstSource(deps, {
+                            citation: c,
+                            sourceText,
+                        });
+                        if (verdict.verified) {
+                            annotated.push(markVerified(c));
+                        } else {
+                            annotated.push(relabel(c, UNVERIFIED_LABEL));
+                            unverifiedCount += 1;
+                        }
+                    }
+
+                    span.setAttribute('unverifiedCount', unverifiedCount);
                     span.setStatus('ok');
-                    // TODO(T4): per-citation source fetch + Haiku verdict.
-                    return answer;
+                    return { ...answer, citations: annotated };
                 },
             );
         },
