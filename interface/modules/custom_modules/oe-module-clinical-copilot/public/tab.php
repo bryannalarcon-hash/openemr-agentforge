@@ -429,17 +429,51 @@ function copilotSessionGet(string $key): mixed
     return $_SESSION[$key] ?? null;
 }
 
+/**
+ * Mint the W2 panel's CSRF token. Mirrors `CsrfUtils::collectCsrfToken`
+ * exactly (40-char HMAC-SHA256 over subject 'default' keyed on
+ * `csrf_private_key`) but works on both API surfaces:
+ *
+ *  - Modern fork: read/write the secret via the wrapped Symfony session
+ *    returned by SessionWrapperFactory::getActiveSession().
+ *  - Older deployed openemr/openemr:latest: SessionWrapperFactory has no
+ *    getActiveSession(), so use bare $_SESSION['csrf_private_key']. The
+ *    old image's CsrfUtils backs onto exactly this slot too, so
+ *    verifyCsrfToken still passes.
+ *
+ * If no secret has been set yet, generate one and persist it. This is
+ * the same lazy-init that CsrfUtils::setupCsrfKey performs at login.
+ */
 function copilotCollectCsrfToken(): string
 {
+    $key = copilotCsrfPrivateKey();
+    if ($key === '') {
+        return '';
+    }
+    return substr(hash_hmac('sha256', 'default', $key), 0, 40);
+}
+
+function copilotCsrfPrivateKey(): string
+{
     $factoryClass = '\\OpenEMR\\Common\\Session\\SessionWrapperFactory';
-    if (!class_exists($factoryClass) || !method_exists($factoryClass, 'getInstance')) {
-        return '';
+    if (class_exists($factoryClass) && method_exists($factoryClass, 'getInstance')) {
+        $factory = $factoryClass::getInstance();
+        if (method_exists($factory, 'getActiveSession')) {
+            $session = $factory->getActiveSession();
+            $existing = (string) ($session->get('csrf_private_key') ?? '');
+            if ($existing !== '') {
+                return $existing;
+            }
+            $fresh = random_bytes(32);
+            $session->set('csrf_private_key', $fresh);
+            return $fresh;
+        }
     }
-    $factory = $factoryClass::getInstance();
-    if (!method_exists($factory, 'getActiveSession')) {
-        return '';
+    // Older image: bare $_SESSION storage. Mirror CsrfUtils::setupCsrfKey.
+    if (!isset($_SESSION['csrf_private_key']) || $_SESSION['csrf_private_key'] === '') {
+        $_SESSION['csrf_private_key'] = random_bytes(32);
     }
-    return \OpenEMR\Common\Csrf\CsrfUtils::collectCsrfToken($factory->getActiveSession());
+    return (string) $_SESSION['csrf_private_key'];
 }
 
 function resolveUserUuid(): string

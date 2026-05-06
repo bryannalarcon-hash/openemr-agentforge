@@ -82,30 +82,75 @@ function w2_respond(int $status, array $body): void
     exit;
 }
 
+/**
+ * Read csrf_private_key from whichever session storage is available —
+ * mirrors tab.php::copilotCsrfPrivateKey so verifyCsrfToken pairs against
+ * the same secret tab.php used at mint-time.
+ */
+function copilot_csrf_private_key(): string
+{
+    $factoryClass = '\\OpenEMR\\Common\\Session\\SessionWrapperFactory';
+    if (class_exists($factoryClass) && method_exists($factoryClass, 'getInstance')) {
+        $factory = $factoryClass::getInstance();
+        if (method_exists($factory, 'getActiveSession')) {
+            $session = $factory->getActiveSession();
+            $existing = (string) ($session->get('csrf_private_key') ?? '');
+            if ($existing !== '') {
+                return $existing;
+            }
+        }
+    }
+    return (string) ($_SESSION['csrf_private_key'] ?? '');
+}
+
+function copilot_verify_csrf_token(string $token): bool
+{
+    if ($token === '') {
+        return false;
+    }
+    $key = copilot_csrf_private_key();
+    if ($key === '') {
+        return false;
+    }
+    $expected = substr(hash_hmac('sha256', 'default', $key), 0, 40);
+    return hash_equals($expected, $token);
+}
+
+function copilot_session_authuser_id(?\Symfony\Component\HttpFoundation\Session\SessionInterface $session): int
+{
+    if ($session !== null) {
+        $v = $session->get('authUserID');
+        if ($v !== null && $v !== '') {
+            return (int) $v;
+        }
+    }
+    return (int) ($_SESSION['authUserID'] ?? 0);
+}
+
 try {
     if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
         w2_respond(405, ['status' => 'error', 'error' => 'method_not_allowed']);
     }
 
     // CSRF — accept either the standard token field or the X-CSRF-Token header
-    // (the chat panel posts via fetch with the header form). verifyCsrfToken
-    // requires the active session as its second argument; passing only the
-    // token throws ArgumentCountError on PHP 8+.
-    //
-    // Same SessionWrapperFactory gap on the older deployed openemr image as
-    // tab.php's copilotCollectCsrfToken: in that build the factory has no
-    // getActiveSession() method. When that's the case we already failed to
-    // mint a CSRF token at tab.php time, so the panel is shipping an empty
-    // string anyway — refuse the upload with a 403 instead of 500'ing.
-    $csrfToken = $_POST['csrf_token_form']
-        ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-    $factory = SessionWrapperFactory::getInstance();
-    if (!method_exists($factory, 'getActiveSession')) {
+    // (the chat panel posts via fetch with the header form). We verify
+    // against the same csrf_private_key that tab.php uses to mint
+    // window.__COPILOT_CSRF_TOKEN__ — see copilot_csrf_private_key()
+    // below. This handles both the modern fork (Symfony wrapped session)
+    // and the deployed openemr/openemr:latest image, whose
+    // SessionWrapperFactory has no getActiveSession(): for that image
+    // copilot_csrf_private_key() falls back to bare $_SESSION, which is
+    // also what the image's own CsrfUtils backs onto.
+    $csrfToken = (string) ($_POST['csrf_token_form'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
+    if (!copilot_verify_csrf_token($csrfToken)) {
         w2_respond(403, ['status' => 'error', 'error' => 'csrf']);
     }
-    $session = $factory->getActiveSession();
-    if (!CsrfUtils::verifyCsrfToken((string) $csrfToken, $session)) {
-        w2_respond(403, ['status' => 'error', 'error' => 'csrf']);
+    // Resolve the wrapped session if available — used downstream for
+    // authUserID lookup. May be null on the older image; that's fine.
+    $session = null;
+    $factory = SessionWrapperFactory::getInstance();
+    if (method_exists($factory, 'getActiveSession')) {
+        $session = $factory->getActiveSession();
     }
 
     $patientId = isset($_POST['patient_id']) ? (string) $_POST['patient_id'] : '';
@@ -152,20 +197,16 @@ try {
     //    $higher_level_path='', $path_depth='1', $skip_acl_check=false)
     // Returns: ["doc_id" => int, "url" => string, "name" => string] or false.
     //
-    // Resolve $owner from the wrapped session FIRST, falling back to bare
-    // $_SESSION. Bare $_SESSION['authUserID'] is empty in newer
-    // openemr/openemr:latest builds where auth keys live only under the
-    // wrapped Symfony session. addNewDocument's own internal fallback
-    // calls SessionWrapperFactory::getInstance()->getActiveSession()
-    // unguarded — when the deployed image's factory lacks that method
-    // it throws "Call to undefined method ... getActiveSession()" and
-    // we catch it as 'unhandled' below. Always passing a non-empty
-    // owner short-circuits that branch entirely.
-    $owner = (int) ($session->get('authUserID') ?? $_SESSION['authUserID'] ?? 0);
+    // Resolve $owner via copilot_session_authuser_id() so it works on the
+    // older deployed openemr image (no wrapped session) and the modern
+    // fork. addNewDocument's internal empty-owner branch calls
+    // SessionWrapperFactory::getInstance()->getActiveSession() unguarded
+    // — passing a non-empty owner short-circuits that branch entirely.
+    $owner = copilot_session_authuser_id($session);
     if ($owner === 0) {
-        // Last resort: pin to the admin user (id=1) so the document still
-        // persists rather than 500'ing the upload. The chat panel's audit
-        // trail (pending_extraction.reviewer_id) doesn't depend on this.
+        // Last resort: pin to admin (id=1) so the document still persists
+        // rather than 500'ing. pending_extraction.reviewer_id is set
+        // separately at the review step, so this audit slot stays accurate.
         $owner = 1;
     }
     $stored = addNewDocument(
