@@ -41,6 +41,7 @@ stages:
   - typecheck
   - test
   - eval-gate
+  - deploy
 
 variables:
   GIT_STRATEGY: clone
@@ -93,3 +94,32 @@ eval-gate:
         - agent/**/*
         - .gitlab-ci.yml
     - if: $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "main"
+
+# Auto-deploy to Railway on master push. Requires a masked + protected
+# CI/CD variable RAILWAY_TOKEN (project-scoped Railway token, scope:
+# project 3f2a4da2-f7b8-47ee-b5ff-8f8c2c5b53bd / production).
+# Path-changed-only rules avoid redeploying when a docs-only commit lands.
+deploy-agent:
+  stage: deploy
+  image: ghcr.io/railwayapp/cli:latest
+  needs: [eval-gate]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master"
+      changes:
+        - agent/**/*
+        - Dockerfile.agent
+  script:
+    - railway up --service agent --detach
+
+deploy-openemr:
+  stage: deploy
+  image: ghcr.io/railwayapp/cli:latest
+  needs: [eval-gate]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master"
+      changes:
+        - interface/**/*
+        - Dockerfile
+        - deploy/seed/**/*
+  script:
+    - railway up --service openemr --detach
