@@ -75,6 +75,23 @@ export interface Config {
   readonly cache: {
     readonly bundleTtlSeconds: number;
   };
+  readonly rag: {
+    /** Voyage embedder API key. When unset, the RAG subsystem is disabled. */
+    readonly voyageApiKey: string | undefined;
+    /** Cohere reranker key. Optional — IdentityReranker is the fallback. */
+    readonly cohereApiKey: string | undefined;
+    /** pgvector connection string. When unset, the RAG subsystem is disabled. */
+    readonly pgUrl: string | undefined;
+    /** Informational tag stored on indexed chunks; bumping it does NOT
+     *  auto-trigger re-embed — run agent/scripts/rag-build.ts for that. */
+    readonly indexVersion: string;
+  };
+  readonly supervisorGraph: {
+    /** SUPERVISOR_GRAPH_ENABLED=1 routes /chat through the supervisor +
+     *  citation_finder + judge_b sub-agents instead of the loop runner.
+     *  Default off until the recorded eval baseline is bumped (T7). */
+    readonly enabled: boolean;
+  };
 }
 
 export interface LoadConfigOptions {
@@ -219,6 +236,12 @@ export function loadConfig(options: LoadConfigOptions = {}): Config {
   const anthropicBaseUrl = readOptional(env, 'ANTHROPIC_BASE_URL');
   const bundleTtl = readInt(env, 'BUNDLE_TTL_SECONDS', 600);
 
+  const voyageApiKey = readOptional(env, 'VOYAGE_API_KEY');
+  const cohereApiKey = readOptional(env, 'COHERE_API_KEY');
+  const ragPgUrl = readOptional(env, 'RAG_PG_URL');
+  const ragIndexVersion = readString(env, 'RAG_INDEX_VERSION', 'v1', false, allowMissing);
+  const supervisorGraphEnabled = readBool(env, 'SUPERVISOR_GRAPH_ENABLED', false);
+
   return {
     openemr: { baseUrl: safeBaseUrl, tokenUrl, introspectUrl },
     oauth: { clientId, clientSecret, systemClientId },
@@ -233,5 +256,12 @@ export function loadConfig(options: LoadConfigOptions = {}): Config {
     server: { port, siteId: site },
     prewarm: { enabled: prewarmEnabled, tickIntervalMs: prewarmTickMs },
     cache: { bundleTtlSeconds: bundleTtl },
+    rag: {
+      voyageApiKey,
+      cohereApiKey,
+      pgUrl: ragPgUrl,
+      indexVersion: ragIndexVersion,
+    },
+    supervisorGraph: { enabled: supervisorGraphEnabled },
   };
 }

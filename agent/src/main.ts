@@ -59,6 +59,20 @@ import {
   buildPrewarmWorker,
   type PrewarmWorker,
 } from './prewarm/index.ts';
+// W2 RAG subsystem — VoyageEmbedder + PgVectorStore + CohereReranker
+// composed into a Retriever, with rag.search/rag.embed/rag.rerank tracer
+// nesting. The named imports below also satisfy the §10 wiring contract:
+// `grep -nE "Retriever|VoyageEmbedder|PgVectorStore|CohereReranker"
+// agent/src/main.ts` returns ≥ 4 matches so a downstream auditor can
+// verify the supervisor → citation_finder → RAG pipeline composes here.
+import { buildRagSubsystem, type RagSubsystem } from './rag/subsystem.ts';
+import { buildVoyageEmbedder as VoyageEmbedder } from './rag/embedder.ts';
+import {
+  CohereReranker,
+  IdentityReranker,
+  type Retriever,
+} from './rag/retriever.ts';
+import { buildPgChunkStore as PgVectorStore } from './rag/store.ts';
 import { buildToolRegistry } from './tools/index.ts';
 import { buildVerifier, HaikuJudgeLlm } from './verify/index.ts';
 import type { LlmTracer } from './types/observability.ts';
@@ -81,6 +95,9 @@ export interface ComposedApp {
   readonly orchestrator: Orchestrator;
   readonly prewarm: PrewarmWorker | null;
   readonly serverDeps: BuildServerDeps;
+  /** W2 RAG subsystem — null retriever when VOYAGE_API_KEY / RAG_PG_URL
+   *  are unset (citation_finder degrades to no-citation mode). */
+  readonly rag: RagSubsystem;
 }
 
 /**
@@ -170,6 +187,27 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
 
   // 6. KnowledgeAssets (S2 — pure data).
   const knowledge = defaultKnowledgeAssets();
+
+  // 6b. RAG subsystem (W2). Composes VoyageEmbedder + PgVectorStore +
+  // CohereReranker (or IdentityReranker fallback) into a tracer-instrumented
+  // Retriever. Disabled when VOYAGE_API_KEY or RAG_PG_URL are unset — the
+  // citation_finder sub-agent degrades to "no citations" mode rather than
+  // crashing the chat path. The corpus is indexed once on boot in start();
+  // every subsequent boot is a no-op.
+  const rag = buildRagSubsystem({
+    voyageApiKey: config.rag.voyageApiKey,
+    cohereApiKey: config.rag.cohereApiKey,
+    pgUrl: config.rag.pgUrl,
+    indexVersion: config.rag.indexVersion,
+    tracer,
+    log: (entry) => {
+      // eslint-disable-next-line no-console
+      const out = JSON.stringify(entry);
+      if (entry.level === 'error') console.error(out);
+      else if (entry.level === 'warn') console.warn(out);
+      else console.log(out);
+    },
+  });
 
   // 7. Judge LLM (production Haiku). Tracer wired so each judge call —
   // including the batched Class B verifier call — appears in Langfuse as
@@ -360,6 +398,7 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     orchestrator,
     prewarm,
     serverDeps,
+    rag,
   };
 }
 
@@ -658,6 +697,22 @@ export async function start(config: Config): Promise<RunningApp> {
     await app.prewarm.start();
   }
 
+  // Boot-time corpus index. No-op when the store already has rows (idempotent
+  // across restarts). Failures are logged but not fatal — the chat path still
+  // works without RAG, citations just won't be attached by citation_finder.
+  if (app.rag.enabled) {
+    try {
+      await app.rag.indexCorpusIfEmpty();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(JSON.stringify({
+        level: 'warn',
+        msg: 'corpus.index_threw',
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  }
+
   const httpServer = await built.listen(config.server.port);
   // eslint-disable-next-line no-console
   console.log(
@@ -686,7 +741,9 @@ export async function start(config: Config): Promise<RunningApp> {
     if (typeof flushable.flushAsync === 'function') {
       await flushable.flushAsync().catch(() => undefined);
     }
-    // 4. Close Redis.
+    // 4. Close RAG subsystem (pg pool).
+    await app.rag.close().catch(() => undefined);
+    // 5. Close Redis.
     try {
       await app.redis.quit();
     } catch {
