@@ -272,3 +272,83 @@ test('briefing: failed citations dropped silently with hidden-count footer', asy
     assert.match(final.answer, /hidden — verification failed/);
     assert.equal(final.citations.length, 1);
 });
+
+test('chat: attachedDocIds are unioned into ConversationState.acceptedDocIds and persist across turns', async () => {
+    const h = buildHarness();
+    h.anthropic.messages.setScript([
+        submitFinalAnswerResponse({
+            answer: 'ok',
+            citations: [{ resource_type: 'Condition', resource_id: 'cond-elena-t2dm', claim: 'x' }],
+            confidence: 'high',
+        }),
+    ]);
+    // Turn 1 — body sends two doc ids.
+    for await (const _ev of h.orchestrator.chat({
+        conversationId: conversationId('conv-cite'),
+        userId: userId('user-A'),
+        userToken: 'tok',
+        patientId: patientId('patient-elena-rivera'),
+        siteId: siteId('default'),
+        userMessage: 'first',
+        attachedDocIds: ['doc-a', 'doc-b'],
+    })) { /* drain */ }
+    let persisted = await h.conversations.get(conversationId('conv-cite'));
+    assert.ok(persisted);
+    assert.deepEqual(persisted!.acceptedDocIds, ['doc-a', 'doc-b']);
+
+    // Turn 2 — body sends a NEW doc id; must union with the prior list.
+    h.anthropic.messages.setScript([
+        submitFinalAnswerResponse({
+            answer: 'ok2',
+            citations: [{ resource_type: 'Condition', resource_id: 'cond-elena-t2dm', claim: 'x' }],
+            confidence: 'high',
+        }),
+    ]);
+    for await (const _ev of h.orchestrator.chat({
+        conversationId: conversationId('conv-cite'),
+        userId: userId('user-A'),
+        userToken: 'tok',
+        patientId: patientId('patient-elena-rivera'),
+        siteId: siteId('default'),
+        userMessage: 'second',
+        attachedDocIds: ['doc-c', 'doc-a'], // doc-a is a re-send (must dedup)
+    })) { /* drain */ }
+    persisted = await h.conversations.get(conversationId('conv-cite'));
+    assert.deepEqual(persisted!.acceptedDocIds, ['doc-a', 'doc-b', 'doc-c']);
+});
+
+test('chat: omitting attachedDocIds preserves prior state.acceptedDocIds (recovery path)', async () => {
+    const h = buildHarness();
+    // Pre-seed state with one doc id from a prior turn.
+    await h.conversations.put({
+        id: conversationId('conv-recover'),
+        userId: userId('user-A'),
+        patientId: patientId('patient-elena-rivera'),
+        siteId: siteId('default'),
+        messages: [],
+        toolCalls: [],
+        startedAt: new Date().toISOString(),
+        lastActivityAt: new Date().toISOString(),
+        ttlExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        acceptedDocIds: ['doc-prior'],
+    });
+    h.anthropic.messages.setScript([
+        submitFinalAnswerResponse({
+            answer: 'ok',
+            citations: [{ resource_type: 'Condition', resource_id: 'cond-elena-t2dm', claim: 'x' }],
+            confidence: 'high',
+        }),
+    ]);
+    // Turn — body sends NO attachedDocIds. The orchestrator must not erase
+    // the persisted list.
+    for await (const _ev of h.orchestrator.chat({
+        conversationId: conversationId('conv-recover'),
+        userId: userId('user-A'),
+        userToken: 'tok',
+        patientId: patientId('patient-elena-rivera'),
+        siteId: siteId('default'),
+        userMessage: 'follow-up',
+    })) { /* drain */ }
+    const persisted = await h.conversations.get(conversationId('conv-recover'));
+    assert.deepEqual(persisted!.acceptedDocIds, ['doc-prior']);
+});

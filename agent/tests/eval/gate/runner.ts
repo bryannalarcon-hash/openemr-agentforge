@@ -46,13 +46,19 @@ const DEFAULT_THRESHOLDS: Record<RubricName, number> = {
 
 const DEFAULT_MAX_REGRESSION = 0.05;
 
-function loadCases(): EvalCase[] {
+function loadCases(opts: { inlineOnly: boolean; recordedOnly: boolean }): EvalCase[] {
     if (!existsSync(CASES_DIR)) {
         throw new Error(`gate: cases dir does not exist: ${CASES_DIR}`);
     }
-    const files = readdirSync(CASES_DIR).filter((f) => f.endsWith('.json')).sort();
+    let files = readdirSync(CASES_DIR).filter((f) => f.endsWith('.json')).sort();
+    if (opts.inlineOnly) {
+        files = files.filter((f) => !f.startsWith('rec-'));
+    }
+    if (opts.recordedOnly) {
+        files = files.filter((f) => f.startsWith('rec-'));
+    }
     if (files.length === 0) {
-        throw new Error(`gate: no cases under ${CASES_DIR}`);
+        throw new Error(`gate: no cases under ${CASES_DIR} (inlineOnly=${opts.inlineOnly}, recordedOnly=${opts.recordedOnly})`);
     }
     return files.map((f) => {
         const raw = JSON.parse(readFileSync(join(CASES_DIR, f), 'utf8')) as EvalCase;
@@ -146,7 +152,18 @@ function gate(report: GateReport, baseline: GateBaseline): { ok: boolean; reason
 
 function main(argv: ReadonlyArray<string>): void {
     const writeBaseline = argv.includes('--baseline');
-    const cases = loadCases();
+    // Two filter flags so the sabotage-confidence test can isolate
+    // the load-bearing tier: --inline-only skips trace_ref cases,
+    // --recorded-only skips inline-trace cases. Without either flag
+    // both tiers run together (the production gate behavior).
+    const inlineOnly = argv.includes('--inline-only');
+    const recordedOnly = argv.includes('--recorded-only');
+    if (inlineOnly && recordedOnly) {
+        // eslint-disable-next-line no-console
+        console.error('eval-gate: --inline-only and --recorded-only are mutually exclusive');
+        process.exit(2);
+    }
+    const cases = loadCases({ inlineOnly, recordedOnly });
     const reports = cases.map((c) => applyRubricsToCase(c, loadTrace(c)));
     const aggregateReport = aggregate(reports);
     const report: GateReport = {

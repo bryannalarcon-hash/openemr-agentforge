@@ -267,8 +267,27 @@ class LangfuseTracer implements LlmTracer {
         });
         throw err;
       } finally {
-        // Flush is async; we call it but do not await to keep trace() non-blocking.
-        void this._client.flushAsync().catch(() => undefined);
+        // AWAIT the flush. Previously this was `void flushAsync()` to
+        // keep trace() non-blocking, but in production that meant the
+        // trace promise resolved before any HTTP request reached
+        // Langfuse — and because the HTTP tracing middleware is invoked
+        // *as* the request closes (`res.on('finish'/'close')`), the
+        // Node event loop often had no quiet moment to send the queued
+        // flush before the next request kicked in. Symptom: traces
+        // intermittently or completely missing from the Langfuse UI
+        // even though every span was logically created.
+        //
+        // The trace fn already returns AFTER the HTTP response has
+        // been sent (the middleware's promise settles on res.finish),
+        // so awaiting flush here delays the trace's lifecycle but NOT
+        // the user-perceived latency. The flushAt:1 SDK config already
+        // means every event triggers a flush; awaiting just ensures
+        // the network round-trip lands before we move on.
+        try {
+          await this._client.flushAsync();
+        } catch {
+          /* ingest failure already logged by SDK; never fail the trace fn */
+        }
       }
     });
   }
@@ -493,8 +512,25 @@ export function buildTracer(env: ObservabilityEnv): LlmTracer {
     publicKey: env.LANGFUSE_PUBLIC_KEY ?? '',
     secretKey: env.LANGFUSE_SECRET_KEY ?? '',
     baseUrl: env.LANGFUSE_BASE_URL,
-    // Disable automatic flushing — we flush explicitly in trace()
-    flushAt: 1,
+    // Auto-flush DISABLED. The previous config (flushAt:1) auto-flushed
+    // after every span/generation, but the SDK's flushAsync() only
+    // waits for `pendingEventProcessingPromises`, NOT for the in-flight
+    // ingestion HTTP requests that auto-flush kicks off. Net result:
+    // tracer.trace's finally would call `flushAsync()` against an
+    // already-drained queue, return immediately, and the trace promise
+    // would resolve while the actual POST to Langfuse was still in
+    // flight (or never sent if the process moved on). Symptom in
+    // production: NO new traces ever appearing in the Langfuse UI even
+    // though every span/generation was created.
+    //
+    // With flushAt set to MAX_SAFE_INTEGER and flushInterval:0, events
+    // accumulate in the in-memory queue throughout a trace. The
+    // explicit `await flushAsync()` in trace()'s finally now finds the
+    // queue full, calls `flush(callback)`, and the callback fires from
+    // inside the SDK's `fetchWithRetry(...).then(done)` — which means
+    // resolving only after the HTTP response completes. A unit test at
+    // tests/unit/observability/tracer-flush.test.ts pins this contract.
+    flushAt: Number.MAX_SAFE_INTEGER,
     flushInterval: 0,
   });
 

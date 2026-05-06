@@ -44,6 +44,27 @@ const inputSchema: JSONSchema = {
                     claim: { type: 'string', minLength: 1 },
                     field: { type: 'string' },
                     source_version_id: { type: 'string' },
+                    // W2 citation extensions. Optional; default for `source_type`
+                    // is 'fhir' so existing W1 sites continue to work unchanged.
+                    // When the LLM references an attached-document fact (the
+                    // Accept-for-Conversation path) it MUST set source_type
+                    // to 'document' and supply quote_or_value so the verifier
+                    // can route through the document path instead of the
+                    // FHIR refetch (which would fail for DocumentReference
+                    // citations on locally-uploaded files).
+                    source_type: {
+                        type: 'string',
+                        enum: ['fhir', 'document', 'guideline'],
+                    },
+                    page_or_section: { type: 'string' },
+                    field_or_chunk_id: { type: 'string' },
+                    quote_or_value: { type: 'string' },
+                    bbox: {
+                        type: 'array',
+                        items: { type: 'number' },
+                        minItems: 4,
+                        maxItems: 4,
+                    },
                 },
                 required: ['resource_type', 'resource_id', 'claim'],
                 additionalProperties: false,
@@ -83,6 +104,11 @@ interface RawCitation {
     claim: string;
     field?: string;
     source_version_id?: string;
+    source_type?: 'fhir' | 'document' | 'guideline';
+    page_or_section?: string;
+    field_or_chunk_id?: string;
+    quote_or_value?: string;
+    bbox?: [number, number, number, number];
 }
 
 interface RawSubmit {
@@ -102,6 +128,11 @@ function buildAnswer(raw: RawSubmit): FinalAnswer {
         };
         if (c.field !== undefined) cite.field = c.field;
         if (c.source_version_id !== undefined) cite.sourceVersionId = c.source_version_id;
+        if (c.source_type !== undefined) cite.source_type = c.source_type;
+        if (c.page_or_section !== undefined) cite.page_or_section = c.page_or_section;
+        if (c.field_or_chunk_id !== undefined) cite.field_or_chunk_id = c.field_or_chunk_id;
+        if (c.quote_or_value !== undefined) cite.quote_or_value = c.quote_or_value;
+        if (c.bbox !== undefined) cite.bbox = c.bbox;
         return cite;
     });
     const answer: FinalAnswer = {

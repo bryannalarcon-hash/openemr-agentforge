@@ -33,6 +33,7 @@
 
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import express from 'express';
+import { createHash } from 'node:crypto';
 
 import {
     EXTRACTION_DOC_TYPES,
@@ -41,6 +42,15 @@ import {
 import type { ExtractionResult, ExtractionSessionStore } from '../../extraction/types.ts';
 import type { PdfExtractor } from '../../extraction/pdf-extractor.ts';
 import { requirePrincipal } from '../middleware/auth.ts';
+
+/** Short, non-reversible fingerprint of a document_id so the WARN log
+ *  on stub-fire records "which document" without writing the raw id
+ *  into logs. Per CLAUDE.md PHI rules, document identifiers go through
+ *  the scrubber — first 8 hex chars of sha256 keeps it greppable
+ *  without round-tripping the id. */
+function redactDocId(documentId: string): string {
+    return createHash('sha256').update(documentId).digest('hex').slice(0, 8);
+}
 
 export interface ExtractRoutesDeps {
     /** Production: Anthropic-backed PDF extractor. Tests/dev: stub. */
@@ -146,6 +156,24 @@ export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
                     ? (deps.stubExtractor as PdfExtractor)
                     : deps.extractor;
 
+                // Audit trail: when the stub actually fires, emit a
+                // WARN-level log with the principal, doc_type, and a
+                // redacted document_id hash. Production deploys gate
+                // EXTRACT_TEST_OVERRIDE off so this never runs in real
+                // traffic; in dev/test environments operators can grep
+                // for the marker to confirm the override path is active.
+                if (useStub) {
+                    // eslint-disable-next-line no-console
+                    console.warn(JSON.stringify({
+                        level: 'warn',
+                        event: 'extract.stub_fired',
+                        msg: 'X-Extract-Mode: stub honored — returning canned data instead of calling the VLM',
+                        userId: principal.userId,
+                        doc_type: body.doc_type,
+                        doc_id_hash: redactDocId(body.document_id),
+                    }));
+                }
+
                 const result = await extractorForRequest.extract({
                     pdfBytes,
                     documentId: body.document_id,
@@ -178,6 +206,13 @@ export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
                 const conversationId = typeof body.conversation_id === 'string' && body.conversation_id.length > 0
                     ? body.conversation_id
                     : null;
+                // Surface the actual extractor tier on the response.
+                // tier='stub' lets the UI render a "test fixture data —
+                // not a real extraction" banner so a clinician never
+                // mistakes a stub run for a clinical extraction.
+                // ExtractionTier accepts 'session' | 'db' | 'vlm';
+                // 'stub' is widened here as a transport-layer marker.
+                const tier: 'vlm' | 'stub' = useStub ? 'stub' : 'vlm';
                 if (deps.sessionStore && conversationId && result.validationErrors.length === 0) {
                     const sessionResult: ExtractionResult = {
                         docType: body.doc_type,
@@ -204,7 +239,7 @@ export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
                         doc_type: body.doc_type,
                         extraction_json: result.data,
                         validation_errors: result.validationErrors,
-                        tier: 'vlm',
+                        tier,
                         tokens_in: result.tokensIn,
                         tokens_out: result.tokensOut,
                     },

@@ -32,6 +32,8 @@ import type {
 import { verifyClassA } from './class-a.ts';
 import { verifyClassBBatch, type ClassBBatchItem } from './class-b.ts';
 import { verifyClassC } from './class-c.ts';
+import { verifyClassDocument } from './class-document.ts';
+import { verifyClassGuideline } from './class-guideline.ts';
 import { detectClaimClass } from './class-detector.ts';
 import { detectRecommendation } from './recommendation-detector.ts';
 
@@ -96,7 +98,7 @@ export class DefaultVerifier implements Verifier {
    * on failures so the span visually flags red in the trace waterfall.
    */
   private async withVerifierSpan(
-    verifierClass: 'A' | 'B' | 'C',
+    verifierClass: 'A' | 'B' | 'C' | 'document' | 'guideline',
     fn: () => Promise<ClaimVerification>,
   ): Promise<ClaimVerification> {
     if (this.tracer === undefined) return fn();
@@ -201,6 +203,20 @@ export class DefaultVerifier implements Verifier {
             fhir: ctx.fhir,
             userToken: ctx.authToken,
           }));
+          break;
+        case 'class-document':
+          // Pass-through shape check. The extraction itself was validated
+          // by Ajv at /extract time; the citation triple
+          // (resource_id + page_or_section + quote_or_value) was captured
+          // there. We only ensure the LLM forwarded those fields.
+          // eslint-disable-next-line no-await-in-loop
+          perClaim[i] = await this.withVerifierSpan('document', async () => verifyClassDocument({ citation }));
+          break;
+        case 'class-guideline':
+          // Pass-through shape check. The chunk was retrieved from the
+          // indexed corpus and ranked at retrieval time.
+          // eslint-disable-next-line no-await-in-loop
+          perClaim[i] = await this.withVerifierSpan('guideline', async () => verifyClassGuideline({ citation }));
           break;
       }
     }

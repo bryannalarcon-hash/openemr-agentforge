@@ -20,6 +20,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 
 import { ForbiddenError, NotFoundError, UpstreamError } from '../../types/errors.ts';
 import type { Orchestrator, OrchestratorEvent } from '../../types/orchestrator.ts';
+import type { ConversationStore } from '../../types/cache.ts';
 import {
   appointmentId as makeAppointmentId,
   conversationId as makeConversationId,
@@ -40,6 +41,14 @@ export interface ChatRoutesDeps {
    *  extraction from this store and inject a compact summary into the
    *  user message so the orchestrator's LLM has the doc context. */
   sessionStore?: ExtractionSessionStore;
+  /**
+   * W2 citation continuity: optional ConversationStore peek so we can
+   * recover `acceptedDocIds` from prior turns when the client forgets to
+   * resend `attachedDocs[]` (e.g., panel.js lost its in-memory map after
+   * a page refresh). When omitted, only the request body's attachedDocs
+   * drive context — back-compat with tests that mock no store.
+   */
+  conversationStore?: ConversationStore;
 }
 
 interface AttachedDocRef {
@@ -63,6 +72,27 @@ interface ChatRequestBody {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+/**
+ * Union the request's attachedDocs[] with prior turns' acceptedDocIds
+ * persisted in ConversationState, dedup'ing on documentId. Doc-type
+ * metadata from the request body wins over the bare-id form recovered
+ * from state.
+ */
+function mergeDocRefs(
+  fromRequest: ReadonlyArray<AttachedDocRef>,
+  priorIds: ReadonlyArray<string>,
+): AttachedDocRef[] {
+  const byId = new Map<string, AttachedDocRef>();
+  for (const id of priorIds) {
+    if (typeof id !== 'string' || id.length === 0) continue;
+    byId.set(id, { documentId: id });
+  }
+  for (const ref of fromRequest) {
+    byId.set(ref.documentId, ref); // request beats state on doc-type metadata
+  }
+  return [...byId.values()];
 }
 
 function parseAttachedDocs(value: unknown): AttachedDocRef[] {
@@ -138,8 +168,21 @@ async function buildAttachmentContext(
       if (!result) continue;
       const summary = summarizeExtraction(result.data);
       if (!summary) continue;
+      // The doc-citation contract: when the LLM references any fact from
+      // this attached doc, it MUST emit a citation with
+      //   resource_type='DocumentReference', resource_id=<this id>,
+      //   source_type='document', plus quote_or_value=<the verbatim value>.
+      // Without this guidance the LLM either drops citations entirely or
+      // tries to cite an internal FHIR resource that doesn't exist —
+      // either way the answer ships without a source-of-truth chip.
       blocks.push(
-        `Document attached to this conversation (${result.docType}, id ${ref.documentId}):\n${summary}`,
+        `Document attached to this conversation (${result.docType}, id ${ref.documentId}):\n`
+          + `${summary}\n`
+          + `When you reference any fact from this document, cite it via submit_final_answer with `
+          + `resource_type='DocumentReference', resource_id='${ref.documentId}', `
+          + `source_type='document', and quote_or_value=<the literal value or short verbatim quote>. `
+          + `Apply this on EVERY turn (not just the first) — the user expects the citation chip to keep `
+          + `pointing back to this attached document for follow-up questions about it.`,
       );
     } catch {
       // best-effort — never break chat over a session-store hiccup
@@ -193,12 +236,38 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
     const principal = requirePrincipal(req);
     const token = req.locals?.token ?? '';
 
-    // Bug #10: enrich the user message with summaries of any
-    // Accept-for-Conversation attachments stored in the session-store
-    // for this conversationId. Without this, the LLM sees only the raw
-    // user message and (correctly) reports "no document was attached"
-    // because it has no signal of the upload.
-    const attachedDocs = parseAttachedDocs(body.attachedDocs);
+    // Bug #10 + W2 citation continuity: enrich the user message with
+    // summaries of any Accept-for-Conversation attachments. We union TWO
+    // sources of doc ids:
+    //
+    //   1. body.attachedDocs[] — what panel.js sent on this turn (drives
+    //      turn 1 right after accept_session, while the in-memory map is
+    //      still populated).
+    //
+    //   2. state.acceptedDocIds — what we persisted on prior turns. This
+    //      is the recovery path: page refresh, panel.js attachment-map
+    //      drop, or any other client-side state loss. Without this,
+    //      follow-up turns silently lose the citation chain.
+    //
+    // The union is what we both (a) build context from and (b) thread
+    // into orchestrator.chat() so the orchestrator persists the merged
+    // list back. Bounded by buildAttachmentContext's per-doc cost; the
+    // orchestrator caps the persisted list separately.
+    const requestAttachedDocs = parseAttachedDocs(body.attachedDocs);
+    let priorAcceptedDocIds: string[] = [];
+    if (deps.conversationStore) {
+      try {
+        const existing = await deps.conversationStore.get(convId);
+        if (existing?.acceptedDocIds && Array.isArray(existing.acceptedDocIds)) {
+          priorAcceptedDocIds = existing.acceptedDocIds.filter(
+            (id): id is string => typeof id === 'string' && id.length > 0,
+          );
+        }
+      } catch {
+        // best-effort — never break chat over a store hiccup
+      }
+    }
+    const attachedDocs: AttachedDocRef[] = mergeDocRefs(requestAttachedDocs, priorAcceptedDocIds);
     let userMessageForOrchestrator: string = body.message;
     if (deps.sessionStore && attachedDocs.length > 0) {
       const ctx = await buildAttachmentContext(deps.sessionStore, String(convId), attachedDocs);
@@ -267,6 +336,9 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
         siteId: site,
         ...(apptId !== undefined ? { appointmentId: apptId } : {}),
         userMessage: userMessageForOrchestrator,
+        ...(attachedDocs.length > 0
+          ? { attachedDocIds: attachedDocs.map((d) => d.documentId) }
+          : {}),
       });
       iterator = stream[Symbol.asyncIterator]();
       const first = await iterator.next();

@@ -54,6 +54,17 @@ export interface EvalCase {
     trace_ref?: string;
     /** Inline pre-recorded trace. If absent, runner reads traces/<id>.json. */
     trace?: RecordedTrace;
+    /** Optional recipe for the recorder (eval:record) to drive the live
+     *  agent and produce/refresh the trace at trace_ref. Ignored by the
+     *  rubric runner — the runner only ever reads `trace` or
+     *  traces/<trace_ref>.json. */
+    record?: {
+        kind: 'extract';
+        doc_type: 'lab_pdf' | 'intake_form' | 'medication_list';
+        patient_id: string;
+        document_id: string;
+        pdf_lines: string[];
+    };
     expected: CaseExpected;
 }
 

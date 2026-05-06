@@ -210,6 +210,60 @@ test('POST /extract: 415 on unsupported content type from real extractor', async
     assert.equal(res.body.data.detected_content_type, 'docx');
 });
 
+test('POST /extract: stub fire surfaces tier="stub" in response', async () => {
+    process.env['EXTRACT_TEST_OVERRIDE'] = 'allow';
+    try {
+        const app = makeAppWithBothExtractors();
+        const res = await request(app)
+            .post('/extract')
+            .set('X-Extract-Mode', 'stub')
+            .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
+        assert.equal(res.status, 200);
+        assert.equal(res.body.data.tier, 'stub',
+            'stub override must surface tier="stub" so the UI can render the test-fixture banner');
+    } finally {
+        delete process.env['EXTRACT_TEST_OVERRIDE'];
+    }
+});
+
+test('POST /extract: real path surfaces tier="vlm" in response', async () => {
+    delete process.env['EXTRACT_TEST_OVERRIDE'];
+    const app = makeAppWithBothExtractors();
+    const res = await request(app)
+        .post('/extract')
+        .set('X-Extract-Mode', 'stub') // attempted but gate is closed
+        .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.tier, 'vlm',
+        'header without gate-open must NOT flip tier to stub — production must never expose stub mode by header alone');
+});
+
+test('POST /extract: stub fire emits a WARN log line', async () => {
+    process.env['EXTRACT_TEST_OVERRIDE'] = 'allow';
+    const captured: string[] = [];
+    const original = console.warn;
+    console.warn = (msg: unknown) => { captured.push(String(msg)); };
+    try {
+        const app = makeAppWithBothExtractors();
+        await request(app)
+            .post('/extract')
+            .set('X-Extract-Mode', 'stub')
+            .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
+        const found = captured.find((l) => l.includes('extract.stub_fired'));
+        assert.ok(found, `expected a WARN log with event=extract.stub_fired; got: ${captured.join('|').slice(0, 400)}`);
+        const parsed = JSON.parse(found ?? '{}') as { userId?: string; doc_type?: string; doc_id_hash?: string };
+        assert.equal(parsed.doc_type, 'lab_pdf');
+        // Sha256-prefix is 8 hex chars; raw doc id 'd1' must NOT appear.
+        assert.ok(parsed.doc_id_hash && /^[0-9a-f]{8}$/.test(parsed.doc_id_hash),
+            'doc_id_hash must be 8 hex chars (sha256-prefix); not raw');
+        assert.ok(!found.includes('"d1"'),
+            'raw document_id must NEVER appear in the WARN line (PHI scrubber contract)');
+    } finally {
+        console.warn = original;
+        delete process.env['EXTRACT_TEST_OVERRIDE'];
+    }
+});
+
 test('POST /extract: gate open + no header → real extractor still runs', async () => {
     process.env['EXTRACT_TEST_OVERRIDE'] = 'allow';
     try {

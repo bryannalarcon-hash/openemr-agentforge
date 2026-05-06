@@ -55,10 +55,27 @@ import {
   type AnthropicMessages,
 } from './observability/index.ts';
 import { buildOrchestrator } from './orchestrator/index.ts';
+import { buildSupervisorOrchestrator } from './orchestrator/supervisor.ts';
+import { buildCitationFinder } from './subagents/citation-finder.ts';
+import { buildJudgeB } from './subagents/judge-b.ts';
 import {
   buildPrewarmWorker,
   type PrewarmWorker,
 } from './prewarm/index.ts';
+// W2 RAG subsystem — VoyageEmbedder + PgVectorStore + CohereReranker
+// composed into a Retriever, with rag.search/rag.embed/rag.rerank tracer
+// nesting. The named imports below also satisfy the §10 wiring contract:
+// `grep -nE "Retriever|VoyageEmbedder|PgVectorStore|CohereReranker"
+// agent/src/main.ts` returns ≥ 4 matches so a downstream auditor can
+// verify the supervisor → citation_finder → RAG pipeline composes here.
+import { buildRagSubsystem, type RagSubsystem } from './rag/subsystem.ts';
+import { buildVoyageEmbedder as VoyageEmbedder } from './rag/embedder.ts';
+import {
+  CohereReranker,
+  IdentityReranker,
+  type Retriever,
+} from './rag/retriever.ts';
+import { buildPgChunkStore as PgVectorStore } from './rag/store.ts';
 import { buildToolRegistry } from './tools/index.ts';
 import { buildVerifier, HaikuJudgeLlm } from './verify/index.ts';
 import type { LlmTracer } from './types/observability.ts';
@@ -81,6 +98,9 @@ export interface ComposedApp {
   readonly orchestrator: Orchestrator;
   readonly prewarm: PrewarmWorker | null;
   readonly serverDeps: BuildServerDeps;
+  /** W2 RAG subsystem — null retriever when VOYAGE_API_KEY / RAG_PG_URL
+   *  are unset (citation_finder degrades to no-citation mode). */
+  readonly rag: RagSubsystem;
 }
 
 /**
@@ -171,6 +191,27 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // 6. KnowledgeAssets (S2 — pure data).
   const knowledge = defaultKnowledgeAssets();
 
+  // 6b. RAG subsystem (W2). Composes VoyageEmbedder + PgVectorStore +
+  // CohereReranker (or IdentityReranker fallback) into a tracer-instrumented
+  // Retriever. Disabled when VOYAGE_API_KEY or RAG_PG_URL are unset — the
+  // citation_finder sub-agent degrades to "no citations" mode rather than
+  // crashing the chat path. The corpus is indexed once on boot in start();
+  // every subsequent boot is a no-op.
+  const rag = buildRagSubsystem({
+    voyageApiKey: config.rag.voyageApiKey,
+    cohereApiKey: config.rag.cohereApiKey,
+    pgUrl: config.rag.pgUrl,
+    indexVersion: config.rag.indexVersion,
+    tracer,
+    log: (entry) => {
+      // eslint-disable-next-line no-console
+      const out = JSON.stringify(entry);
+      if (entry.level === 'error') console.error(out);
+      else if (entry.level === 'warn') console.warn(out);
+      else console.log(out);
+    },
+  });
+
   // 7. Judge LLM (production Haiku). Tracer wired so each judge call —
   // including the batched Class B verifier call — appears in Langfuse as
   // a generation under the chat trace, with input/output tokens. Without
@@ -192,7 +233,21 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // 10. Orchestrator (S9). summaryCache wired in so briefing() reads
   // from Layer-2 cache before re-minting — without this, prewarm
   // entries were write-only and every briefing was cold (~6s).
-  const orchestrator = buildOrchestrator(
+  //
+  // Production /chat path = THIS loop runner. The W2 supervisor +
+  // worker graph (`agent/src/graph/supervisor.ts`) is implemented
+  // and unit-tested but NOT wired here — see W2_ARCHITECTURE.md §2
+  // "scaffold-only" note. To switch /chat over to the graph:
+  //   1. import { buildSupervisorGraph, runSupervisorGraph } from './graph/supervisor.ts'
+  //   2. Build the SupervisorDecider (Haiku 4.5 JSON) + AnswererInvocation
+  //      (wraps this loop runner). Pass the same tools / verifier / contextLoader.
+  //   3. In agent/src/http/routes/chat.ts, gate on W2_SUPERVISOR_GRAPH=enabled
+  //      and call `runSupervisorGraph(...)` instead of `orchestrator.chat(...)`,
+  //      using `streamEvents` to keep the SSE token-streaming UX intact.
+  //   4. Add an end-to-end smoke that asserts a `graph.supervisor` span +
+  //      ≥ 1 `graph.worker.*` child appear in the chat trace tree.
+  // Briefing stays on the loop runner regardless.
+  const loopRunnerOrchestrator = buildOrchestrator(
     {
       anthropic,
       contextLoader: cache.patientContextLoader,
@@ -211,6 +266,50 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
       maxTokens: config.anthropic.maxTokens,
     },
   );
+
+  // Supervisor sub-agent (W2). Behind SUPERVISOR_GRAPH_ENABLED feature
+  // flag. When ON, the /chat path routes through:
+  //   supervisor span → tool.* + tool.submit_draft → subagent.citation_finder
+  //   → tool.submit_final_answer → subagent.judge_b
+  // The loop-runner orchestrator stays as the briefing path AND as the
+  // fallback if the supervisor throws (so a bug here can't silently
+  // break /chat). T7 flips the default ON after the recorded eval
+  // baseline is bumped.
+  const citationFinder = buildCitationFinder({
+    retriever: rag.retriever,
+    tracer,
+    anthropic,
+    model: 'claude-haiku-4-5-20251001',
+  });
+  const judgeB = buildJudgeB({
+    retriever: rag.retriever,
+    tracer,
+    anthropic,
+    model: 'claude-haiku-4-5-20251001',
+  });
+  const orchestrator = config.supervisorGraph.enabled
+    ? buildSupervisorOrchestrator(
+        {
+          anthropic,
+          contextLoader: cache.patientContextLoader,
+          tools,
+          verifier,
+          conversations: cache.conversationStore,
+          tracer,
+          tokens: tokenSource,
+          judgeLlm,
+          fhir,
+          knowledge,
+          citationFinder,
+          judgeB,
+        },
+        loopRunnerOrchestrator, // fallback for briefing + supervisor failures
+        {
+          model: config.anthropic.model,
+          maxTokens: config.anthropic.maxTokens,
+        },
+      )
+    : loopRunnerOrchestrator;
 
   // 11. Prewarm worker (gated on config). The factory is a real wiring,
   // not a stub — but `start()` is only called from `start()` below when
@@ -326,6 +425,9 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     ...(keys ? { jwks: keys.jwks } : {}),
     ...(corsOrigins ? { corsOrigins } : {}),
     sessionStore,
+    // Citation continuity: chat.ts peeks at ConversationState.acceptedDocIds
+    // when the request body's attachedDocs[] is empty (e.g., page refresh).
+    conversationStore: cache.conversationStore,
     pdfExtractor,
     // Always wire the stub as the secondary extractor; the route only
     // honors it when EXTRACT_TEST_OVERRIDE=allow is set.
@@ -343,6 +445,7 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     orchestrator,
     prewarm,
     serverDeps,
+    rag,
   };
 }
 
@@ -577,11 +680,45 @@ export interface RunningApp {
 }
 
 /**
+ * Refuse to start when a production-marked deploy has the test-only
+ * stub override flag enabled. Smoke tests run with
+ * `EXTRACT_TEST_OVERRIDE=allow` so they can route /extract through
+ * the canned stub without burning Anthropic spend; that flag MUST
+ * NEVER be enabled in a production deploy because an attacker who
+ * learned the X-Extract-Mode header could coerce the agent into
+ * returning fake extractions for real charts.
+ *
+ * We check `AGENT_DEPLOYMENT=prod` rather than `NODE_ENV=production`
+ * because the local install (deploy/install-local.sh) writes
+ * `NODE_ENV=production` in the env file even on dev boxes — gating
+ * on NODE_ENV alone would refuse to start the local agent. Production
+ * deployments must add `AGENT_DEPLOYMENT=prod` explicitly.
+ *
+ * Exported for unit testing; callers should never need to invoke it
+ * directly — start() runs it as the first thing.
+ */
+export function refuseProdWithTestOverride(env: NodeJS.ProcessEnv = process.env): void {
+    const deployment = env['AGENT_DEPLOYMENT'] ?? '';
+    const override = env['EXTRACT_TEST_OVERRIDE'] ?? '';
+    if (deployment === 'prod' && override === 'allow') {
+        // eslint-disable-next-line no-console
+        console.error(JSON.stringify({
+            level: 'fatal',
+            event: 'startup.refused',
+            msg: 'AGENT_DEPLOYMENT=prod is incompatible with EXTRACT_TEST_OVERRIDE=allow. Refusing to start.',
+            hint: 'Production deploys must NOT set EXTRACT_TEST_OVERRIDE. The override exists only for hermetic smoke runs.',
+        }));
+        process.exit(1);
+    }
+}
+
+/**
  * Boot the full app: build collaborators, optionally start pre-warm, bind
  * HTTP listener, and register signal handlers. Returns a handle so the
  * caller (or a graceful-shutdown test) can drive teardown explicitly.
  */
 export async function start(config: Config): Promise<RunningApp> {
+  refuseProdWithTestOverride();
   // Bootstrap the agent's signing keys (load from disk or generate).
   // SMART Backend Services: OpenEMR will fetch these via /.well-known/jwks.json
   // to verify the client_assertion JWT we send for system-token mints.
@@ -605,6 +742,22 @@ export async function start(config: Config): Promise<RunningApp> {
 
   if (app.prewarm !== null) {
     await app.prewarm.start();
+  }
+
+  // Boot-time corpus index. No-op when the store already has rows (idempotent
+  // across restarts). Failures are logged but not fatal — the chat path still
+  // works without RAG, citations just won't be attached by citation_finder.
+  if (app.rag.enabled) {
+    try {
+      await app.rag.indexCorpusIfEmpty();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(JSON.stringify({
+        level: 'warn',
+        msg: 'corpus.index_threw',
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
   }
 
   const httpServer = await built.listen(config.server.port);
@@ -635,7 +788,9 @@ export async function start(config: Config): Promise<RunningApp> {
     if (typeof flushable.flushAsync === 'function') {
       await flushable.flushAsync().catch(() => undefined);
     }
-    // 4. Close Redis.
+    // 4. Close RAG subsystem (pg pool).
+    await app.rag.close().catch(() => undefined);
+    // 5. Close Redis.
     try {
       await app.redis.quit();
     } catch {

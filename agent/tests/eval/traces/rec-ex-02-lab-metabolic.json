@@ -1,0 +1,37 @@
+{
+  "answer": "Extracted from lab_pdf: Glucose, Fasting, 142, mg/dL, Cholesterol Total, 240, mg/dL, HDL Cholesterol, 38, mg/dL.",
+  "citations": [
+    {
+      "source_type": "document",
+      "resourceType": "DocumentReference",
+      "resourceId": "rec-doc-metabolic-1",
+      "page_or_section": "p.1",
+      "field_or_chunk_id": "glucose_fasting",
+      "quote_or_value": "Glucose, Fasting: 142 mg/dL [HIGH] (70-99)"
+    },
+    {
+      "source_type": "document",
+      "resourceType": "DocumentReference",
+      "resourceId": "rec-doc-metabolic-1",
+      "page_or_section": "p.1",
+      "field_or_chunk_id": "cholesterol_total",
+      "quote_or_value": "Cholesterol Total: 240 mg/dL [HIGH] (<200)"
+    },
+    {
+      "source_type": "document",
+      "resourceType": "DocumentReference",
+      "resourceId": "rec-doc-metabolic-1",
+      "page_or_section": "p.1",
+      "field_or_chunk_id": "hdl_cholesterol",
+      "quote_or_value": "HDL Cholesterol: 38 mg/dL [LOW] (>=40)"
+    }
+  ],
+  "extractions": [
+    {
+      "doc_type": "lab_pdf",
+      "validation_errors": [],
+      "schema_version": "lab_pdf.v1"
+    }
+  ],
+  "refused": false
+}

@@ -1,0 +1,199 @@
+# =============================================================================
+# AgentForge — production-shaped docker compose stack.
+# =============================================================================
+# Companion to docker/development-easy/docker-compose.yml. This file is for
+# fresh, hands-off deployment of the full stack (OpenEMR + MariaDB + Redis +
+# Agent + Langfuse) on any docker-compose host: an EC2 box, a Hetzner VPS,
+# a Mac with Docker Desktop, or local for a one-touch demo.
+#
+# Differences from the dev compose:
+#   - No source-tree bind mounts. The agent runs from its compiled image.
+#   - Real images, pinned by digest where stability matters.
+#   - Healthchecks at every layer so `up --wait` actually means "ready".
+#   - Env supplied via .env (gitignored) — see deploy/copilot.env.example
+#     for the shape.
+#
+# Usage:
+#   1. cp deploy/copilot.env.example .env  # populate with real secrets
+#   2. docker compose -f docker-compose.deploy.yml up -d --wait
+#   3. bash deploy/install-fresh.sh        # one-time DB seed + OAuth wire
+#   4. curl -fsS http://localhost:3000/health/ready   # → 200
+#   5. open https://localhost:9300/        # log in as admin / pass
+#
+# Teardown (destructive — drops volumes):
+#   docker compose -f docker-compose.deploy.yml down -v
+# =============================================================================
+
+services:
+  # ---------- OpenEMR application + MariaDB ----------------------------------
+  mariadb:
+    image: mariadb:11.8.6
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: openemr
+      MYSQL_USER: ${OPENEMR_DB_USER:-openemr}
+      MYSQL_PASSWORD: ${OPENEMR_DB_PASS:-openemr}
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh", "--su-mysql", "--connect", "--innodb_initialized"]
+      start_period: 60s
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentforge
+
+  openemr:
+    image: openemr/openemr:flex
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    ports:
+      - "${OPENEMR_HTTP_PORT:-8300}:80"
+      - "${OPENEMR_HTTPS_PORT:-9300}:443"
+    volumes:
+      - openemr-sites:/var/www/localhost/htdocs/openemr/sites
+      - openemr-assets:/var/www/localhost/htdocs/openemr/public/assets
+      - openemr-themes:/var/www/localhost/htdocs/openemr/public/themes
+      - openemr-vendor:/var/www/localhost/htdocs/openemr/vendor
+      - openemr-modules:/var/www/localhost/htdocs/openemr/node_modules
+    environment:
+      MYSQL_HOST: mariadb
+      MYSQL_ROOT_PASS: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_USER: ${OPENEMR_DB_USER:-openemr}
+      MYSQL_PASS: ${OPENEMR_DB_PASS:-openemr}
+      OE_USER: ${OPENEMR_USER:-admin}
+      OE_PASS: ${OPENEMR_PASS:-pass}
+      OPENEMR_DOCKER_ENV_TAG: prod-deploy
+      OPENEMR_SETTING_rest_api: 1
+      OPENEMR_SETTING_rest_fhir_api: 1
+      OPENEMR_SETTING_rest_system_scopes_api: 1
+      OPENEMR_SETTING_oauth_password_grant: 3
+      OPENEMR_SETTING_site_addr_oath: 'https://${HOST_NAME:-localhost}:${OPENEMR_HTTPS_PORT:-9300}'
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsk https://localhost/interface/login/login.php -o /dev/null || exit 1"]
+      start_period: 180s
+      interval: 30s
+      timeout: 10s
+      retries: 10
+    networks:
+      - agentforge
+
+  # ---------- Redis (bundle / summary / extraction conversation cache) -------
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - agentforge
+
+  # ---------- Postgres for Langfuse + RAG (pgvector) -------------------------
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./agent/scripts/sql/rag-init.sql:/docker-entrypoint-initdb.d/01-rag-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - agentforge
+
+  # ---------- Agent service --------------------------------------------------
+  # Builds from Dockerfile.agent. The runtime image is non-root, runs `node
+  # dist/src/main.js`, and exposes /health/live + /health/ready for orchestrator
+  # probes.
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      openemr:
+        condition: service_healthy
+    ports:
+      - "${AGENT_PORT:-3000}:3000"
+    environment:
+      # Kubernetes-style deployment marker. Trips the boot-time refuse-with-mocks
+      # gate (refuseProdWithMocks). Flip to "dev" to allow stub extractor / mock
+      # redis for local debugging.
+      AGENT_DEPLOYMENT: ${AGENT_DEPLOYMENT:-prod}
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 3000
+      # OpenEMR / FHIR
+      OPENEMR_BASE_URL: http://openemr/apis/default/fhir
+      SITE_ID: default
+      # Auth (HMAC bridge — must match what tab.php's mintAgentToken uses)
+      AGENT_HMAC_SECRET: ${AGENT_HMAC_SECRET}
+      # OAuth — populate via deploy/install-fresh.sh after first OpenEMR boot
+      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:-}
+      OAUTH_SYSTEM_CLIENT_ID: ${OAUTH_SYSTEM_CLIENT_ID:-}
+      AGENT_KEYS_DIR: /app/.agent-keys
+      # Anthropic
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-4-5-20251001}
+      # Redis
+      REDIS_URL: redis://redis:6379
+      # Langfuse (optional — leave unset to disable tracing)
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_SAMPLE_RATE: ${LANGFUSE_SAMPLE_RATE:-1.0}
+      # W2 RAG (optional but expected for full demo)
+      VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
+      COHERE_API_KEY: ${COHERE_API_KEY:-}
+      RAG_PG_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres
+      # W2 extraction
+      EXTRACT_PROVIDER: ${EXTRACT_PROVIDER:-anthropic}
+      EXTRACT_MODEL: ${EXTRACT_MODEL:-claude-haiku-4-5-20251001}
+      # Prewarm
+      PREWARM_ENABLED: ${PREWARM_ENABLED:-1}
+    volumes:
+      - agent-keys:/app/.agent-keys
+    healthcheck:
+      # Liveness uses /health/live so a Redis blip doesn't restart the container.
+      # Readiness is gated separately at the LB / install-fresh probe layer.
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - agentforge
+
+networks:
+  agentforge:
+    driver: bridge
+
+volumes:
+  mariadb-data:
+  redis-data:
+  postgres-data:
+  openemr-sites:
+  openemr-assets:
+  openemr-themes:
+  openemr-vendor:
+  openemr-modules:
+  agent-keys:

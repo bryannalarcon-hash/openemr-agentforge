@@ -207,3 +207,161 @@ test('chat: missing `message` → 400', async () => {
   assert.equal(res.status, 400);
   assert.equal(res.body.error, 'message_required');
 });
+
+// ─────────────────────── W2 citation continuity (attachedDocs[]) tests
+// These guard the contract that
+//   1. attachedDocs[] in the request body produces a doc-context block
+//      prepended to the user message — with an explicit citation
+//      instruction so the LLM can emit class-document citations,
+//   2. the citation guidance fires on EVERY turn (not just turn 1),
+//   3. when the body omits attachedDocs[] we fall back to
+//      ConversationState.acceptedDocIds from prior turns.
+
+import type { ExtractionSessionStore, ExtractionResult } from '../../../src/extraction/types.ts';
+import type { ConversationStore } from '../../../src/types/cache.ts';
+import type { ConversationState } from '../../../src/types/conversation.ts';
+import type { ConversationId } from '../../../src/types/ids.ts';
+
+function makeMockSessionStore(extractions: Record<string, ExtractionResult>): ExtractionSessionStore {
+  return {
+    async get({ documentId }) {
+      return extractions[documentId] ?? null;
+    },
+    async put() { /* noop */ },
+    async clearConversation() { /* noop */ },
+  };
+}
+
+function makeMockConversationStore(states: Record<string, ConversationState>): ConversationStore {
+  return {
+    async get(id) {
+      return states[String(id)] ?? null;
+    },
+    async put(state) {
+      states[String(state.id)] = state;
+    },
+    async touch() { /* noop */ },
+  };
+}
+
+function buildWithStores(args: {
+  sessionStore?: ExtractionSessionStore;
+  conversationStore?: ConversationStore;
+} = {}): { built: ReturnType<typeof buildServer>; orchestrator: MockOrchestrator } {
+  const orchestrator = new MockOrchestrator();
+  const built = buildServer({
+    orchestrator,
+    validateToken: async () => ({ userId: 'dr-chen', patientId: 'patient-elena-rivera' }),
+    redis: okRedis,
+    tokenSource: okTokenSource,
+    defaultSiteId: 'site-default',
+    ...(args.sessionStore ? { sessionStore: args.sessionStore } : {}),
+    ...(args.conversationStore ? { conversationStore: args.conversationStore } : {}),
+  });
+  return { built, orchestrator };
+}
+
+test('chat: attachedDocs[] in body → orchestrator sees doc-context block AND citation instruction', async () => {
+  const ext: ExtractionResult = {
+    docType: 'lab_pdf',
+    documentId: 'doc-123',
+    data: { fields: [{ test_name: 'Hemoglobin', value: '14.5', unit: 'g/dL' }] },
+    humanReviewed: true,
+    tier: 'session',
+  };
+  const sessionStore = makeMockSessionStore({ 'doc-123': ext });
+  const { built, orchestrator } = buildWithStores({ sessionStore });
+  orchestrator.setTranscript(makePatientId('patient-elena-rivera'), [
+    { type: 'final', answer: { answer: 'ok', citations: [], confidence: 'high' } },
+  ]);
+
+  await request(built.app)
+    .post('/chat')
+    .set('Authorization', 'Bearer tok')
+    .send({
+      patientId: 'patient-elena-rivera',
+      message: 'What is the Hb?',
+      conversationId: 'conv-citation-1',
+      attachedDocs: [{ documentId: 'doc-123', docType: 'lab_pdf' }],
+    });
+
+  assert.equal(orchestrator.chatCalls.length, 1);
+  const call = orchestrator.chatCalls[0]!;
+  assert.match(call.userMessage, /Document attached to this conversation/);
+  assert.match(call.userMessage, /Hemoglobin/);
+  // The citation instruction must be present so the LLM knows to use
+  // source_type='document' on follow-up turns.
+  assert.match(call.userMessage, /source_type='document'/);
+  assert.match(call.userMessage, /resource_id='doc-123'/);
+  assert.match(call.userMessage, /quote_or_value/);
+  // Doc-id is threaded into the orchestrator for state persistence.
+  assert.deepEqual(call.attachedDocIds, ['doc-123']);
+});
+
+test('chat: empty body attachedDocs but state.acceptedDocIds set → recovers doc context', async () => {
+  // Simulates page refresh: panel.js's in-memory map died, so the
+  // request body's attachedDocs[] is empty. ConversationStore still has
+  // the prior turns' acceptedDocIds. The recovery path must fire.
+  const ext: ExtractionResult = {
+    docType: 'lab_pdf',
+    documentId: 'doc-recover',
+    data: { fields: [{ test_name: 'A1C', value: '7.2', unit: '%' }] },
+    humanReviewed: true,
+    tier: 'session',
+  };
+  const sessionStore = makeMockSessionStore({ 'doc-recover': ext });
+  const persistedState: ConversationState = {
+    id: 'conv-recover-1' as ConversationId,
+    patientId: makePatientId('patient-elena-rivera'),
+    userId: 'dr-chen' as ConversationState['userId'],
+    siteId: 'site-default' as ConversationState['siteId'],
+    messages: [],
+    toolCalls: [],
+    startedAt: new Date().toISOString(),
+    lastActivityAt: new Date().toISOString(),
+    ttlExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+    acceptedDocIds: ['doc-recover'],
+  };
+  const conversationStore = makeMockConversationStore({ 'conv-recover-1': persistedState });
+  const { built, orchestrator } = buildWithStores({ sessionStore, conversationStore });
+  orchestrator.setTranscript(makePatientId('patient-elena-rivera'), [
+    { type: 'final', answer: { answer: 'ok', citations: [], confidence: 'high' } },
+  ]);
+
+  await request(built.app)
+    .post('/chat')
+    .set('Authorization', 'Bearer tok')
+    .send({
+      patientId: 'patient-elena-rivera',
+      message: 'What about that A1C?',
+      conversationId: 'conv-recover-1',
+      // NO attachedDocs[] in body — simulating panel.js refresh-amnesia.
+    });
+
+  assert.equal(orchestrator.chatCalls.length, 1);
+  const call = orchestrator.chatCalls[0]!;
+  assert.match(call.userMessage, /Document attached to this conversation/);
+  assert.match(call.userMessage, /A1C/);
+  assert.match(call.userMessage, /source_type='document'/);
+  // Must thread the recovered id into the orchestrator so it gets re-persisted.
+  assert.deepEqual(call.attachedDocIds, ['doc-recover']);
+});
+
+test('chat: no sessionStore wired → chat still works without doc context (backward compat)', async () => {
+  const { built, orchestrator } = build();
+  orchestrator.setTranscript(makePatientId('patient-elena-rivera'), [
+    { type: 'final', answer: { answer: 'ok', citations: [], confidence: 'high' } },
+  ]);
+  const res = await request(built.app)
+    .post('/chat')
+    .set('Authorization', 'Bearer tok')
+    .send({
+      patientId: 'patient-elena-rivera',
+      message: 'hi',
+      attachedDocs: [{ documentId: 'doc-x', docType: 'lab_pdf' }],
+    });
+  assert.equal(res.status, 200);
+  assert.equal(orchestrator.chatCalls.length, 1);
+  // Without a sessionStore wired, the message stays raw — no doc block prepended.
+  assert.equal(orchestrator.chatCalls[0]!.userMessage, 'hi');
+});

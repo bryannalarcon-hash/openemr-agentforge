@@ -83,6 +83,13 @@ export interface LoopRunnerInputs {
    * to the LLM generations they fall between.
    */
   readonly tracer?: import('../types/observability.ts').LlmTracer;
+  /**
+   * Override the terminal tool name. Default 'submit_final_answer'.
+   * The supervisor sub-agent uses 'submit_draft' so its LLM produces a
+   * draft (with [claim:N] markers, no citations) that the citation
+   * finder + judge B sub-agents process AFTER the loop terminates.
+   */
+  readonly terminalToolName?: string;
 }
 
 interface ToolCallTurn {
@@ -201,13 +208,18 @@ function asContentBlocks(message: AnthropicMessage): ContentBlock[] {
 function extractFinalAnswerFromInput(input: unknown): FinalAnswer | null {
   if (typeof input !== 'object' || input === null) return null;
   const o = input as Record<string, unknown>;
-  if (typeof o['answer'] !== 'string' || !Array.isArray(o['citations'])) return null;
+  if (typeof o['answer'] !== 'string') return null;
+  // submit_final_answer requires citations; submit_draft (supervisor mode)
+  // allows them to be omitted because the citation finder attaches them
+  // post-loop. Treat undefined as an empty array.
+  const rawCitations = o['citations'];
+  if (rawCitations !== undefined && !Array.isArray(rawCitations)) return null;
   const confidence = o['confidence'];
   if (confidence !== 'high' && confidence !== 'medium' && confidence !== 'low') {
     return null;
   }
   const citations: Citation[] = [];
-  for (const c of o['citations'] as unknown[]) {
+  for (const c of (rawCitations as unknown[] | undefined) ?? []) {
     if (typeof c !== 'object' || c === null) continue;
     const cc = c as Record<string, unknown>;
     const resourceType = cc['resource_type'] ?? cc['resourceType'];
@@ -221,6 +233,21 @@ function extractFinalAnswerFromInput(input: unknown): FinalAnswer | null {
     if (typeof field === 'string') cite.field = field;
     const versionId = cc['source_version_id'] ?? cc['sourceVersionId'];
     if (typeof versionId === 'string') cite.sourceVersionId = versionId;
+    // W2 extensions
+    const sourceType = cc['source_type'];
+    if (sourceType === 'fhir' || sourceType === 'document' || sourceType === 'guideline') {
+      cite.source_type = sourceType;
+    }
+    const pageOrSection = cc['page_or_section'];
+    if (typeof pageOrSection === 'string') cite.page_or_section = pageOrSection;
+    const fieldOrChunkId = cc['field_or_chunk_id'];
+    if (typeof fieldOrChunkId === 'string') cite.field_or_chunk_id = fieldOrChunkId;
+    const quoteOrValue = cc['quote_or_value'];
+    if (typeof quoteOrValue === 'string') cite.quote_or_value = quoteOrValue;
+    const bbox = cc['bbox'];
+    if (Array.isArray(bbox) && bbox.length === 4 && bbox.every((n) => typeof n === 'number')) {
+      cite.bbox = bbox as [number, number, number, number];
+    }
     citations.push(cite);
   }
   const answer: FinalAnswer = {
@@ -282,6 +309,7 @@ export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<Orchest
     maxTokens: inputs.options?.maxTokens ?? DEFAULT_MAX_TOKENS,
     disableSoftRepetitionInjection: inputs.options?.disableSoftRepetitionInjection ?? false,
   };
+  const terminalToolName = inputs.terminalToolName ?? SUBMIT_FINAL_ANSWER;
 
   const guard = new LoopGuard();
   const toolDefs = registry.list().map((d) => ({
@@ -353,6 +381,7 @@ export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<Orchest
           revisionAttempted,
           opts,
           tokenRefresh: inputs.tokenRefresh,
+          terminalToolName,
           ...(inputs.tracer ? { tracer: inputs.tracer } : {}),
         });
 
@@ -464,8 +493,8 @@ export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<Orchest
         state.messages.push({
           role: 'user',
           content:
-            'Your previous response did not call the submit_final_answer tool. '
-            + 'Re-emit your answer using submit_final_answer. Plain-text answers are not '
+            `Your previous response did not call the ${terminalToolName} tool. `
+            + `Re-emit your answer using ${terminalToolName}. Plain-text answers are not `
             + 'visible to the user. Even short or refusal answers must go through the tool.',
           timestamp: nowIso(),
         });
@@ -478,7 +507,7 @@ export async function* runLoop(inputs: LoopRunnerInputs): AsyncGenerator<Orchest
         answer: {
           answer:
             "I generated a response but couldn't structure it through the verification "
-            + 'layer (submit_final_answer was not called after a retry). For clinical '
+            + `layer (${terminalToolName} was not called after a retry). For clinical `
             + 'safety, unverified text is suppressed. Please rephrase the question — '
             + 'asking about a specific item from the chart usually triggers the right path.',
           citations: [],
@@ -508,6 +537,7 @@ interface ProcessToolUsesContext {
   readonly opts: { disableSoftRepetitionInjection: boolean };
   readonly tokenRefresh?: TokenRefreshHooks;
   readonly tracer?: import('../types/observability.ts').LlmTracer;
+  readonly terminalToolName: string;
 }
 
 interface ProcessToolUsesResult {
@@ -580,8 +610,10 @@ async function processToolUses(
       is_error: executed.errored,
     });
 
-    // Special handling for submit_final_answer: parse + decide.
-    if (turn.name === SUBMIT_FINAL_ANSWER) {
+    // Special handling for the terminal tool (submit_final_answer in
+    // production; submit_draft when the supervisor sub-agent drives the
+    // loop): parse + decide.
+    if (turn.name === ctx.terminalToolName) {
       const parsed = extractFinalAnswerFromInput(turn.input);
       // status === 'ok' from submit_final_answer means the verifier passed.
       const ok = executed.result.status === 'ok';

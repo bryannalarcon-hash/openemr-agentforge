@@ -51,4 +51,13 @@ export interface ConversationState {
   startedAt: string;
   lastActivityAt: string;
   ttlExpiresAt: string;
+  /**
+   * W2 citation continuity: doc ids the user has Accept-for-Conversation'd
+   * for THIS conversation. Persisted server-side so a page refresh, a lost
+   * panel.js attachment map, or any other client-side state loss doesn't
+   * sever the citation chain on follow-up turns. The chat handler unions
+   * this with the request body's `attachedDocs[]` to pick the doc context
+   * to inject. Capped at the last N attachments to keep the state bounded.
+   */
+  acceptedDocIds?: string[];
 }

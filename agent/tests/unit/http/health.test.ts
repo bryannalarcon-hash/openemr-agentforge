@@ -62,3 +62,33 @@ test('ready: 503 when system token unmintable', async () => {
   assert.equal(res.status, 503);
   assert.equal(res.body.checks.systemToken, 'unmintable');
 });
+
+// ─── T5: kubernetes-convention aliases (/health/live + /health/ready) ──
+
+test('health/live: always 200 (does not touch redis or token source)', async () => {
+  const app = buildApp(downRedis, downTokenSource);
+  const res = await request(app).get('/health/live');
+  assert.equal(res.status, 200);
+  assert.equal(res.body.status, 'ok');
+});
+
+test('health/ready: 200 when redis + system token both healthy', async () => {
+  const app = buildApp(okRedis, okTokenSource);
+  const res = await request(app).get('/health/ready');
+  assert.equal(res.status, 200);
+  assert.equal(res.body.status, 'ready');
+});
+
+test('health/ready: 503 when redis down', async () => {
+  const app = buildApp(downRedis, okTokenSource);
+  const res = await request(app).get('/health/ready');
+  assert.equal(res.status, 503);
+  assert.equal(res.body.checks.redis, 'down');
+});
+
+test('health/ready: 503 when token source down', async () => {
+  const app = buildApp(okRedis, downTokenSource);
+  const res = await request(app).get('/health/ready');
+  assert.equal(res.status, 503);
+  assert.equal(res.body.checks.systemToken, 'unmintable');
+});

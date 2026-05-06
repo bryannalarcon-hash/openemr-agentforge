@@ -157,3 +157,29 @@ test('detectClaimClass: clinicalStatus enum field stays class-a', () => {
   };
   assert.equal(detectClaimClass(c, { siblings: [c] }), 'class-a-direct');
 });
+
+test('detectClaimClass: source_type=document → class-document (wins over field)', () => {
+  // Even with a `field` set (which would otherwise route to class-a), a
+  // document-sourced citation must NEVER fall through to a FHIR refetch.
+  const c: Citation = {
+    resourceType: 'DocumentReference',
+    resourceId: 'doc-123',
+    claim: 'Hemoglobin 14.5 g/dL',
+    source_type: 'document',
+    quote_or_value: '14.5',
+    field: 'fields.0.value', // not load-bearing for class-document
+  };
+  assert.equal(detectClaimClass(c, { siblings: [c] }), 'class-document');
+});
+
+test('detectClaimClass: source_type=guideline → class-guideline', () => {
+  const c: Citation = {
+    resourceType: 'Guideline',
+    resourceId: 'uspstf-statin-2022',
+    claim: 'recommends statin therapy for primary prevention',
+    source_type: 'guideline',
+    field_or_chunk_id: 'uspstf-statin-2022#3',
+    quote_or_value: 'recommend statin therapy',
+  };
+  assert.equal(detectClaimClass(c, { siblings: [c] }), 'class-guideline');
+});

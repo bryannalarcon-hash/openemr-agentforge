@@ -177,6 +177,7 @@ try {
         . ' extraction_json LONGTEXT NULL,'
         . ' edited_json LONGTEXT NULL,'
         . ' conversation_id VARCHAR(64) NULL,'
+        . " extraction_tier VARCHAR(16) NOT NULL DEFAULT 'vlm',"
         . ' reviewer_id INT UNSIGNED NULL,'
         . ' reviewed_at DATETIME NULL,'
         . ' created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,'
@@ -186,6 +187,22 @@ try {
         . ' KEY idx_pending_status (status)'
         . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci',
     );
+
+    // Self-heal: existing tables created before the extraction_tier
+    // column landed need to be ALTERed in place. IF NOT EXISTS lets
+    // re-runs be idempotent on MariaDB 10.4+; older deploys would
+    // need a manual migration but we never shipped one.
+    try {
+        sqlStatementThrowException(
+            "ALTER TABLE pending_extraction "
+            . "ADD COLUMN IF NOT EXISTS extraction_tier VARCHAR(16) NOT NULL DEFAULT 'vlm'",
+        );
+    } catch (\Throwable $e) {
+        // ALTER fails on rare MariaDB versions that don't support
+        // IF NOT EXISTS — safe to ignore here; the CREATE TABLE above
+        // covers fresh installs.
+        error_log('pending_extraction ALTER skipped: ' . $e->getMessage());
+    }
 
     // Insert pending_extraction row. sqlStatementThrowException + a
     // separate fetch of LAST_INSERT_ID() so SQL failures throw cleanly
@@ -272,12 +289,17 @@ try {
         ) {
             $encoded = json_encode($extracted['extraction_json']);
             if (is_string($encoded)) {
+                $tier = (string) ($extracted['tier'] ?? 'vlm');
+                if (!in_array($tier, ['vlm', 'stub', 'session', 'db'], true)) {
+                    $tier = 'vlm';
+                }
                 sqlStatementThrowException(
-                    'UPDATE pending_extraction SET extraction_json = ? WHERE id = ?',
-                    [$encoded, $pendingId],
+                    'UPDATE pending_extraction SET extraction_json = ?, extraction_tier = ? WHERE id = ?',
+                    [$encoded, $tier, $pendingId],
                 );
                 $extractMeta['ok'] = true;
                 $extractMeta['validation_errors'] = count($extracted['validation_errors'] ?? []);
+                $extractMeta['tier'] = $tier;
             }
         }
     }

@@ -74,6 +74,17 @@ export function detectClaimClass(
   citation: Citation,
   options: DetectClaimClassOptions = {},
 ): ClaimClass {
+  // W2 source_type dispatch — checked first because document and guideline
+  // citations should NEVER fall through to a FHIR refetch (the resource_id
+  // is a DocumentReference id for local uploads, not a server-resolvable
+  // FHIR id, and the guideline chunk lives in pgvector, not FHIR).
+  if (citation.source_type === 'document') {
+    return 'class-document';
+  }
+  if (citation.source_type === 'guideline') {
+    return 'class-guideline';
+  }
+
   // Class C — knowledge-asset resourceType + dose-shaped claim.
   // Checked before A/B because a citation with `field: 'doseQuantity.value'`
   // on a MedicationRequest with a "max dose" claim should still rule-engine.

@@ -692,6 +692,63 @@ body {
 .w3-cite-chip:hover { background: #e3eaf1; border-color: #b8c4cf; }
 .w3-cite-icon { font-size: 0.85rem; line-height: 1; }
 
+/* W2 supervisor (judge_b) verdicts. Verified chips lean green; unverified
+ * chips lean amber and grow a faint warning border so they read as
+ * "do not rely on this without checking" without screaming. */
+.w3-cite-chip--verified {
+  background: #ecfbf2;
+  border-color: #b6e6c7;
+  color: #1f6f3d;
+}
+.w3-cite-chip--verified:hover { background: #d8f4e3; border-color: #8ed3a8; }
+.w3-cite-chip--unverified {
+  background: #fff7e6;
+  border-color: #f1c97a;
+  color: #804d11;
+}
+.w3-cite-chip--unverified:hover { background: #ffeec2; border-color: #d39b3d; }
+
+/* Citation modal — verdict header badge mirrors the chip color. */
+.w2-cite-meta {
+  font-size: 0.9rem;
+  color: #4a4f53;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.w2-cite-quote {
+  background: #fafbfc;
+  border-left: 3px solid #b8c4cf;
+  padding: 8px 12px;
+  margin: 8px 0 12px 0;
+  font-style: italic;
+  color: #2a2f33;
+  white-space: pre-wrap;
+}
+.w2-cite-claim { color: #4a4f53; }
+.w2-cite-verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.w2-cite-verdict--verified {
+  background: #ecfbf2;
+  border: 1px solid #b6e6c7;
+  color: #1f6f3d;
+}
+.w2-cite-verdict--unverified {
+  background: #fff7e6;
+  border: 1px solid #f1c97a;
+  color: #804d11;
+}
+
 .w3-cite-meta {
   font-size: 0.85rem;
   color: #4a4f53;

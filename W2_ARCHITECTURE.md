@@ -138,59 +138,86 @@ inspectable in Langfuse.
 
 ---
 
-## 2. Worker graph
+## 2. Supervisor sub-agent (production)
 
-### 2.1 Topology
+The W2 chat path is a supervisor sub-agent that drives the existing W1
+loop runner with a different system prompt and a different terminal
+tool, then post-processes the draft through two named sub-agents
+(citation_finder + judge_b) before shipping to the user. Wired in
+`main.ts:compose()`; flag `SUPERVISOR_GRAPH_ENABLED` controls the
+default (ON in production; the loop-runner orchestrator stays as the
+runtime fallback if the supervisor throws).
+
+The supervisor was originally prototyped as a `@langchain/langgraph`
+StateGraph (still in `agent/src/graph/`); after a clear-eyed audit of
+the integration cost vs benefit (the loop runner has 540+ unit tests,
+LangGraph's immutable-reducer state didn't translate cleanly to its
+mutable model, and SSE adaptation needed a non-trivial `streamEvents`
+shim), the production path landed as a thin tracer-instrumented
+controller in `agent/src/orchestrator/supervisor.ts` instead. The
+LangGraph code remains as an alternate design and is exercised by
+`agent/tests/unit/graph/*` but is not in any production code path.
+
+### 2.1 Production trace shape
+
+Every /chat request produces this Langfuse tree:
 
 ```
-START → supervisor
-      │
-      ▼ (conditional: state.last_worker)
-   ┌──┴───────────┬──────────────────┐
-   ▼              ▼                  ▼
-intake_extractor  evidence_retriever  answerer
-   │              │                  │
-   ▼              ▼                  ▼
-supervisor    supervisor       critic (W3 ext)
-                                   │
-                                   ▼ (conditional)
-                              ┌────┴────┐
-                              ▼         ▼
-                          answerer   verifier (revise)
-                                        │
-                                        ▼ (conditional)
-                                   ┌────┴────┐
-                                   ▼         ▼
-                               answerer    END
-                              (revise)
+http.POST /chat
+  supervisor                                    ← tracer.span
+    orchestrator.turn                           ← per LLM round
+      llm-call                                  ← generation
+        tool.<retrieval-name>                   ← FHIR / chart tools
+        tool.submit_draft                       ← terminal tool (supervisor mode)
+    subagent.citation_finder                    ← sibling under supervisor
+      rag.search                                ← retriever's outer span
+        rag.embed                               ← generation
+        rag.rerank                              ← generation
+      citation_finder.attach                    ← generation
+    tool.submit_final_answer                    ← sibling under supervisor
+      subagent.judge_b                          ← child of SFA
+        judge_b.fetch_source                    ← per guideline citation
+        judge_b.verdict                         ← per guideline citation; gen
 ```
 
-### 2.2 Node responsibilities
+A regression test at
+`agent/tests/unit/orchestrator/supervisor-trace-shape.test.ts` pins
+every parent-child pair so a future refactor can't accidentally
+flatten the tree.
 
-| Node | Drives LLM? | Wraps W1? | Notes |
+### 2.2 Components
+
+| Component | Where | Drives LLM? | Notes |
 |---|---|---|---|
-| `supervisor` | yes (Haiku 4.5, JSON output) | no | `{worker, reason}` per turn |
-| `intake_extractor` | sometimes (only on tier=vlm) | wraps `attach_and_extract` tool | 3-tier cache |
-| `evidence_retriever` | no | wraps `retrieve_evidence` tool | Hybrid + rerank |
-| `answerer` | yes (W1 loop runner, raw Anthropic SDK) | YES — wraps existing loop runner | No rewrite |
-| `critic` | yes (Haiku 4.5) — Wave 3 extension | no | uncited + unsafe-action checks |
-| `verifier` | yes (W1 batched judge) | wraps W1 verifier | extended for source_type dispatch |
+| Supervisor controller | `agent/src/orchestrator/supervisor.ts` | no (controls) | Wraps the turn in a `supervisor` span, runs the loop runner with `submit_draft` as the terminal tool, then runs citation_finder and SFA in sequence |
+| Supervisor system prompt | `agent/src/orchestrator/system-prompt-supervisor.ts` | n/a | Forks the chat prompt; instructs the LLM to use `[claim:N]` markers and call `submit_draft` |
+| `submit_draft` tool | `agent/src/tools/submit-draft.ts` | n/a | Schema mirrors `submit_final_answer` but `citations[]` is OPTIONAL (citation finder fills them later) |
+| Citation finder | `agent/src/subagents/citation-finder.ts` | yes (Haiku 4.5) | One hybrid RAG search + one Haiku call returning `{ claim → chunk_id \| null }`. Failed picks render as <unverified> via judge_b |
+| Judge B | `agent/src/subagents/judge-b.ts` | yes (Haiku 4.5; per guideline citation) | Re-fetches each guideline citation and judges quote-vs-source. FHIR citations defer to the existing class-A/B/C verifier already inside SFA |
+| Loop runner (terminal swap) | `agent/src/orchestrator/loop-runner.ts` | n/a | Parameterized with `terminalToolName`; default `submit_final_answer`, supervisor passes `submit_draft` |
 
-### 2.3 Why wrap the loop runner instead of porting it into nodes?
+### 2.3 Failure modes
 
-The W1 loop runner has 540+ unit tests covering its verifier loop,
-LoopGuard, hard-ceiling, batched judge behavior, and SSE shape. Its
-mutable-state model doesn't translate cleanly to LangGraph's
-immutable-reducer state. Wrapping it as a single graph node preserves
-that investment without compromising the supervisor/worker framing — the
-graph still sees a clean handoff into and out of the answerer.
+The supervisor fails open. Every degradation path keeps shipping an
+answer:
 
-### 2.4 Anthropic SDK migration scope
+  - Voyage / pg unreachable → `rag.retriever` is null → citation_finder
+    returns the draft unchanged → judge_b only sees FHIR citations the
+    LLM included; user sees an answer without guideline chips.
+  - Citation finder LLM throws or returns malformed JSON → draft ships
+    without attached guideline citations.
+  - Judge B per-citation LLM throws → that citation is relabeled
+    `<unverified>` (never dropped) and the rest of the answer ships.
+  - SupervisorOrchestrator itself throws unexpectedly →
+    `SupervisorOrchestrator.chat()` catches and falls back to the
+    DefaultOrchestrator (loop runner) for the same turn.
 
-Graph nodes that drive LLM calls (`supervisor`, `critic`, future utility
-nodes) use `@langchain/anthropic`'s `ChatAnthropic`. The W1 loop runner
-inside `answerer` continues using raw `@anthropic-ai/sdk` — wrapping,
-not rewriting. SDK migration scope ≈ 50 lines of new code.
+### 2.4 Feature flag
+
+`SUPERVISOR_GRAPH_ENABLED=1` (default in production) routes /chat
+through the supervisor. `=0` reverts to the loop runner — kept as a
+break-glass switch for one release cycle after T7 to make a regression
+roll-back trivial.
 
 ---
 

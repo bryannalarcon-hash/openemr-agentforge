@@ -55,7 +55,12 @@ export class MockOrchestrator implements Orchestrator {
   private readonly briefings = new Map<string, FinalAnswer>();
   public defaultTranscript: OrchestratorEvent[] = DEFAULT_TRANSCRIPT;
   public defaultBriefing: FinalAnswer = DEFAULT_BRIEFING;
-  public readonly chatCalls: Array<{ conversationId: ConversationId; patientId: PatientId }> = [];
+  public readonly chatCalls: Array<{
+    conversationId: ConversationId;
+    patientId: PatientId;
+    userMessage: string;
+    attachedDocIds?: ReadonlyArray<string>;
+  }> = [];
   public readonly briefingCalls: Array<{ patientId: PatientId; appointmentId: AppointmentId }> = [];
 
   setTranscript(patientId: PatientId, events: OrchestratorEvent[]): void {
@@ -74,8 +79,14 @@ export class MockOrchestrator implements Orchestrator {
     siteId: SiteId;
     appointmentId?: AppointmentId;
     userMessage: string;
+    attachedDocIds?: ReadonlyArray<string>;
   }): AsyncIterable<OrchestratorEvent> {
-    this.chatCalls.push({ conversationId: args.conversationId, patientId: args.patientId });
+    this.chatCalls.push({
+      conversationId: args.conversationId,
+      patientId: args.patientId,
+      userMessage: args.userMessage,
+      ...(args.attachedDocIds !== undefined ? { attachedDocIds: args.attachedDocIds } : {}),
+    });
     const events = this.transcripts.get(args.patientId) ?? this.defaultTranscript;
     return (async function* () {
       for (const e of events) {
