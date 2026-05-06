@@ -65,12 +65,22 @@ export interface PdfExtractor {
  *  the review-modal UX renders multiple rows and the chat-time LLM has
  *  concrete fields to summarise (e.g., "Hemoglobin 11.2 g/dL low"). */
 function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
-    const baseCitation = (page: string, chunk: string, quote: string): unknown => ({
+    // bbox coordinates assume letter-size PDF (612×792 pt), matching the
+    // approximation review.js / panel.js use to position overlay rects.
+    // Including bboxes here lets the doc-preview modal render the same
+    // visual markers the review modal does without needing real VLM.
+    const baseCitation = (
+        page: string,
+        chunk: string,
+        quote: string,
+        bbox: readonly [number, number, number, number],
+    ): unknown => ({
         source_type: 'document',
         source_id: documentId,
         page_or_section: page,
         field_or_chunk_id: chunk,
         quote_or_value: quote,
+        bbox,
     });
     if (docType === 'lab_pdf') {
         return {
@@ -82,7 +92,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                     unit: 'g/dL',
                     abnormal_flag: 'low',
                     collection_date: '2026-04-22',
-                    citation: baseCitation('p.1', 'cbc_row_1', 'Hemoglobin 11.2 g/dL'),
+                    citation: baseCitation('p.1', 'cbc_row_1', 'Hemoglobin 11.2 g/dL', [120, 240, 480, 264]),
                     extraction_confidence: 0.94,
                 },
                 {
@@ -91,7 +101,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                     unit: '10^3/uL',
                     abnormal_flag: 'normal',
                     collection_date: '2026-04-22',
-                    citation: baseCitation('p.1', 'cbc_row_2', 'WBC 7.8'),
+                    citation: baseCitation('p.1', 'cbc_row_2', 'WBC 7.8', [120, 280, 480, 304]),
                     extraction_confidence: 0.92,
                 },
                 {
@@ -100,7 +110,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                     unit: '10^3/uL',
                     abnormal_flag: 'normal',
                     collection_date: '2026-04-22',
-                    citation: baseCitation('p.1', 'cbc_row_3', 'Platelets 220'),
+                    citation: baseCitation('p.1', 'cbc_row_3', 'Platelets 220', [120, 320, 480, 344]),
                     extraction_confidence: 0.90,
                 },
             ],
@@ -116,7 +126,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
             current_medications: [{ name: 'Metformin', dose: '500mg', frequency: 'BID' }],
             allergies: [{ substance: 'Penicillin', severity: 'moderate' }],
             family_history: 'Mother: type 2 diabetes',
-            citation: baseCitation('p.1', 'intake_form', 'Sample Patient intake form'),
+            citation: baseCitation('p.1', 'intake_form', 'Sample Patient intake form', [80, 100, 540, 200]),
             extraction_confidence: 0.88,
             patient_name_on_document: 'Sample Patient',
             validation_errors: [],
@@ -129,14 +139,14 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                 name: 'Lisinopril',
                 dose: '10mg',
                 frequency: 'daily',
-                citation: baseCitation('p.1', 'med_row_1', 'Lisinopril 10mg daily'),
+                citation: baseCitation('p.1', 'med_row_1', 'Lisinopril 10mg daily', [120, 240, 480, 264]),
                 extraction_confidence: 0.93,
             },
             {
                 name: 'Atorvastatin',
                 dose: '20mg',
                 frequency: 'nightly',
-                citation: baseCitation('p.1', 'med_row_2', 'Atorvastatin 20mg nightly'),
+                citation: baseCitation('p.1', 'med_row_2', 'Atorvastatin 20mg nightly', [120, 280, 480, 304]),
                 extraction_confidence: 0.91,
             },
         ],

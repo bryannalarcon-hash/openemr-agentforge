@@ -1896,20 +1896,28 @@ window.addEventListener('message', (event) => {
     const docId = String(data.document_id || '');
     const docUrl = String(data.document_url || '');
     const docType = String(data.doc_type || '');
+    const extraction = (data && typeof data.extraction === 'object' && data.extraction !== null)
+      ? data.extraction
+      : null;
     if (docId) {
       // Track this attachment on the conversation so subsequent chat
-      // turns include it as context.
+      // turns include it as context. Stash the (edited) extraction so
+      // the doc-preview modal can render bbox overlays on click — same
+      // bbox layer as the review modal, just in a different surface.
       const convId = String(data.conversation_id || '') || getActiveConversationId();
       if (convId) {
         if (!conversationAttachedDocs.has(convId)) {
           conversationAttachedDocs.set(convId, []);
         }
         const list = conversationAttachedDocs.get(convId) ?? [];
-        if (!list.find((d) => d.documentId === docId)) {
-          list.push({ documentId: docId, docType, documentUrl: docUrl });
+        const existing = list.find((d) => d.documentId === docId);
+        if (existing) {
+          if (extraction) existing.extraction = extraction;
+        } else {
+          list.push({ documentId: docId, docType, documentUrl: docUrl, extraction });
         }
       }
-      renderAttachedDocCard({ documentId: docId, docType, documentUrl: docUrl });
+      renderAttachedDocCard({ documentId: docId, docType, documentUrl: docUrl, extraction });
     }
   }
   w2.closeModal();
@@ -1922,7 +1930,10 @@ window.addEventListener('message', (event) => {
 const conversationAttachedDocs = new Map();
 
 /** Render (or refresh) a clickable doc card in the chat log. The card
- *  carries data-w2-attached-doc=<docId> so tests can locate it. */
+ *  carries data-w2-attached-doc=<docId> so tests can locate it. The
+ *  click handler reads the latest extraction from conversationAttachedDocs
+ *  (not the closure capture) so re-renders after edits surface fresh
+ *  bbox data. */
 function renderAttachedDocCard(attachment) {
   const log = document.getElementById('messages-container');
   if (!log) return;
@@ -1940,9 +1951,77 @@ function renderAttachedDocCard(attachment) {
     <span class="w2-doc-card__label">${escapeHtml(attachment.docType || 'document')} (id ${escapeHtml(String(attachment.documentId))})</span>
     <span class="w2-doc-card__hint">click to view</span>
   `;
-  card.addEventListener('click', () => openDocModal(attachment));
+  card.addEventListener('click', () => {
+    // Resolve the freshest attachment record (it may carry extraction
+    // edits the user made between renders).
+    const fresh = lookupAttachment(attachment.documentId) ?? attachment;
+    openDocModal(fresh);
+  });
   log.appendChild(card);
   log.scrollTop = log.scrollHeight;
+}
+
+/** Find the attachment record (with extraction) across all known
+ *  conversations. Used by the doc-card click handler so the bbox layer
+ *  reflects the latest accepted extraction even after re-uploads. */
+function lookupAttachment(documentId) {
+  for (const list of conversationAttachedDocs.values()) {
+    const hit = list.find((a) => a.documentId === documentId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Render per-citation bbox overlays for the doc-preview modal. Mirrors
+ *  the same letter-size approximation used by review.js's
+ *  renderBboxOverlays so the visual treatment is consistent across the
+ *  two surfaces. Skips silently when there's no extraction or no bboxes
+ *  (denied docs and intake forms without a citation rect both fall here). */
+function renderBboxOverlaysOnEmbed(container, extraction, docType) {
+  if (!extraction || typeof extraction !== 'object') return;
+  const layer = document.createElement('div');
+  layer.className = 'bbox-overlay-layer';
+  layer.setAttribute('aria-hidden', 'true');
+  layer.style.position = 'absolute';
+  layer.style.inset = '0';
+  layer.style.pointerEvents = 'none';
+  const PAGE_W = 612;
+  const PAGE_H = 792;
+  const seen = [];
+  const collect = (cit, label) => {
+    if (!cit || !Array.isArray(cit.bbox) || cit.bbox.length < 4) return;
+    const [x0, y0, x1, y1] = cit.bbox;
+    const w = Math.max(1, x1 - x0);
+    const h = Math.max(1, y1 - y0);
+    // Drop "covers the entire page" boxes — they would just paint a
+    // semi-transparent square over the whole pdf.
+    if (w / PAGE_W > 0.9 && h / PAGE_H > 0.9) return;
+    seen.push({ x0, y0, w, h, label });
+  };
+  if (docType === 'lab_pdf' && Array.isArray(extraction.fields)) {
+    extraction.fields.forEach((f, i) => collect(f.citation, f.test_name || `field ${i + 1}`));
+  } else if (docType === 'medication_list' && Array.isArray(extraction.medications)) {
+    extraction.medications.forEach((m, i) => collect(m.citation, m.name || `med ${i + 1}`));
+  } else if (docType === 'intake_form') {
+    collect(extraction.citation, 'intake');
+  }
+  if (seen.length === 0) return;
+  for (const { x0, y0, w, h, label } of seen) {
+    const ov = document.createElement('div');
+    ov.className = 'bbox-overlay';
+    ov.style.position = 'absolute';
+    ov.style.left = `${(x0 / PAGE_W) * 100}%`;
+    ov.style.top = `${(y0 / PAGE_H) * 100}%`;
+    ov.style.width = `${(w / PAGE_W) * 100}%`;
+    ov.style.height = `${(h / PAGE_H) * 100}%`;
+    ov.style.border = '2px solid rgba(26, 109, 191, 0.85)';
+    ov.style.background = 'rgba(26, 109, 191, 0.10)';
+    ov.style.borderRadius = '2px';
+    ov.style.boxShadow = '0 0 0 1px rgba(255, 255, 255, 0.6) inset';
+    ov.title = label;
+    layer.appendChild(ov);
+  }
+  container.appendChild(layer);
 }
 
 /** Lazily inject + open the source-doc modal. Covers the conversation. */
@@ -1975,14 +2054,30 @@ function openDocModal(attachment) {
     const inlineSrc = String(attachment.documentUrl || '')
       .replace(/&as_file=(true|false)/, '&as_file=true')
       .replace(/&original_file=(true|false)/, '&original_file=true');
+    // Wrap the embed in a positioned container so the absolutely-
+    // positioned bbox-overlay layer can sit on top of it. Without the
+    // wrapper, .bbox-overlay-layer's `inset:0` would resolve against
+    // the modal body's flex layout instead of the embed's box.
+    const stage = document.createElement('div');
+    stage.id = 'w2-doc-modal-stage';
+    stage.style.position = 'relative';
+    stage.style.flex = '1 1 auto';
+    stage.style.width = '100%';
+    stage.style.minHeight = '60vh';
     const embed = document.createElement('embed');
     embed.id = 'w2-doc-modal-embed';
     embed.setAttribute('type', 'application/pdf');
     embed.setAttribute('src', inlineSrc);
-    embed.style.flex = '1 1 auto';
+    embed.style.position = 'absolute';
+    embed.style.inset = '0';
     embed.style.width = '100%';
-    embed.style.minHeight = '60vh';
-    body.appendChild(embed);
+    embed.style.height = '100%';
+    stage.appendChild(embed);
+    // Render bbox overlays on the inline preview. T2 — the user
+    // expects the same visual cue here as in the review modal so the
+    // citation chip → source mapping stays continuous.
+    renderBboxOverlaysOnEmbed(stage, attachment.extraction ?? null, attachment.docType ?? '');
+    body.appendChild(stage);
   }
   modal.hidden = false;
 }

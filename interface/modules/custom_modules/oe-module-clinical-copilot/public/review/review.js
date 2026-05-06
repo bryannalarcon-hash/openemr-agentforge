@@ -454,6 +454,9 @@ function render() {
             }
             // Carry through the doc identity so the parent window can
             // render a clickable doc card on accept_session (Bug #9).
+            // Include the edited extraction so the parent can render
+            // bbox overlays on the doc-preview modal (T2 — bbox in the
+            // inline preview, not just the review modal).
             const detail = {
                 action,
                 status,
@@ -463,6 +466,7 @@ function render() {
                 document_url: boot.document_url ?? '',
                 doc_type: boot.doc_type ?? '',
                 conversation_id: boot.conversation_id ?? '',
+                extraction: working ?? null,
             };
             window.dispatchEvent(new CustomEvent('w2-review-outcome', { detail }));
             if (window.parent && window.parent !== window) {

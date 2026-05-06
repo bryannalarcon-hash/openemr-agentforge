@@ -13,7 +13,7 @@
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { buildAnthropicPdfExtractor } from '../../../src/extraction/pdf-extractor.ts';
+import { buildAnthropicPdfExtractor, buildStubPdfExtractor } from '../../../src/extraction/pdf-extractor.ts';
 import type { AnthropicMessages } from '../../../src/observability/index.ts';
 
 interface CapturedRequest {
@@ -137,4 +137,46 @@ test('buildAnthropicPdfExtractor: empty bytes + no mime hint rejected gracefully
     });
     assert.equal(result.error, 'unsupported_content_type');
     assert.equal(spy.calls.length, 0);
+});
+
+// ──────────────────────── stub variant: bbox in canned citations ──────
+test('buildStubPdfExtractor: lab_pdf canned data emits bbox on every field citation', async () => {
+    const stub = buildStubPdfExtractor();
+    const r = await stub.extract({
+        pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), // %PDF
+        documentId: 'doc-stub-1', docType: 'lab_pdf',
+    });
+    const data = r.data as { fields: Array<{ citation: { bbox?: number[] } }> };
+    assert.ok(Array.isArray(data.fields) && data.fields.length >= 3, 'lab_pdf stub must emit ≥ 3 rows');
+    for (const f of data.fields) {
+        const bbox = f.citation.bbox;
+        assert.ok(Array.isArray(bbox) && bbox.length === 4,
+            `every stub citation must carry a 4-element bbox so review.js + the doc-preview modal render highlights; got ${JSON.stringify(f.citation)}`);
+        const [x0, y0, x1, y1] = bbox as number[];
+        assert.ok(x0! >= 0 && x1! <= 612 && y0! >= 0 && y1! <= 792, 'bbox must fit letter-size page');
+        assert.ok(x1! > x0! && y1! > y0!, 'bbox must have positive area');
+    }
+});
+
+test('buildStubPdfExtractor: medication_list canned data emits bbox on every medication citation', async () => {
+    const stub = buildStubPdfExtractor();
+    const r = await stub.extract({
+        pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        documentId: 'doc-stub-2', docType: 'medication_list',
+    });
+    const data = r.data as { medications: Array<{ citation: { bbox?: number[] } }> };
+    assert.ok(Array.isArray(data.medications) && data.medications.length >= 2);
+    for (const m of data.medications) {
+        assert.ok(Array.isArray(m.citation.bbox) && m.citation.bbox.length === 4);
+    }
+});
+
+test('buildStubPdfExtractor: intake_form canned data emits a bbox on the single citation', async () => {
+    const stub = buildStubPdfExtractor();
+    const r = await stub.extract({
+        pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        documentId: 'doc-stub-3', docType: 'intake_form',
+    });
+    const data = r.data as { citation: { bbox?: number[] } };
+    assert.ok(Array.isArray(data.citation.bbox) && data.citation.bbox.length === 4);
 });
