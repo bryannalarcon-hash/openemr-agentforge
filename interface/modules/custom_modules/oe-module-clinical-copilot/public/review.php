@@ -28,6 +28,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../../../../globals.php';
 require_once __DIR__ . '/agent_bridge.php';
+require_once __DIR__ . '/accept_db.php';
 
 // Form submit path. Wave 2 wires accept_session → agent
 // /extraction/session so the chat handler can read the extraction from
@@ -60,6 +61,40 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET['submit'])) {
         ],
     );
 
+    // accept_db: dispatch to the per-doc-type writer. Currently only
+    // lab_pdf has a full implementation (procedure_order → procedure_report
+    // → procedure_result rows with W2_PROVENANCE markers in `comments`);
+    // intake_form / medication_list return a structured "not_implemented"
+    // response so the UI can surface a "feature not yet wired" toast.
+    $acceptDbMeta = ['attempted' => false];
+    if ($action === 'accept_db') {
+        $row = sqlQuery(
+            'SELECT document_id, patient_id, doc_type, extraction_json FROM pending_extraction WHERE id = ?',
+            [$pendingId],
+        );
+        $documentId = is_array($row) ? (string) ($row['document_id'] ?? '') : '';
+        $docType    = is_array($row) ? (string) ($row['doc_type'] ?? '') : '';
+        $patientId  = is_array($row) ? (int) ($row['patient_id'] ?? 0) : 0;
+        $jsonStr = $editedJson;
+        if ($jsonStr === null && is_array($row) && $row['extraction_json'] !== null) {
+            $jsonStr = (string) $row['extraction_json'];
+        }
+        $extraction = $jsonStr !== null ? json_decode($jsonStr, true) : null;
+        if ($documentId !== '' && $patientId > 0 && is_array($extraction)) {
+            $acceptDbMeta['attempted'] = true;
+            try {
+                $acceptDbMeta = array_merge(
+                    $acceptDbMeta,
+                    w2_accept_db_dispatch($docType, $patientId, $documentId, $extraction),
+                );
+            } catch (\Throwable $e) {
+                $acceptDbMeta['ok']     = false;
+                $acceptDbMeta['reason'] = 'service_write_failed';
+                $acceptDbMeta['detail'] = $e->getMessage();
+            }
+        }
+    }
+
     // accept_session: mirror the (possibly edited) JSON into the agent's
     // Redis-backed session store so the chat path can summarise the doc
     // for the LLM. Best-effort — DB row is authoritative.
@@ -91,9 +126,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET['submit'])) {
         }
     }
     echo json_encode([
-        'status'  => 'ok',
-        'action'  => $action,
-        'session' => $sessionMeta,
+        'status'    => 'ok',
+        'action'    => $action,
+        'session'   => $sessionMeta,
+        'accept_db' => $acceptDbMeta,
     ]);
     exit;
 }
@@ -106,7 +142,8 @@ if ($pendingId <= 0) {
 }
 
 $row = sqlQuery(
-    'SELECT id, document_id, patient_id, doc_type, status, extraction_json, edited_json, conversation_id '
+    'SELECT id, document_id, patient_id, doc_type, status, extraction_json, edited_json, conversation_id, '
+    . 'COALESCE(extraction_tier, "vlm") AS extraction_tier '
     . 'FROM pending_extraction WHERE id = ?',
     [$pendingId],
 );
@@ -174,6 +211,11 @@ $boot = [
     'conversation_id'      => $row['conversation_id'],
     'document_url'         => $documentUrl,
     'active_patient_name'  => $activePatientName,
+    // 'vlm' (real Anthropic), 'stub' (test fixture override fired), or
+    // 'session' / 'db' for cached paths. review.js shows a banner when
+    // tier === 'stub' so a clinician never mistakes canned data for a
+    // real extraction.
+    'extraction_tier'      => (string) $row['extraction_tier'],
 ];
 
 ?><!DOCTYPE html>

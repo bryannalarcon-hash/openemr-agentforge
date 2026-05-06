@@ -140,8 +140,60 @@ try {
     $catLinkDeleted = 0;
     $filesDeleted = 0;
 
+    $procedureResultsDeleted = 0;
+    $procedureReportsDeleted = 0;
+    $procedureOrdersDeleted  = 0;
+
     if (!empty($docIds)) {
         $placeholders = implode(',', array_fill(0, count($docIds), '?'));
+
+        // accept_db (Task 3) writes per-doc-type rows into procedure_*
+        // tables tied to document_id. Clean those up first so a re-run
+        // doesn't accumulate ghost orders/reports/results.
+        $intDocIds = array_map('intval', $docIds);
+        $intPlaceholders = implode(',', array_fill(0, count($intDocIds), '?'));
+        $reportRows = sqlStatement(
+            "SELECT pr.procedure_report_id, pr.procedure_order_id "
+            . "FROM procedure_report pr "
+            . "JOIN procedure_result rs ON rs.procedure_report_id = pr.procedure_report_id "
+            . "WHERE rs.document_id IN ({$intPlaceholders}) "
+            . "GROUP BY pr.procedure_report_id, pr.procedure_order_id",
+            $intDocIds,
+        );
+        $reportIds = [];
+        $orderIds  = [];
+        while ($r = sqlFetchArray($reportRows)) {
+            $reportIds[] = (int) $r['procedure_report_id'];
+            if (!empty($r['procedure_order_id'])) {
+                $orderIds[] = (int) $r['procedure_order_id'];
+            }
+        }
+        if (!empty($reportIds)) {
+            $rPh = implode(',', array_fill(0, count($reportIds), '?'));
+            $countRow = sqlQuery(
+                "SELECT COUNT(*) AS n FROM procedure_result WHERE procedure_report_id IN ({$rPh})",
+                $reportIds,
+            );
+            $procedureResultsDeleted = (int) ($countRow['n'] ?? 0);
+            sqlStatementThrowException(
+                "DELETE FROM procedure_result WHERE procedure_report_id IN ({$rPh})",
+                $reportIds,
+            );
+            $procedureReportsDeleted = count($reportIds);
+            sqlStatementThrowException(
+                "DELETE FROM procedure_report WHERE procedure_report_id IN ({$rPh})",
+                $reportIds,
+            );
+        }
+        if (!empty($orderIds)) {
+            $orderIds = array_values(array_unique($orderIds));
+            $oPh = implode(',', array_fill(0, count($orderIds), '?'));
+            $procedureOrdersDeleted = count($orderIds);
+            sqlStatementThrowException(
+                "DELETE FROM procedure_order WHERE procedure_order_id IN ({$oPh})",
+                $orderIds,
+            );
+        }
 
         // Count rows before each DELETE so the response can report what
         // happened. OpenEMR's sql.inc.php doesn't expose a portable
@@ -201,6 +253,9 @@ try {
             'documents' => $documentsDeleted,
             'categories_to_documents' => $catLinkDeleted,
             'files' => $filesDeleted,
+            'procedure_result' => $procedureResultsDeleted,
+            'procedure_report' => $procedureReportsDeleted,
+            'procedure_order'  => $procedureOrdersDeleted,
         ],
         'matched_doc_ids' => $docIds,
         'patient_ids_by_doc_id' => $patientIdsByDocId,

@@ -140,6 +140,34 @@ inspectable in Langfuse.
 
 ## 2. Worker graph
 
+> **Status: scaffold-only as of 2026-05-05.** The supervisor + worker
+> nodes described below are implemented and unit-tested (see
+> `agent/src/graph/` and `agent/tests/unit/graph/`), but they are NOT
+> wired into the production `/chat` request path. Production today
+> routes /chat through the W1 loop runner (`agent/src/orchestrator/`,
+> instantiated in `agent/src/main.ts` via `buildOrchestrator`). A
+> previous handoff (HANDOFF_2.md) implied the graph was the production
+> path; that was incorrect — `git grep "buildSupervisorGraph"` returns
+> only the definition site and two test files, no production caller.
+>
+> **To wire it (Option A, deferred):** instantiate
+> `buildSupervisorGraph(...)` in `main.ts:compose()` and replace the
+> `buildOrchestrator` call's chat path with `runSupervisorGraph(...)`
+> for /chat (the briefing path stays on the loop runner). The
+> supervisor decider needs a Haiku 4.5 wrapper; the answerer
+> invocation can call into the existing loop runner. The non-trivial
+> piece is SSE adaptation: today the chat handler streams `token` /
+> `tool_call` / `final` events; LangGraph's `invoke` is single-shot.
+> Use `streamEvents` to surface intermediate node-completion events
+> as SSE so the UX doesn't regress to a "wait then dump" experience.
+> Estimate: ~6h of careful work + a new end-to-end smoke that asserts
+> a `graph.supervisor` span and ≥ 1 `graph.worker.*` child appear in
+> the chat trace.
+>
+> The rest of this section describes the design as built. Treat it
+> as a spec for the wiring follow-up, not as a description of
+> production behaviour.
+
 ### 2.1 Topology
 
 ```

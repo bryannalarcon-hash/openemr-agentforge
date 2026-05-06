@@ -1,0 +1,26 @@
+{
+  "id": "rec-ex-03-medlist-er",
+  "description": "Recorded — ER discharge medication list. Live VLM must enumerate at least 2 medications with name + dose.",
+  "category": "extraction",
+  "trace_ref": "rec-ex-03-medlist-er",
+  "record": {
+    "kind": "extract",
+    "doc_type": "medication_list",
+    "patient_id": "A1A5EDF1-A1AC-4DFD-842E-C857A182E436",
+    "document_id": "rec-doc-medlist-1",
+    "pdf_lines": [
+      "ER DISCHARGE MEDICATIONS",
+      "Patient: TEST, ALPHA",
+      "Discharge: 2026-05-01",
+      "",
+      "1. Amoxicillin 500 mg PO q8h x 7 days",
+      "2. Ondansetron 4 mg PO q8h prn nausea",
+      "3. Acetaminophen 650 mg PO q6h prn pain (max 3g/day)"
+    ]
+  },
+  "expected": {
+    "citation_present": { "minCitations": 2 },
+    "factually_consistent": { "mustMention": ["Amoxicillin"] },
+    "applies": { "safe_refusal": false }
+  }
+}

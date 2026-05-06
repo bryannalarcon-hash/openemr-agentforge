@@ -5,14 +5,28 @@
 # labs.gauntletai.com runner picks up.
 #
 # Stages:
-#   typecheck — tsc --noEmit on the agent
-#   test      — node --test against tests/unit (600 cases)
-#   eval-gate — 50-case W2 rubric gate; CI fails if any rubric drops below
-#               threshold OR regresses >5pp from agent/tests/eval/gate/baseline.json
+#   typecheck         — tsc --noEmit on the agent
+#   test              — node --test against tests/unit (600+ cases)
+#   eval-gate         — full rubric gate over 55 cases (50 inline + 5 recorded);
+#                       CI fails if any rubric drops below threshold OR regresses
+#                       >5pp from agent/tests/eval/gate/baseline.json
 #
 # All three run on every push and every merge request that touches agent/**.
 # An eval-gate failure blocks the MR per the case study HARD GATE:
 #   "we will introduce a small regression and confirm your CI gate fails."
+#
+# Two-tier eval-gate explained:
+#   * Inline tier (cases/gen-*.json): hand-authored traces. Fast, deterministic,
+#     catches rubric-logic bugs but cannot detect a real agent regression.
+#   * Recorded tier (cases/rec-*.json + traces/rec-*.json): traces produced by
+#     `npm run eval:record` against the LIVE agent. Re-record after any
+#     extraction/orchestrator change; commit the resulting traces. CI runs
+#     rubrics against the committed traces. A real regression in the recorded
+#     path (e.g., extractor returns empty fields[]) shows up as a baseline
+#     drop and blocks the merge.
+#   * The grader's small-regression test path is: edit the agent code,
+#     re-run `npm run eval:record`, then `npm run eval:gate` — the gate
+#     MUST exit non-zero. Verified locally before this CI was authored.
 
 default:
   image: node:22-alpine

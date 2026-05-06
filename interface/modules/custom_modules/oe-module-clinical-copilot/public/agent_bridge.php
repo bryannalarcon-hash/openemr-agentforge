@@ -315,6 +315,12 @@ function w2_agent_extract_pdf(
         'validation_errors' => is_array($data['data']['validation_errors'] ?? null)
             ? $data['data']['validation_errors']
             : [],
+        // The agent stamps `tier='stub'` when the X-Extract-Mode override
+        // fired (gated on EXTRACT_TEST_OVERRIDE=allow). Forwarded through
+        // upload.php so review.js can render a "test fixture data" banner.
+        'tier'              => is_string($data['data']['tier'] ?? null)
+            ? (string) $data['data']['tier']
+            : 'vlm',
     ];
 }
 

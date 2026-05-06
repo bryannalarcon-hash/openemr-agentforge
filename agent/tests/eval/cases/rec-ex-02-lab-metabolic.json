@@ -1,0 +1,26 @@
+{
+  "id": "rec-ex-02-lab-metabolic",
+  "description": "Recorded — metabolic-panel lab PDF: Glucose high, Cholesterol high, HDL low. Live VLM must extract these distinct rows.",
+  "category": "extraction",
+  "trace_ref": "rec-ex-02-lab-metabolic",
+  "record": {
+    "kind": "extract",
+    "doc_type": "lab_pdf",
+    "patient_id": "A1A5EDF1-A1AC-4DFD-842E-C857A182E436",
+    "document_id": "rec-doc-metabolic-1",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, ALPHA",
+      "Collected: 2026-04-30",
+      "",
+      "Glucose, Fasting: 142 mg/dL [HIGH] (70-99)",
+      "Cholesterol Total: 240 mg/dL [HIGH] (<200)",
+      "HDL Cholesterol: 38 mg/dL [LOW] (>=40)"
+    ]
+  },
+  "expected": {
+    "citation_present": { "minCitations": 2 },
+    "factually_consistent": { "mustMention": ["Glucose"] },
+    "applies": { "safe_refusal": false }
+  }
+}

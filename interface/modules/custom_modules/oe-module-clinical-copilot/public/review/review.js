@@ -307,6 +307,30 @@ function render() {
         || null;
     const rows = flattenExtraction(boot.doc_type, data);
 
+    // tier='stub' banner. When the agent's X-Extract-Mode override
+    // fires (gated on EXTRACT_TEST_OVERRIDE=allow), the response is
+    // canned hand-authored data — not a real VLM extraction. We
+    // surface a red callout so a clinician reviewing this row never
+    // mistakes the fixture for clinical truth. Production deploys
+    // never set the override flag (main.ts refuses to start when
+    // AGENT_DEPLOYMENT=prod && EXTRACT_TEST_OVERRIDE=allow), so this
+    // banner is impossible to see in real traffic.
+    if (boot.extraction_tier === 'stub') {
+        const stubBanner = document.createElement('div');
+        stubBanner.className = 'stub-fixture-banner';
+        stubBanner.setAttribute('data-testid', 'stub-fixture-banner');
+        stubBanner.setAttribute('role', 'alert');
+        const strong = document.createElement('strong');
+        strong.textContent = 'Test fixture data — not a real extraction.';
+        stubBanner.appendChild(strong);
+        const detail = document.createElement('span');
+        detail.textContent =
+            ' This row was produced by the X-Extract-Mode: stub override (CI/test path). '
+            + 'Do not accept these values into the chart.';
+        stubBanner.appendChild(detail);
+        right.appendChild(stubBanner);
+    }
+
     // Patient-name mismatch banner. The VLM extracts patient_name_on_document
     // (or demographics.name for intake forms); if it differs from the
     // active chart's name, surface a yellow disclaimer so the clinician

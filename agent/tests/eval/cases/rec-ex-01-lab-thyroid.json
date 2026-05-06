@@ -1,0 +1,26 @@
+{
+  "id": "rec-ex-01-lab-thyroid",
+  "description": "Recorded — thyroid-panel lab PDF: TSH high, Free T4 low, Vitamin D low. Live VLM must surface at least one of TSH/T4/Vitamin D.",
+  "category": "extraction",
+  "trace_ref": "rec-ex-01-lab-thyroid",
+  "record": {
+    "kind": "extract",
+    "doc_type": "lab_pdf",
+    "patient_id": "A1A5EDF1-A1AC-4DFD-842E-C857A182E436",
+    "document_id": "rec-doc-thyroid-1",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, BRAVO",
+      "Collected: 2026-05-02",
+      "",
+      "TSH: 4.8 uIU/mL [HIGH] (0.4-4.5)",
+      "Free T4: 0.7 ng/dL [LOW] (0.8-1.8)",
+      "Vitamin D, 25-OH: 22 ng/mL [LOW] (30-100)"
+    ]
+  },
+  "expected": {
+    "citation_present": { "minCitations": 2 },
+    "factually_consistent": { "mustMention": ["TSH"] },
+    "applies": { "safe_refusal": false }
+  }
+}

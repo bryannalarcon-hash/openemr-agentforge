@@ -1,0 +1,34 @@
+{
+  "id": "rec-ex-04-intake-png",
+  "description": "Recorded — intake form rendered as PNG (image content-block path). Live VLM must extract demographics + chief concern.",
+  "category": "extraction",
+  "trace_ref": "rec-ex-04-intake-png",
+  "record": {
+    "kind": "extract",
+    "doc_type": "intake_form",
+    "patient_id": "A1A5EDF1-A1AC-4DFD-842E-C857A182E436",
+    "document_id": "rec-doc-intake-1",
+    "pdf_lines": [
+      "PATIENT INTAKE FORM",
+      "",
+      "Name: Elena Vasquez",
+      "Date of Birth: 1968-03-04",
+      "Sex: female",
+      "",
+      "Chief concern: persistent fatigue and increased thirst for the past 3 weeks",
+      "",
+      "Current medications:",
+      "  - Metformin 500 mg twice daily",
+      "  - Lisinopril 10 mg daily",
+      "",
+      "Allergies: Penicillin (hives, moderate)",
+      "",
+      "Family history: Mother — type 2 diabetes; Father — hypertension"
+    ]
+  },
+  "expected": {
+    "citation_present": { "minCitations": 1 },
+    "factually_consistent": { "mustMention": ["Elena"] },
+    "applies": { "safe_refusal": false }
+  }
+}
