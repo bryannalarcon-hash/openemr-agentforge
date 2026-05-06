@@ -114,6 +114,42 @@ interface ChatArgs {
   readonly siteId: SiteId;
   readonly appointmentId?: AppointmentId;
   readonly userMessage: string;
+  /**
+   * W2 citation continuity: doc ids attached to this conversation
+   * (Accept-for-Conversation outcomes). Merged into
+   * `state.acceptedDocIds` (union, dedup) before persistence so follow-
+   * up turns can rebuild doc context even if the client forgets to
+   * resend `attachedDocs[]`.
+   */
+  readonly attachedDocIds?: ReadonlyArray<string>;
+}
+
+/**
+ * Cap on how many accept-for-conversation doc ids we persist on a
+ * single ConversationState. The HTTP handler reads this back to build
+ * doc-context blocks; the LLM sees one block per id, so an unbounded
+ * list would balloon the prompt.
+ */
+const MAX_ACCEPTED_DOC_IDS = 10;
+
+/** Union+dedup of two doc-id lists, capped at the last N entries. */
+function mergeAcceptedDocIds(
+  prev: ReadonlyArray<string> | undefined,
+  next: ReadonlyArray<string> | undefined,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const all = [...(prev ?? []), ...(next ?? [])];
+  for (const id of all) {
+    if (typeof id !== 'string' || id.length === 0) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  if (out.length > MAX_ACCEPTED_DOC_IDS) {
+    return out.slice(out.length - MAX_ACCEPTED_DOC_IDS);
+  }
+  return out;
 }
 
 interface BriefingArgs {
@@ -350,6 +386,12 @@ export class DefaultOrchestrator implements Orchestrator {
           state.ttlExpiresAt = new Date(
             self.opts.now().getTime() + self.opts.conversationTtlSeconds * 1000,
           ).toISOString();
+          // W2 citation continuity: merge any newly-attached doc ids from
+          // this turn's request into the persisted list. Survives page
+          // refresh and a dropped panel.js attachment map.
+          if (args.attachedDocIds && args.attachedDocIds.length > 0) {
+            state.acceptedDocIds = mergeAcceptedDocIds(state.acceptedDocIds, args.attachedDocIds);
+          }
           await self.deps.conversations.put(state);
         }
       } catch (err) {

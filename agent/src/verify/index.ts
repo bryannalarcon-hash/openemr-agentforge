@@ -18,6 +18,8 @@
 export { verifyClassA } from './class-a.ts';
 export { verifyClassB } from './class-b.ts';
 export { verifyClassC, parseDrugDose } from './class-c.ts';
+export { verifyClassDocument } from './class-document.ts';
+export { verifyClassGuideline } from './class-guideline.ts';
 export { detectClaimClass } from './class-detector.ts';
 export { detectRecommendation } from './recommendation-detector.ts';
 export { HaikuJudgeLlm } from './judge-llm.ts';

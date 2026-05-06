@@ -32,6 +32,13 @@ export interface Orchestrator {
     siteId: SiteId;
     appointmentId?: AppointmentId;
     userMessage: string;
+    /**
+     * W2: doc ids attached to this conversation (Accept-for-Conversation
+     * outcomes). Threaded through to ConversationState.acceptedDocIds so
+     * follow-up turns retain the citation chain even if the client-side
+     * attachment list is lost (page refresh, panel reload).
+     */
+    attachedDocIds?: ReadonlyArray<string>;
   }): AsyncIterable<OrchestratorEvent>;
 
   briefing(args: {

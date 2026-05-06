@@ -51,6 +51,12 @@ export interface BuildServerDeps {
    *  enriches the user message with summaries of any Accept-for-
    *  Conversation attachments the client sends in the request body. */
   sessionStore?: import('../extraction/types.ts').ExtractionSessionStore;
+  /** ConversationStore for citation-continuity recovery. When supplied,
+   *  the chat handler peeks at `state.acceptedDocIds` from prior turns
+   *  to rebuild doc context after a page refresh / lost panel.js
+   *  attachment map. Optional — without it, only the request body's
+   *  attachedDocs[] drive context (back-compat with existing tests). */
+  conversationStore?: import('../types/cache.ts').ConversationStore;
   /** Upload-time PDF extractor. When supplied, mounts /extract for the
    *  PHP upload pipeline. Without it the route 404s (back-compat). */
   pdfExtractor?: PdfExtractor;
@@ -150,6 +156,7 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
     orchestrator: deps.orchestrator,
     defaultSiteId,
     ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
+    ...(deps.conversationStore ? { conversationStore: deps.conversationStore } : {}),
   }));
   protectedRouter.use(buildBriefingRoutes({ orchestrator: deps.orchestrator, defaultSiteId }));
   if (deps.pdfExtractor) {
