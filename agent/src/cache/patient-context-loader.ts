@@ -21,7 +21,7 @@
  * @package   AgentForge
  */
 
-import { projectBundle as defaultProjectBundle } from '../fixtures/mocks/mock-patient-context-loader.ts';
+import { projectBundle as defaultProjectBundle } from '../fhir/project-bundle.ts';
 import type { PatientBundle } from '../types/bundle.ts';
 import type {
   AclGate,

@@ -581,7 +581,84 @@ export interface RunningApp {
  * HTTP listener, and register signal handlers. Returns a handle so the
  * caller (or a graceful-shutdown test) can drive teardown explicitly.
  */
+/**
+ * Production deployment guard. Enforces "no mocks in prod" by refusing
+ * to start when AGENT_DEPLOYMENT=prod (a deploy-time marker — separate
+ * from NODE_ENV which install-local.sh writes for the dev box) AND any
+ * test-shaped env var is also set:
+ *
+ *   - EXTRACT_PROVIDER=stub          → stub PDF extractor would produce
+ *                                       canned data instead of real VLM.
+ *   - REDIS_USE_MOCK=1               → in-memory mock Redis would lose
+ *                                       state on restart.
+ *   - EXTRACT_TEST_OVERRIDE=allow    → /extract route would honor
+ *                                       X-Extract-Mode: stub from any
+ *                                       client.
+ *   - any *_API_KEY=placeholder-for-tests
+ *                                    → unit-test placeholder leaked
+ *                                       into a real env file.
+ *
+ * The gate is exported so unit tests can pin its behavior. It does NOT
+ * read from process.env directly — the caller passes the env in (test
+ * isolation), defaulting to process.env at call sites.
+ */
+export interface DeploymentGuardResult {
+  ok: boolean;
+  reason?: string;
+}
+
+export function refuseProdWithMocks(env: NodeJS.ProcessEnv = process.env): DeploymentGuardResult {
+  if (env['AGENT_DEPLOYMENT'] !== 'prod') {
+    return { ok: true };
+  }
+  const violations: string[] = [];
+  if (env['EXTRACT_PROVIDER'] === 'stub') {
+    violations.push('EXTRACT_PROVIDER=stub');
+  }
+  if (env['REDIS_USE_MOCK'] === '1' || env['REDIS_USE_MOCK'] === 'true') {
+    violations.push('REDIS_USE_MOCK=1');
+  }
+  if (env['EXTRACT_TEST_OVERRIDE'] === 'allow') {
+    violations.push('EXTRACT_TEST_OVERRIDE=allow');
+  }
+  if (env['RAG_USE_MOCK'] === '1' || env['RAG_USE_MOCK'] === 'true') {
+    violations.push('RAG_USE_MOCK=1');
+  }
+  for (const [k, v] of Object.entries(env)) {
+    if (v === 'placeholder-for-tests') {
+      violations.push(`${k}=placeholder-for-tests`);
+    }
+  }
+  if (violations.length === 0) {
+    return { ok: true };
+  }
+  return {
+    ok: false,
+    reason:
+      'AGENT_DEPLOYMENT=prod but test-shaped env is set: '
+      + violations.join(', ')
+      + '. Refusing to start — fix the deploy env or unset AGENT_DEPLOYMENT.',
+  };
+}
+
 export async function start(config: Config): Promise<RunningApp> {
+  // T4: production deployment guard. Refuse to boot when prod env
+  // variables would let a stub extractor / mock redis / test-only
+  // override fire in production. The gate runs BEFORE compose() so
+  // we don't even build collaborators that will need teardown.
+  const guard = refuseProdWithMocks(process.env);
+  if (!guard.ok) {
+    // eslint-disable-next-line no-console
+    console.error(JSON.stringify({
+      level: 'fatal',
+      msg: 'agent refused to start',
+      reason: guard.reason,
+    }));
+    // Use exit(1) rather than throw — the guard's whole purpose is to
+    // STOP the process before it can serve traffic.
+    process.exit(1);
+  }
+
   // Bootstrap the agent's signing keys (load from disk or generate).
   // SMART Backend Services: OpenEMR will fetch these via /.well-known/jwks.json
   // to verify the client_assertion JWT we send for system-token mints.
