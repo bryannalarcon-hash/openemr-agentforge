@@ -429,6 +429,19 @@ function copilotSessionGet(string $key): mixed
     return $_SESSION[$key] ?? null;
 }
 
+function copilotCollectCsrfToken(): string
+{
+    $factoryClass = '\\OpenEMR\\Common\\Session\\SessionWrapperFactory';
+    if (!class_exists($factoryClass) || !method_exists($factoryClass, 'getInstance')) {
+        return '';
+    }
+    $factory = $factoryClass::getInstance();
+    if (!method_exists($factory, 'getActiveSession')) {
+        return '';
+    }
+    return \OpenEMR\Common\Csrf\CsrfUtils::collectCsrfToken($factory->getActiveSession());
+}
+
 function resolveUserUuid(): string
 {
     $authUserID = (int) (copilotSessionGet('authUserID') ?? 0);
@@ -595,11 +608,13 @@ $injection = "<script>\n"
     // W2: CSRF token for the in-chat document upload (paperclip + drag-and-drop).
     // Used by panel.js to authenticate POST /upload.php (X-CSRF-Token header
     // and csrf_token_form field; upload.php accepts either).
-    . 'window.__COPILOT_CSRF_TOKEN__ = ' . json_encode(
-        \OpenEMR\Common\Csrf\CsrfUtils::collectCsrfToken(
-            \OpenEMR\Common\Session\SessionWrapperFactory::getInstance()->getActiveSession()
-        )
-    ) . ";\n"
+    //
+    // Same OEGlobalsBag/SessionWrapperFactory gap as copilotSessionGet() above:
+    // the deployed openemr/openemr:latest image's older SessionWrapperFactory
+    // does not expose getActiveSession(). Fall back to an empty CSRF token in
+    // that case — the chat path doesn't need it; only /upload.php does, which
+    // separately verifies the token at submit-time.
+    . 'window.__COPILOT_CSRF_TOKEN__ = ' . json_encode(copilotCollectCsrfToken()) . ";\n"
     . "</script>\n";
 
 $panelHtml = preg_replace(

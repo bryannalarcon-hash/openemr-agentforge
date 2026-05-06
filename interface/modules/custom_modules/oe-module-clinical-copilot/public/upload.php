@@ -91,9 +91,19 @@ try {
     // (the chat panel posts via fetch with the header form). verifyCsrfToken
     // requires the active session as its second argument; passing only the
     // token throws ArgumentCountError on PHP 8+.
+    //
+    // Same SessionWrapperFactory gap on the older deployed openemr image as
+    // tab.php's copilotCollectCsrfToken: in that build the factory has no
+    // getActiveSession() method. When that's the case we already failed to
+    // mint a CSRF token at tab.php time, so the panel is shipping an empty
+    // string anyway — refuse the upload with a 403 instead of 500'ing.
     $csrfToken = $_POST['csrf_token_form']
         ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-    $session = SessionWrapperFactory::getInstance()->getActiveSession();
+    $factory = SessionWrapperFactory::getInstance();
+    if (!method_exists($factory, 'getActiveSession')) {
+        w2_respond(403, ['status' => 'error', 'error' => 'csrf']);
+    }
+    $session = $factory->getActiveSession();
     if (!CsrfUtils::verifyCsrfToken((string) $csrfToken, $session)) {
         w2_respond(403, ['status' => 'error', 'error' => 'csrf']);
     }
