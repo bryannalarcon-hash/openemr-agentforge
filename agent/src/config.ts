@@ -240,7 +240,11 @@ export function loadConfig(options: LoadConfigOptions = {}): Config {
   const cohereApiKey = readOptional(env, 'COHERE_API_KEY');
   const ragPgUrl = readOptional(env, 'RAG_PG_URL');
   const ragIndexVersion = readString(env, 'RAG_INDEX_VERSION', 'v1', false, allowMissing);
-  const supervisorGraphEnabled = readBool(env, 'SUPERVISOR_GRAPH_ENABLED', false);
+  // T7: default ON. The supervisor sub-agent is the production /chat
+  // path. Set SUPERVISOR_GRAPH_ENABLED=0 (or =false) to fall back to the
+  // loop-runner orchestrator — kept as a break-glass for one release
+  // cycle after the supervisor lands.
+  const supervisorGraphEnabled = readBool(env, 'SUPERVISOR_GRAPH_ENABLED', true);
 
   return {
     openemr: { baseUrl: safeBaseUrl, tokenUrl, introspectUrl },
