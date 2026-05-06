@@ -22,11 +22,33 @@ Older W1-only docs are archived under `week-1/`.
 ## 30-second demo (against the local dev stack)
 
 The dev stack is the OpenEMR Docker-Compose at `docker/development-easy/`
-plus the agent running locally on port 3000. Pre-requisite: a populated
-`/etc/agentforge/copilot.env` (root-owned 0600) with `ANTHROPIC_API_KEY`,
-`AGENT_HMAC_SECRET`, and the OAuth values per `agent/.env.example`.
+plus the agent running locally on port 3000.
+
+### Prerequisites
+
+Before any of the steps below:
+
+- **Docker 24+ with Compose v2** (`docker compose version` should print).
+- **Node 22+** — the agent runs via `node --experimental-strip-types`
+  which requires Node ≥ 22.6. (`node --version` should print v22.x or
+  later.)
+- **Passwordless `sudo`** to source the agent env file — or substitute
+  `sudo cat` and respond to the password prompt at step 2.
+- **An env file at `/etc/agentforge/copilot.env`** (root-owned 0600)
+  populated with `ANTHROPIC_API_KEY`, `AGENT_HMAC_SECRET`, and the
+  OAuth values. Use `agent/.env.example` as the template:
+
+  ```bash
+  sudo install -m 0600 /dev/null /etc/agentforge/copilot.env
+  sudo $EDITOR /etc/agentforge/copilot.env   # paste from agent/.env.example, fill secrets
+  ```
+
+### Steps
 
 ```bash
+# 0. (one-time, first clone only) install agent deps
+( cd agent && npm ci --legacy-peer-deps )
+
 # 1. Bring up OpenEMR + databases
 cd docker/development-easy && docker compose up --detach --wait && cd ../..
 
