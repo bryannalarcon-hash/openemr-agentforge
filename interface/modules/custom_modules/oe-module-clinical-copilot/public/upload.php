@@ -274,14 +274,31 @@ try {
     // Insert pending_extraction row. sqlStatementThrowException + a
     // separate fetch of LAST_INSERT_ID() so SQL failures throw cleanly
     // into our outer try/catch instead of printing HTML and returning false.
+    //
+    // We deliberately DO NOT use raw `SELECT LAST_INSERT_ID()` here —
+    // OpenEMR's audit engine inserts an audit_master row immediately
+    // after every audited write, so connection-scoped LAST_INSERT_ID()
+    // returns the audit row's id (e.g. 57103), not the pending_extraction
+    // id we just inserted. The downstream review.php?id=… then 404s on
+    // the wrong id. sqlGetLastInsertId() reads the audit-aware
+    // OEGlobalsBag('lastidado') slot which the audit engine sets *before*
+    // its audit insert, and so reflects the user's INSERT.
+    // Fallback: look up the row by document_id (UNIQUE) so a missing
+    // audit-aware helper never silently returns 0.
     sqlStatementThrowException(
         'INSERT INTO pending_extraction '
         . '  (document_id, patient_id, doc_type, status, conversation_id) '
         . 'VALUES (?, ?, ?, ?, ?)',
         [(string) $docId, (int) $patientId, $docType, 'pending', $conversationId],
     );
-    $lastIdRow = sqlQuery('SELECT LAST_INSERT_ID() AS id');
-    $pendingId = (int) ($lastIdRow['id'] ?? 0);
+    $pendingId = (int) sqlGetLastInsertId();
+    if ($pendingId <= 0) {
+        $row = sqlQuery(
+            'SELECT id FROM pending_extraction WHERE document_id = ? ORDER BY id DESC LIMIT 1',
+            [(string) $docId],
+        );
+        $pendingId = (int) ($row['id'] ?? 0);
+    }
     if ($pendingId <= 0) {
         w2_respond(500, ['status' => 'error', 'error' => 'pending_row_insert_failed']);
     }
