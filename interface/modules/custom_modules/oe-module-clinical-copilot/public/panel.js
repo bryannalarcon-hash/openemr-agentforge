@@ -1468,7 +1468,19 @@ document.getElementById('chat-input')?.addEventListener('keydown', (e) => {
 
 /** Render a row of citation chips under an assistant bubble. Each chip
  *  shows the source-type icon + a short label and opens the citation
- *  modal when clicked. */
+ *  modal when clicked.
+ *
+ *  W2 supervisor (judge_b) annotations:
+ *    - citation.verified === true   → ✓ glyph + .w3-cite-chip--verified
+ *    - citation.label === '<unverified>' (or verified === false)
+ *                                   → ⚠ glyph + .w3-cite-chip--unverified
+ *                                     (tooltip: "Source could not be verified")
+ *    - neither (older traces)       → no glyph; default chip styling
+ *
+ *  Both verified and unverified chips are clickable. The click opens the
+ *  same #w2-doc-modal the doc-card uses (single modal experience across
+ *  the panel) loaded with the cited source for source_type='document' or
+ *  the chunk text + source URL for source_type='guideline'. */
 function renderCitationChips(wrap, citations) {
   if (!wrap || !Array.isArray(citations) || citations.length === 0) return;
   // Idempotent — drop any prior chip row.
@@ -1481,64 +1493,121 @@ function renderCitationChips(wrap, citations) {
     chip.type = 'button';
     chip.className = 'w3-cite-chip';
     chip.dataset.idx = String(i);
+    const verified = c.verified === true;
+    const unverified = c.label === '<unverified>' || c.verified === false;
+    if (verified) {
+      chip.classList.add('w3-cite-chip--verified');
+    }
+    if (unverified) {
+      chip.classList.add('w3-cite-chip--unverified');
+      chip.title = 'Source could not be verified';
+      chip.setAttribute('data-citation-verified', 'false');
+    } else if (verified) {
+      chip.setAttribute('data-citation-verified', 'true');
+    }
     const st = c.source_type || 'fhir';
-    const icon = st === 'document' ? '📄' : st === 'guideline' ? '📚' : '🧬';
+    const sourceIcon = st === 'document' ? '📄' : st === 'guideline' ? '📚' : '🧬';
+    const verdictGlyph = verified ? ' ✓' : unverified ? ' ⚠' : '';
     const label = st === 'document'
       ? (c.page_or_section || c.field_or_chunk_id || c.resourceId || 'doc')
       : st === 'guideline'
         ? `${c.resourceId || 'guideline'} §${c.page_or_section || ''}`
         : `${c.resourceType || ''}/${c.resourceId || ''}`;
-    chip.innerHTML = `<span class="w3-cite-icon" aria-hidden="true">${icon}</span> <span>${escapeHtml(String(label))}</span>`;
-    chip.addEventListener('click', () => openCitationModal(c));
+    chip.innerHTML = `<span class="w3-cite-icon" aria-hidden="true">${sourceIcon}</span> <span>${escapeHtml(String(label))}${verdictGlyph}</span>`;
+    chip.addEventListener('click', () => openCitationInDocModal(c));
     row.appendChild(chip);
   });
   wrap.appendChild(row);
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' })[ch]);
+/** Lazily ensure the shared #w2-doc-modal exists. Returns the modal root.
+ *  The same modal serves both attached-doc cards (rendered after
+ *  Accept-for-Conversation) and citation chips (rendered under assistant
+ *  bubbles) — clinicians only learn one "view source" UX. */
+function ensureW2DocModal() {
+  let modal = document.getElementById('w2-doc-modal');
+  if (modal) return modal;
+  modal = document.createElement('div');
+  modal.id = 'w2-doc-modal';
+  modal.className = 'w2-modal';
+  modal.hidden = true;
+  modal.innerHTML = `
+    <div class="w2-modal__backdrop" data-w2-doc-backdrop></div>
+    <div class="w2-modal__panel">
+      <header class="w2-modal__header">
+        <h3 id="w2-doc-modal-title">Source</h3>
+        <button type="button" class="w2-modal__close" data-w2-doc-close aria-label="Close">×</button>
+      </header>
+      <div class="w2-modal__frame" id="w2-doc-modal-body" style="display:flex;flex-direction:column;align-items:stretch;padding:14px 18px;overflow:auto;"></div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelector('[data-w2-doc-close]')?.addEventListener('click', () => { modal.hidden = true; });
+  modal.querySelector('[data-w2-doc-backdrop]')?.addEventListener('click', () => { modal.hidden = true; });
+  return modal;
 }
 
-/** Open the citation modal. Branches on source_type. */
-function openCitationModal(citation) {
-  const modal = document.getElementById('w3-cite-modal');
-  if (!modal) {
-    // Lazily inject the modal markup if it isn't in panel.html.
-    injectCitationModalMarkup();
-  }
-  const root = document.getElementById('w3-cite-modal');
-  if (!root) return;
-  const body = root.querySelector('.w3-cite-modal__body');
-  if (!body) return;
+/** Open the SHARED #w2-doc-modal with cited-source content. Branches on
+ *  source_type:
+ *
+ *    document  → embed the uploaded PDF (page hint from page_or_section).
+ *    guideline → render the chunk text + section + source URL link.
+ *    fhir      → resource id + a link to the FHIR API endpoint.
+ *
+ *  The verdict header at the top of the body matches the chip's color
+ *  (green check or amber warning) so the user sees the verified/unverified
+ *  state inside the modal too. */
+function openCitationInDocModal(citation) {
+  const modal = ensureW2DocModal();
+  const body = modal.querySelector('#w2-doc-modal-body');
+  const title = modal.querySelector('#w2-doc-modal-title');
+  if (!body || !title) return;
   body.innerHTML = '';
+  const verified = citation.verified === true;
+  const unverified = citation.label === '<unverified>' || citation.verified === false;
+  const verdictBadge = verified
+    ? '<span class="w2-cite-verdict w2-cite-verdict--verified" data-citation-verdict="verified">✓ verified</span>'
+    : unverified
+      ? '<span class="w2-cite-verdict w2-cite-verdict--unverified" data-citation-verdict="unverified" title="Source could not be verified">⚠ unverified</span>'
+      : '';
   const st = citation.source_type || 'fhir';
+  title.textContent = st === 'document' ? 'Source document'
+    : st === 'guideline' ? 'Source guideline'
+    : 'Source resource';
+
   if (st === 'document') {
-    // PDF iframe; jump to page hint when present in page_or_section.
     const docId = citation.resourceId || '';
     let url = `${API_URL_FOR_OPENEMR_RELATIVE()}/controller.php?document&retrieve&document_id=${encodeURIComponent(docId)}`;
     const pageMatch = /p\.?\s*(\d+)/i.exec(citation.page_or_section || '');
     if (pageMatch) url += `#page=${pageMatch[1]}`;
     body.innerHTML = `
-      <div class="w3-cite-meta"><strong>Document</strong> · ${escapeHtml(citation.page_or_section || '')} · <em>${escapeHtml(citation.field_or_chunk_id || '')}</em></div>
-      <blockquote class="w3-cite-quote">${escapeHtml(citation.quote_or_value || '')}</blockquote>
-      <iframe class="w3-cite-pdf" src="${url}" title="Source document"></iframe>
+      <div class="w2-cite-meta">${verdictBadge}<strong>Document</strong> · ${escapeHtml(citation.page_or_section || '')} · <em>${escapeHtml(citation.field_or_chunk_id || '')}</em></div>
+      <blockquote class="w2-cite-quote">${escapeHtml(citation.quote_or_value || '')}</blockquote>
+      <embed type="application/pdf" src="${url}" style="flex:1 1 auto;width:100%;min-height:60vh;" />
     `;
   } else if (st === 'guideline') {
-    // Guideline chunk — render text + section + license badge + link.
     body.innerHTML = `
-      <div class="w3-cite-meta"><strong>Guideline</strong> · ${escapeHtml(citation.resourceId || '')} · §${escapeHtml(citation.page_or_section || '')}</div>
-      <blockquote class="w3-cite-quote">${escapeHtml(citation.quote_or_value || '')}</blockquote>
+      <div class="w2-cite-meta">${verdictBadge}<strong>Guideline</strong> · ${escapeHtml(citation.resourceId || '')} · §${escapeHtml(citation.page_or_section || '')}</div>
+      <blockquote class="w2-cite-quote">${escapeHtml(citation.quote_or_value || '')}</blockquote>
+      <p class="w2-cite-claim"><strong>Claim:</strong> ${escapeHtml(citation.claim || '')}</p>
     `;
   } else {
-    // FHIR — link to the resource detail in OpenEMR.
     const url = `${API_URL_FOR_OPENEMR_RELATIVE()}/apis/default/fhir/${encodeURIComponent(citation.resourceType || '')}/${encodeURIComponent(citation.resourceId || '')}`;
     body.innerHTML = `
-      <div class="w3-cite-meta"><strong>FHIR</strong> · ${escapeHtml(citation.resourceType || '')}/${escapeHtml(citation.resourceId || '')}</div>
-      <blockquote class="w3-cite-quote">${escapeHtml(citation.claim || '')}</blockquote>
+      <div class="w2-cite-meta">${verdictBadge}<strong>FHIR</strong> · ${escapeHtml(citation.resourceType || '')}/${escapeHtml(citation.resourceId || '')}</div>
+      <blockquote class="w2-cite-quote">${escapeHtml(citation.claim || '')}</blockquote>
       <p><a href="${url}" target="_blank" rel="noopener">Open in FHIR API</a></p>
     `;
   }
-  root.hidden = false;
+  modal.hidden = false;
+}
+
+/** Legacy entry point — kept for any pre-supervisor callers (the W3
+ *  `#w3-cite-modal` is dead but the function remains so a hot-loaded
+ *  panel.js doesn't ReferenceError on a stale event handler). New
+ *  callers go through openCitationInDocModal. */
+function openCitationModal(citation) {
+  return openCitationInDocModal(citation);
 }
 
 function closeCitationModal() {
@@ -1945,28 +2014,14 @@ function renderAttachedDocCard(attachment) {
   log.scrollTop = log.scrollHeight;
 }
 
-/** Lazily inject + open the source-doc modal. Covers the conversation. */
+/** Lazily inject + open the source-doc modal for an attached document
+ *  (Accept-for-Conversation card click). Reuses the same #w2-doc-modal
+ *  element citation chips open — single modal experience across the
+ *  panel. */
 function openDocModal(attachment) {
-  let modal = document.getElementById('w2-doc-modal');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'w2-doc-modal';
-    modal.className = 'w2-modal';
-    modal.hidden = true;
-    modal.innerHTML = `
-      <div class="w2-modal__backdrop" data-w2-doc-backdrop></div>
-      <div class="w2-modal__panel">
-        <header class="w2-modal__header">
-          <h3>Attached document</h3>
-          <button type="button" class="w2-modal__close" data-w2-doc-close aria-label="Close">×</button>
-        </header>
-        <div class="w2-modal__frame" id="w2-doc-modal-body" style="display:flex;align-items:stretch;"></div>
-      </div>
-    `;
-    document.body.appendChild(modal);
-    modal.querySelector('[data-w2-doc-close]')?.addEventListener('click', () => { modal.hidden = true; });
-    modal.querySelector('[data-w2-doc-backdrop]')?.addEventListener('click', () => { modal.hidden = true; });
-  }
+  const modal = ensureW2DocModal();
+  const title = modal.querySelector('#w2-doc-modal-title');
+  if (title) title.textContent = 'Attached document';
   const body = modal.querySelector('#w2-doc-modal-body');
   if (body) {
     body.innerHTML = '';
