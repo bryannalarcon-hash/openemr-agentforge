@@ -101,3 +101,26 @@ test('panel.css: modal verdict badges have distinct colors for each verdict', ()
     assert.match(PANEL_CSS, /\.w2-cite-verdict--verified/);
     assert.match(PANEL_CSS, /\.w2-cite-verdict--unverified/);
 });
+
+test('panel.js: final-event handler guards against empty-after-render bubble', () => {
+    // The previous logic (`accumulated = answer.answer ?? accumulated`)
+    // overwrote streamed content with "" when the agent returned an
+    // empty answer string. The fix computes visible text AFTER markdown
+    // stripping and surfaces a fallback message when the bubble would
+    // otherwise render blank. Lock in the structural shape.
+    assert.match(
+        PANEL_JS,
+        /Empty-bubble fix/,
+        'panel.js must carry the empty-bubble fix marker',
+    );
+    assert.match(
+        PANEL_JS,
+        /visibleText.length > 0/,
+        'panel.js must check rendered visible text length, not raw answer',
+    );
+    assert.match(
+        PANEL_JS,
+        /I couldn'?t compose an answer/,
+        'panel.js must surface a fallback when the bubble would be blank',
+    );
+});

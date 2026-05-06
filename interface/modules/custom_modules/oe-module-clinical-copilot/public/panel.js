@@ -1073,7 +1073,42 @@ async function sendMessage(userMessage) {
         finalTs = performance.now();
         const answer = data.answer;
         if (answer) {
-          accumulated = answer.answer ?? accumulated;
+          // Empty-bubble fix (2026-05-05). The previous logic
+          // (`accumulated = answer.answer ?? accumulated`) used `??`,
+          // which does NOT short-circuit on empty strings, so an empty
+          // answer.answer overwrote token-streamed content with `""`.
+          // Two failure modes were observed:
+          //
+          //   (a) The agent returned answer.answer === "" directly
+          //       (verifier trim-path edge case, refusal-before-text race,
+          //       or a tool result that produced no narrative).
+          //   (b) The agent returned text that's almost entirely
+          //       `[ref:Type/id]` markers (over-cited refusals); the
+          //       markdown renderer strips those refs, leaving the bubble
+          //       blank even though the raw answer was non-empty.
+          //
+          // We compute the rendered length AFTER markdown stripping; if
+          // it's still non-trivial, render normally. Otherwise surface a
+          // clear fallback rather than a silent blank bubble — empty
+          // bubble is indistinguishable from "the agent crashed" for the
+          // clinician.
+          const newAccum = typeof answer.answer === 'string' && answer.answer.length > 0
+            ? answer.answer
+            : accumulated;
+          const renderedHtml = renderMarkdownLike(newAccum);
+          // The markdown renderer strips inline [ref:…] refs and emits
+          // <br /> for newlines. Strip those + tags to get a true visible-
+          // text length so a "<br />"-only answer is treated as empty.
+          const visibleText = renderedHtml.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+          if (visibleText.length > 0) {
+            accumulated = newAccum;
+          } else if ((accumulated ?? '').trim().length === 0) {
+            accumulated =
+              "I couldn't compose an answer for that turn. This usually "
+              + 'means a tool result was empty or verification declined every '
+              + 'citation. Try rephrasing the question or asking about a '
+              + 'specific item from the chart.';
+          }
           assistantBubble.innerHTML = renderMarkdownLike(accumulated);
           // W3: render citation chips below the bubble + lab-trend widget
           // when applicable. Chip clicks open the citation modal with
