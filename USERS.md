@@ -7,11 +7,51 @@
 > changed during build) for the consolidated diff.
 > **Owner:** bryannalarcon@gmail.com
 > **Dates:** drafted 2026-04-27, finalized 2026-04-28, build-aligned 2026-05-03.
-> **Companion docs:** `ARCHITECTURE.md` (capabilities → UCs), `deploy/RAILWAY.md`
-> (live deployment), `COSTS.md` (measured per-turn cost). Every capability must
+> **Last verified against master:** `281a74a09` (Operational state today reflects this sha).
+> **Companion docs:** `W2_ARCHITECTURE.md` (capabilities → UCs), `week-1/DEPLOYMENT.md`
+> (live deployment), `W2_COSTS.md` (per-turn cost). Every capability must
 > trace back to a use case in §3 here.
 > **Live deployment:** https://openemr-production-2bd3.up.railway.app/ — log in as
 > `dr_chen` / `pass`, then **Misc → Clinical Co-Pilot**.
+
+## Operational state today (master `281a74a09`)
+
+What works end-to-end on master, what's on master but inert, and what's
+queued on un-merged branches. (Detail per use case in §3.5.)
+
+- ✅ **Works end-to-end on master:** UC-1 pre-visit briefing (auto-renders
+  for next-scheduled patient via prewarm + Redis L2 cache); UC-3
+  medication provenance and UC-4 lab-trend Q&A through chat (cited,
+  verified); refusal posture (off-topic, multi-patient, prescriptive
+  language) is enforced by the recommendation detector at
+  `agent/src/verify/recommendation-detector.ts` and the `submit_final_answer`
+  loop. Document upload + extraction (lab_pdf / intake_form / medication_list)
+  works through `/extract` with stub-override gating for hermetic smokes.
+- 🟡 **Code present on master but scaffold-only (not on the production
+  code path):** the supervisor graph at `agent/src/graph/`, the RAG
+  pipeline at `agent/src/rag/`, and the critic node — none of these
+  are called from the production `/chat` path. The historical
+  W2 architecture doc described them as wired; that's aspirational on
+  master and is being retracted on `feat/w2-tasks-1-5`.
+- ⏸ **Deferred to un-merged feature branches** (will appear in this
+  doc's "live" column once the branches land): UC-1 lab → procedure
+  write-back ("Accept to chart" for lab_pdf); citation continuity
+  across page refresh; bbox overlays in the review modal; the
+  `/health/live` + `/health/ready` split; `AGENT_DEPLOYMENT=prod`
+  startup gate.
+- ⏸ **Spec-aspirational, not yet wired anywhere:** intake_form /
+  medication_list write-back; multi-document chat context; the
+  supervisor + 2-worker handoff trace shape from the W2 spec
+  (Stage 3) — even on `feat/w2-tasks-1-5`, the supervisor graph
+  is documented as scaffold-only, not wired.
+
+The single biggest gap between what readers expect from this doc
+and what runs on master today is the supervisor-as-shipped framing.
+The loop runner at `agent/src/orchestrator/loop-runner.ts:276` is
+the production `/chat` path; the supervisor in `agent/src/graph/`
+is offline.
+
+---
 
 ---
 
@@ -42,12 +82,12 @@ OpenEMR open. The agent panel sits behind **Misc → Clinical Co-Pilot** (menu
 entry injected at boot by the deploy seed).
 
 In the as-built deployment the panel boots with an **HMAC identity JWT** minted
-server-side by `tab.php` (`mintAgentToken()` at lines 468-486), shared-secret
+server-side by `tab.php` (`mintAgentToken()` at lines 472-486), shared-secret
 signed with `AGENT_HMAC_SECRET`; the agent swaps it for a SMART Backend Services
 system token at FHIR-fetch time (`agent/src/orchestrator/refresh-token.ts`). The
 SMART EHR launch originally planned in §2.4 was reduced to this — see §8 for why.
 
-When the panel mounts, `loadInitialPatient` (`panel.js` line 238) asks the agent
+When the panel mounts, `loadInitialPatient` (`panel.js` line 250) asks the agent
 for the user's next-scheduled appointment, pins to that patient, kicks off a
 briefing render, and starts a countdown ticker. The schedule extender
 (`deploy/seed/extend-overnight-schedule.sh`) keeps `dr_chen` covered 24 h/day

@@ -1,10 +1,56 @@
 # W2 Cost & Latency Report
 
-> **Companion:** [`W2_ARCHITECTURE.md`](./W2_ARCHITECTURE.md), [`COSTS.md`](./COSTS.md) (W1 baseline)
+> **Companion:** [`W2_ARCHITECTURE.md`](./W2_ARCHITECTURE.md), [`week-1/COSTS.md`](./week-1/COSTS.md) (W1 baseline; archived).
 > **Method note:** Wave 5 ships the gate that makes per-turn cost measurable
 > against fresh runs. Numbers below are projections from the W1 measured
 > baseline + the W2 surface-area additions; live measurements happen in
 > the deployment hand-off.
+> **Last verified against master:** `281a74a09`.
+
+## Cost ceilings — what's actually billed today
+
+The projections below describe the *full* W2 surface — supervisor +
+RAG + critic + extraction. **On master today, several of those line
+items are $0/turn because they are not invoked in production:**
+
+| Line item | Today on master | Why |
+|---|---|---|
+| Supervisor decision (Haiku 4.5) | **$0 / turn (not invoked)** | `agent/src/graph/supervisor.ts` has zero non-test callers per `git grep buildSupervisorGraph agent/src/`. Production path is the loop runner. |
+| Critic (Haiku 4.5) | **$0 / turn (not invoked)** | No production caller; HeuristicCriticChecker exists in tests only. |
+| Voyage embed (per query) | **$0 / turn (not invoked)** | RAG pipeline at `agent/src/rag/` has no production callers per `git grep Retriever agent/src/main.ts agent/src/http/ agent/src/orchestrator/`. |
+| Cohere Rerank | **$0 / turn (not invoked)** | Same — only fires from `agent/src/rag/retriever.ts` which is offline. |
+| VLM extraction (Haiku 4.5 vision) | **billed at upload time** | Lives at `agent/src/extraction/pdf-extractor.ts` + `/extract` route; NOT triggered from `/chat`. |
+| Answerer (Haiku 4.5, loop runner) | **$0.0114 / turn (measured W1)** | The production code path on master. |
+| Verifier judge Class B (Haiku 4.5, batched) | **$0.0022 / turn (measured W1)** | One judge call per reply regardless of citation count. |
+
+So per-turn cost on master today is **$0.0136 / turn** — the W1
+measured baseline. The W2 surface-area additions don't bill until
+the un-merged supervisor + RAG branches land.
+
+Two cost-discipline guardrails that are live on master:
+
+1. **Per-request stub override gated by `EXTRACT_TEST_OVERRIDE=allow`.**
+   `agent/src/http/routes/extract.ts:142-144` — the per-request
+   `X-Extract-Mode: stub` header is only honored when the operator
+   has set `EXTRACT_TEST_OVERRIDE=allow` on the agent. Without that
+   env, the header is silently ignored. Smoke-time cost is $0
+   because of the stub; real-VLM smokes opt-in via
+   `RUN_REAL_VLM_SMOKE=1`.
+2. **Eval gate runs against pre-recorded inline traces, not the live
+   agent.** `agent/tests/eval/gate/runner.ts` reads `trace` blocks
+   from each case JSON; CI cost per pipeline = $0. (The recorded-trace
+   tier on un-merged `feat/w2-tasks-1-5` adds five live-recorded
+   cases at ~$0.03 / re-record, opt-in via `npm run eval:record`.)
+
+Two production hardening guardrails that are NOT yet on master and
+land with `feat/w2-tasks-1-5` / `chore/t4-drain-mocks`:
+
+- `refuseProdWithTestOverride` startup check that fatal-exits when
+  `AGENT_DEPLOYMENT=prod` and `EXTRACT_TEST_OVERRIDE=allow` are both
+  set — prevents a misconfigured prod box from honoring the stub
+  header.
+- The `/health/live` vs `/health/ready` split that lets a load
+  balancer drain a half-booted replica.
 
 ---
 

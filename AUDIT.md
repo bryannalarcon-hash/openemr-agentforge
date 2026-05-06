@@ -2,7 +2,11 @@
 
 > **Status:** Implementation + deploy complete (Railway, 2026-05-03). Living document.
 > **Owner:** bryannalarcon@gmail.com
-> **Date started:** 2026-04-27 · **Last updated:** 2026-05-03 (post-deploy reconciliation)
+> **Date started:** 2026-04-27 · **Last updated:** 2026-05-03 (post-deploy reconciliation).
+> **Last verified against master:** `281a74a09`. Findings here remain accurate
+> against this sha; the un-merged `chore/t5-deploy-readiness` branch will
+> change the deploy story (compose stack + `/health/live` + `/health/ready`).
+> When that branch lands, §4 deploy notes need a refresh.
 
 Status icons used throughout: ✅ fixed · ⚠️ open · ➖ N/A for our deployment · ➡️ deferred.
 

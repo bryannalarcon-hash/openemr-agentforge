@@ -9,6 +9,58 @@
 This doc is the as-built record of how we measure the agent, what we
 found when we ran it, and what we'd add next.
 
+> **Last verified against master:** `281a74a09`.
+
+## Status snapshot (master `281a74a09`)
+
+What is actually catching regressions on master right now, vs. what's
+queued on un-merged branches.
+
+- ✅ **Inline-trace eval gate (50 cases).** `agent/tests/eval/gate/runner.ts`
+  reads `trace` blocks embedded in each case JSON in
+  `agent/tests/eval/cases/*.json`. CI exits 1 if any of the 5 binary
+  rubrics drops below its absolute threshold OR drops >5 percentage
+  points from the committed baseline at
+  `agent/tests/eval/gate/baseline.json`. CI cost per pipeline: $0.
+- ✅ **5 binary rubrics** in `agent/tests/eval/rubrics/`: `schema_valid`,
+  `citation_present`, `factually_consistent`, `safe_refusal`,
+  `no_phi_in_logs`. Pure functions, no LLM judge — deterministic per
+  the case-study guidance ("deterministic checks beat probabilistic
+  judges").
+- ✅ **`/health` endpoint** on master is a single endpoint at
+  `agent/src/http/routes/health.ts:56`; a separate `/ready` endpoint
+  at line 60 returns 200 if Redis + system-token mint OK, 503
+  otherwise. Both are exercised by `tests/eval/http/`.
+- ✅ **Three-tier eval suite carried from W1** is still the load-bearing
+  unit + subsystem coverage: 521 unit tests across 43 suites, ~232
+  subsystem-eval cases across 13 runners, 5 Playwright smokes.
+  Numbers in the table below are from the 2026-05-03 W1 audit run;
+  they have drifted since (the un-merged `feat/w2-tasks-1-5` branch
+  reports 627 unit tests after the 5-task sprint).
+- 🟡 **Aspirational:** The doc historically described a "recorded
+  golden traces" tier; on master that tier is **NOT YET present**.
+  Cases ship inline traces hand-authored by the test author, which
+  means the rubrics are checking that the rubric arithmetic agrees
+  with the test author's imagination, not that the live agent's
+  output matches expectations. This is the "tautological gate"
+  problem the case-study HARD GATE clause is meant to surface.
+- ⏸ **Recorded-trace eval tier (5 cases driven through the live
+  agent)** lands with `feat/w2-tasks-1-5` — adds
+  `agent/tests/eval/gate/record-traces.ts`,
+  `agent/tests/eval/cases/rec-*.json`, and
+  `agent/tests/eval/traces/rec-*.json`. The branch's commit body
+  carries a documented sabotage proof: zeroing extracted `fields[]`
+  in `agent/src/extraction/pdf-extractor.ts` makes the recorded
+  tier exit 1 while the inline tier stays at 0. **That sabotage
+  proof is the spec's "introduce a regression and confirm CI
+  fails" hard-gate clause.** It is verifiable on master only after
+  that branch merges; until then, master's gate is hardening
+  against rubric-logic regressions, not extractor regressions.
+- ⏸ **`class-document` + `class-guideline` verifier classes** for
+  the document + guideline citation routes land with
+  `chore/t1-citation-continuity`. On master the verifier dispatches
+  through Class A/B/C only.
+
 ---
 
 ## Summary (~250 words)
