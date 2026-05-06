@@ -55,6 +55,9 @@ import {
   type AnthropicMessages,
 } from './observability/index.ts';
 import { buildOrchestrator } from './orchestrator/index.ts';
+import { buildSupervisorOrchestrator } from './orchestrator/supervisor.ts';
+import { buildCitationFinder } from './subagents/citation-finder.ts';
+import { buildJudgeB } from './subagents/judge-b.ts';
 import {
   buildPrewarmWorker,
   type PrewarmWorker,
@@ -244,7 +247,7 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   //   4. Add an end-to-end smoke that asserts a `graph.supervisor` span +
   //      ≥ 1 `graph.worker.*` child appear in the chat trace tree.
   // Briefing stays on the loop runner regardless.
-  const orchestrator = buildOrchestrator(
+  const loopRunnerOrchestrator = buildOrchestrator(
     {
       anthropic,
       contextLoader: cache.patientContextLoader,
@@ -263,6 +266,50 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
       maxTokens: config.anthropic.maxTokens,
     },
   );
+
+  // Supervisor sub-agent (W2). Behind SUPERVISOR_GRAPH_ENABLED feature
+  // flag. When ON, the /chat path routes through:
+  //   supervisor span → tool.* + tool.submit_draft → subagent.citation_finder
+  //   → tool.submit_final_answer → subagent.judge_b
+  // The loop-runner orchestrator stays as the briefing path AND as the
+  // fallback if the supervisor throws (so a bug here can't silently
+  // break /chat). T7 flips the default ON after the recorded eval
+  // baseline is bumped.
+  const citationFinder = buildCitationFinder({
+    retriever: rag.retriever,
+    tracer,
+    anthropic,
+    model: 'claude-haiku-4-5-20251001',
+  });
+  const judgeB = buildJudgeB({
+    retriever: rag.retriever,
+    tracer,
+    anthropic,
+    model: 'claude-haiku-4-5-20251001',
+  });
+  const orchestrator = config.supervisorGraph.enabled
+    ? buildSupervisorOrchestrator(
+        {
+          anthropic,
+          contextLoader: cache.patientContextLoader,
+          tools,
+          verifier,
+          conversations: cache.conversationStore,
+          tracer,
+          tokens: tokenSource,
+          judgeLlm,
+          fhir,
+          knowledge,
+          citationFinder,
+          judgeB,
+        },
+        loopRunnerOrchestrator, // fallback for briefing + supervisor failures
+        {
+          model: config.anthropic.model,
+          maxTokens: config.anthropic.maxTokens,
+        },
+      )
+    : loopRunnerOrchestrator;
 
   // 11. Prewarm worker (gated on config). The factory is a real wiring,
   // not a stub — but `start()` is only called from `start()` below when

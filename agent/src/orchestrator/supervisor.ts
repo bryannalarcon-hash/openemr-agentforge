@@ -1,0 +1,519 @@
+/**
+ * Supervisor sub-agent — orchestrator implementation behind the
+ * SUPERVISOR_GRAPH_ENABLED feature flag.
+ *
+ * Trace shape (when LANGFUSE_BASE_URL is set):
+ *
+ *   http.POST /chat
+ *     supervisor                            (tracer.span)
+ *       tool.<retrieval-name>               (existing FHIR / chart tools)
+ *       tool.submit_draft                   (the LLM's terminal tool)
+ *       subagent.citation_finder            (T3 — attaches RAG citations)
+ *       tool.submit_final_answer            (real verifier tool, runs judge_b)
+ *         subagent.judge_b                  (T4 — per-citation Haiku judge)
+ *
+ * Each named span is a direct child of `supervisor`. The judge_b sub-
+ * agent is parented to `tool.submit_final_answer` because Judge B is
+ * conceptually a sub-step of "submitting the final answer" — see
+ * agent/src/subagents/judge-b.ts.
+ *
+ * The DefaultOrchestrator (loop-runner-only) stays as the production
+ * code path until the recorded eval baseline is bumped; T7 flips the
+ * default ON.
+ *
+ * @package   AgentForge
+ */
+
+import type { FinalAnswer } from '../types/citations.ts';
+import type { ConversationState, ChatMessage } from '../types/conversation.ts';
+import type { ConversationStore, PatientContextLoader } from '../types/cache.ts';
+import { ForbiddenError } from '../types/errors.ts';
+import type { FhirClient } from '../types/fhir-client.ts';
+import type {
+    AppointmentId,
+    ConversationId,
+    PatientId,
+    SiteId,
+    UserId,
+} from '../types/ids.ts';
+import type { KnowledgeAssets } from '../types/knowledge.ts';
+import type { TokenSource, UserAuthToken } from '../types/oauth.ts';
+import type { LlmTracer } from '../types/observability.ts';
+import type { Orchestrator, OrchestratorEvent } from '../types/orchestrator.ts';
+import type {
+    ToolContext,
+    ToolDefinition,
+    ToolHandler,
+    ToolRegistry,
+    ToolResult,
+} from '../types/tools.ts';
+import type { JudgeLlm, Verifier } from '../types/verify.ts';
+import type { AnthropicMessages } from '../observability/llm-middleware.ts';
+
+import { buildSummaryCard } from './context-builder.ts';
+import { runLoop, type LoopRunnerOptions } from './loop-runner.ts';
+import { buildSupervisorSystemPrompt } from './system-prompt-supervisor.ts';
+import { makeTokenSwapper, type TokenRefreshHooks } from './refresh-token.ts';
+import { buildSubmitDraft } from '../tools/submit-draft.ts';
+import { buildSubmitFinalAnswer } from '../tools/submit-final-answer.ts';
+import type { CitationFinder } from '../subagents/citation-finder.ts';
+import type { JudgeB } from '../subagents/judge-b.ts';
+
+const DEFAULT_TTL_SECONDS = 30 * 60;
+const MAX_ACCEPTED_DOC_IDS = 10;
+
+export interface SupervisorOrchestratorDeps {
+    readonly anthropic: AnthropicMessages;
+    readonly contextLoader: PatientContextLoader;
+    readonly tools: ToolRegistry;
+    readonly verifier: Verifier;
+    readonly conversations: ConversationStore;
+    readonly tracer: LlmTracer;
+    readonly tokens: TokenSource;
+    readonly judgeLlm: JudgeLlm;
+    readonly fhir: FhirClient;
+    readonly knowledge: KnowledgeAssets;
+    readonly citationFinder: CitationFinder;
+    readonly judgeB: JudgeB;
+}
+
+export interface SupervisorOrchestratorOptions {
+    readonly model?: string;
+    readonly maxTokens?: number;
+    readonly conversationTtlSeconds?: number;
+    readonly now?: () => Date;
+}
+
+interface ChatArgs {
+    readonly conversationId: ConversationId;
+    readonly userId: UserId;
+    readonly userToken: string;
+    readonly patientId: PatientId;
+    readonly siteId: SiteId;
+    readonly appointmentId?: AppointmentId;
+    readonly userMessage: string;
+    readonly attachedDocIds?: ReadonlyArray<string>;
+}
+
+interface BriefingArgs {
+    readonly userId: UserId;
+    readonly patientId: PatientId;
+    readonly siteId: SiteId;
+    readonly appointmentId: AppointmentId;
+    readonly userToken?: string;
+    readonly clinicianRole?: string;
+}
+
+function nowDefault(): Date {
+    return new Date();
+}
+
+function mergeAcceptedDocIds(
+    prev: ReadonlyArray<string> | undefined,
+    next: ReadonlyArray<string> | undefined,
+): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const all = [...(prev ?? []), ...(next ?? [])];
+    for (const id of all) {
+        if (typeof id !== 'string' || id.length === 0) continue;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+    }
+    if (out.length > MAX_ACCEPTED_DOC_IDS) {
+        return out.slice(out.length - MAX_ACCEPTED_DOC_IDS);
+    }
+    return out;
+}
+
+function emptyBundle(args: ChatArgs): import('../types/bundle.ts').PatientBundle {
+    const fetchedAt = new Date().toISOString();
+    return {
+        patient: {
+            id: args.patientId,
+            mrn: '',
+            name: { family: '', given: [] },
+            dob: '0000-00-00',
+            sex: 'unknown',
+            raw: {
+                resourceType: 'Patient',
+                id: String(args.patientId),
+                meta: { lastUpdated: fetchedAt, versionId: '0' },
+            },
+        },
+        conditions: [],
+        medications: [],
+        allergies: [],
+        observations: [],
+        encounters: [],
+        meta: {
+            fetchedAt,
+            site: args.siteId,
+            sourceVersionIds: {},
+            ttlExpiresAt: fetchedAt,
+        },
+    };
+}
+
+function emptyState(
+    args: ChatArgs,
+    ttlSeconds: number,
+    now: () => Date,
+): ConversationState {
+    const t = now();
+    const ttl = new Date(t.getTime() + ttlSeconds * 1000);
+    const state: ConversationState = {
+        id: args.conversationId,
+        patientId: args.patientId,
+        userId: args.userId,
+        siteId: args.siteId,
+        messages: [],
+        toolCalls: [],
+        startedAt: t.toISOString(),
+        lastActivityAt: t.toISOString(),
+        ttlExpiresAt: ttl.toISOString(),
+    };
+    if (args.appointmentId !== undefined) {
+        state.appointmentId = args.appointmentId;
+    }
+    return state;
+}
+
+/**
+ * A ToolRegistry that swaps `submit_final_answer` for `submit_draft`
+ * in `list()` (so the LLM only sees submit_draft) but still resolves
+ * the original handlers for every other tool. Used so the supervisor's
+ * LLM has exactly the same FHIR/chart toolset as the production path
+ * but terminates via submit_draft.
+ */
+function buildSupervisorRegistry(
+    base: ToolRegistry,
+    submitDraft: ToolHandler,
+): ToolRegistry {
+    const draftDef: ToolDefinition = submitDraft.definition;
+    return {
+        list(): ToolDefinition[] {
+            return base.list()
+                .filter((d) => d.name !== 'submit_final_answer')
+                .concat(draftDef);
+        },
+        get(name: string): ToolHandler | undefined {
+            if (name === 'submit_draft') return submitDraft;
+            // `submit_final_answer` is reachable only via the supervisor
+            // controller's post-process step; the LLM doesn't see it.
+            return base.get(name);
+        },
+        has(name: string): boolean {
+            if (name === 'submit_draft') return true;
+            if (name === 'submit_final_answer') return false;
+            return base.has(name);
+        },
+    };
+}
+
+export class SupervisorOrchestrator implements Orchestrator {
+    private readonly deps: SupervisorOrchestratorDeps;
+    private readonly opts: Required<Pick<SupervisorOrchestratorOptions, 'conversationTtlSeconds'>> & {
+        model: string | undefined;
+        maxTokens: number | undefined;
+        now: () => Date;
+    };
+    private readonly fallbackOrchestrator: Orchestrator;
+
+    constructor(
+        deps: SupervisorOrchestratorDeps,
+        fallback: Orchestrator,
+        options: SupervisorOrchestratorOptions = {},
+    ) {
+        this.deps = deps;
+        this.fallbackOrchestrator = fallback;
+        this.opts = {
+            conversationTtlSeconds: options.conversationTtlSeconds ?? DEFAULT_TTL_SECONDS,
+            model: options.model,
+            maxTokens: options.maxTokens,
+            now: options.now ?? nowDefault,
+        };
+    }
+
+    chat(args: ChatArgs): AsyncIterable<OrchestratorEvent> {
+        const self = this;
+        return (async function* (): AsyncGenerator<OrchestratorEvent> {
+            // Wrap the entire turn in `supervisor`. Inside, the loop-runner's
+            // tool spans become children; citation_finder + tool.submit_final_answer
+            // run after the loop returns and also nest under supervisor.
+            // We collect events into an array so they all live inside the
+            // supervisor span, then yield them out in order. The alternative
+            // (yielding from inside the span fn) is not supported by
+            // tracer.span which expects a Promise<T> return.
+            try {
+                const events = await self.deps.tracer.span(
+                    'supervisor',
+                    () => self._runSupervisorTurn(args),
+                );
+                for (const ev of events) yield ev;
+            } catch (err) {
+                // Fail open — if the supervisor path throws unexpectedly,
+                // fall back to the loop-runner so the user still gets an
+                // answer. T7 keeps this fallback as a safety net even
+                // after the supervisor becomes the default.
+                if (err instanceof ForbiddenError) {
+                    yield { type: 'stop', reason: `forbidden:${err.message}` };
+                    return;
+                }
+                const msg = err instanceof Error ? err.message : String(err);
+                yield {
+                    type: 'token',
+                    text: `⚠️ supervisor failed (${msg.slice(0, 120)}); falling back to loop runner.\n\n`,
+                };
+                for await (const ev of self.fallbackOrchestrator.chat(args)) {
+                    yield ev;
+                }
+            }
+        })();
+    }
+
+    /** Single supervisor turn — collects events into an array so the
+     *  tracer.span() wrapper can hold them all under one supervisor
+     *  span before yielding to the caller. */
+    private async _runSupervisorTurn(args: ChatArgs): Promise<OrchestratorEvent[]> {
+        const events: OrchestratorEvent[] = [];
+
+        // 1. Load (or create) state.
+        const existing = await this.deps.conversations.get(args.conversationId);
+        let state: ConversationState;
+        if (existing) {
+            if (existing.userId !== args.userId || existing.patientId !== args.patientId) {
+                throw new ForbiddenError(
+                    `Conversation ${args.conversationId} does not match (userId, patientId)`,
+                );
+            }
+            state = existing;
+        } else {
+            state = emptyState(args, this.opts.conversationTtlSeconds, this.opts.now);
+        }
+
+        // 2. Append the user message.
+        const userMsg: ChatMessage = {
+            role: 'user',
+            content: args.userMessage,
+            timestamp: this.opts.now().toISOString(),
+        };
+        state.messages.push(userMsg);
+
+        // 3. Load patient bundle (resilient — emptyBundle on failure).
+        let fhirToken = args.userToken;
+        let bundle;
+        try {
+            if (process.env['AGENT_HMAC_SECRET']) {
+                const sys = await this.deps.tokens.getSystemToken();
+                fhirToken = sys.access_token;
+            }
+            bundle = await this.deps.contextLoader.load({
+                site: args.siteId,
+                userId: args.userId,
+                userToken: fhirToken,
+                patientId: args.patientId,
+            });
+        } catch (loadErr) {
+            if (loadErr instanceof ForbiddenError) throw loadErr;
+            bundle = emptyBundle(args);
+            events.push({
+                type: 'token',
+                text: '⚠️  I could not load the patient chart for this turn ('
+                    + (loadErr instanceof Error ? loadErr.message.slice(0, 120) : 'unknown error')
+                    + '). Answering from attached documents and general knowledge only.\n\n',
+            });
+        }
+
+        // 4. Build supervisor system prompt + summary card.
+        const summaryCard = buildSummaryCard(bundle);
+        const systemPrompt = buildSupervisorSystemPrompt({ summaryCard });
+
+        // 5. Tool context + token-refresh hooks.
+        const swapper = makeTokenSwapper({
+            patientId: args.patientId,
+            userId: args.userId,
+            ...(args.appointmentId !== undefined ? { appointmentId: args.appointmentId } : {}),
+            siteId: args.siteId,
+            bundle,
+            authToken: fhirToken,
+            fhir: this.deps.fhir,
+            knowledge: this.deps.knowledge,
+        });
+        let userToken: UserAuthToken = {
+            access_token: fhirToken,
+            expires_at: new Date(this.opts.now().getTime() + 60 * 60 * 1000).toISOString(),
+            scopes: [],
+            userId: args.userId,
+            patientId: args.patientId,
+        };
+        const tokenRefresh: TokenRefreshHooks = {
+            tokens: this.deps.tokens,
+            getCurrentToken: () => userToken,
+            applyRefreshedToken: (refreshed) => {
+                userToken = refreshed;
+                swapper.swap(refreshed.access_token);
+            },
+        };
+
+        // 6. Build the supervisor's tool registry — submit_draft replaces
+        // submit_final_answer in the LLM's view.
+        const submitDraft = buildSubmitDraft();
+        const supervisorRegistry = buildSupervisorRegistry(this.deps.tools, submitDraft);
+
+        // 7. Drive the loop runner with terminalToolName='submit_draft'.
+        const loopOptions: LoopRunnerOptions = {
+            ...(this.opts.model !== undefined ? { model: this.opts.model } : {}),
+            ...(this.opts.maxTokens !== undefined ? { maxTokens: this.opts.maxTokens } : {}),
+        };
+        const runner = runLoop({
+            state,
+            toolContext: swapper.ctx,
+            anthropic: this.deps.anthropic,
+            registry: supervisorRegistry,
+            systemPrompt,
+            options: loopOptions,
+            tokenRefresh,
+            tracer: this.deps.tracer,
+            terminalToolName: 'submit_draft',
+        });
+
+        let draft: FinalAnswer | null = null;
+        let stopReason: string | null = null;
+        try {
+            for await (const event of runner) {
+                if (event.type === 'final') {
+                    draft = event.answer;
+                    // Don't yield the loop-runner's 'final' yet — it carries
+                    // the uncited draft; we yield the cited+verified version
+                    // after citation_finder and judge_b run.
+                } else if (event.type === 'stop') {
+                    stopReason = event.reason;
+                    events.push(event);
+                } else {
+                    events.push(event);
+                }
+            }
+        } finally {
+            state.lastActivityAt = this.opts.now().toISOString();
+            state.ttlExpiresAt = new Date(
+                this.opts.now().getTime() + this.opts.conversationTtlSeconds * 1000,
+            ).toISOString();
+            if (args.attachedDocIds && args.attachedDocIds.length > 0) {
+                state.acceptedDocIds = mergeAcceptedDocIds(
+                    state.acceptedDocIds,
+                    args.attachedDocIds,
+                );
+            }
+            await this.deps.conversations.put(state);
+        }
+
+        if (draft === null) {
+            // No draft — loop terminated abnormally (max_tokens, hard ceiling,
+            // refusal). The stop event is already in events[]; nothing more
+            // for citation_finder / judge_b to do.
+            void stopReason;
+            return events;
+        }
+
+        // 8. Citation finder — attach guideline citations to [claim:N] markers.
+        const acceptedDocIds = state.acceptedDocIds ?? [];
+        const cited = await this.deps.citationFinder.attach({
+            draft,
+            ctx: swapper.ctx,
+            acceptedDocIds,
+        });
+
+        // 9. submit_final_answer — runs judge_b sub-agent inside.
+        const submitFinalAnswer = buildSubmitFinalAnswer({
+            verifier: this.deps.verifier,
+            judgeLlm: this.deps.judgeLlm,
+        });
+        const sfaInput = {
+            answer: cited.answer,
+            citations: cited.citations.map((c) => ({
+                resource_type: c.resourceType,
+                resource_id: c.resourceId,
+                claim: c.claim,
+                ...(c.field !== undefined ? { field: c.field } : {}),
+                ...(c.sourceVersionId !== undefined ? { source_version_id: c.sourceVersionId } : {}),
+                ...(c.source_type !== undefined ? { source_type: c.source_type } : {}),
+                ...(c.page_or_section !== undefined ? { page_or_section: c.page_or_section } : {}),
+                ...(c.field_or_chunk_id !== undefined ? { field_or_chunk_id: c.field_or_chunk_id } : {}),
+                ...(c.quote_or_value !== undefined ? { quote_or_value: c.quote_or_value } : {}),
+                ...(c.bbox !== undefined ? { bbox: c.bbox } : {}),
+            })),
+            confidence: cited.confidence,
+            ...(cited.uncertainties !== undefined ? { uncertainties: cited.uncertainties } : {}),
+            ...(cited.refusals !== undefined ? { refusals: cited.refusals } : {}),
+        };
+
+        // submit_final_answer requires citations.minItems=1; if the draft
+        // produced no claims, skip SFA + judge_b and just yield the draft
+        // text as-is (no verification possible without claims).
+        if (sfaInput.citations.length === 0) {
+            events.push({ type: 'final', answer: cited });
+            return events;
+        }
+
+        // tool.submit_final_answer span wraps BOTH the existing
+        // class-A/B/C verifier (inside SFA's handler) AND the new judge_b
+        // sub-agent. Per the supervisor architecture: SFA "triggers"
+        // judge_b — they live in the same span so the trace shape
+        // reflects the conceptual handoff.
+        const verifiedAnswer = await this.deps.tracer.span(
+            'tool.submit_final_answer',
+            async (span) => {
+                const sfaResult = await submitFinalAnswer.execute(sfaInput, swapper.ctx);
+                span.setStatus(sfaResult.status === 'ok' ? 'ok' : 'error');
+                let finalAnswer: FinalAnswer = cited;
+                if (
+                    sfaResult.status === 'ok'
+                    && sfaResult.data
+                    && typeof sfaResult.data === 'object'
+                ) {
+                    const data = sfaResult.data as { final?: FinalAnswer };
+                    if (data.final) finalAnswer = data.final;
+                }
+                // Judge B nests under tool.submit_final_answer because
+                // it's the per-citation source check that "submitting the
+                // final answer" requires before the answer ships.
+                return this.deps.judgeB.verify({
+                    answer: finalAnswer,
+                    ctx: swapper.ctx,
+                    verifierFailures: extractVerifierFailures(sfaResult),
+                });
+            },
+            { toolName: 'submit_final_answer' },
+        );
+
+        events.push({ type: 'final', answer: verifiedAnswer });
+        return events;
+    }
+
+    async briefing(args: BriefingArgs): Promise<FinalAnswer> {
+        // Briefing is a single-shot path with no supervisor benefits;
+        // delegate to the loop-runner orchestrator so we don't fork the
+        // briefing render path twice.
+        return this.fallbackOrchestrator.briefing(args);
+    }
+}
+
+function extractVerifierFailures(result: ToolResult): unknown[] {
+    if (result.status !== 'error') return [];
+    if (typeof result.data !== 'object' || result.data === null) return [];
+    const failures = (result.data as { failures?: unknown }).failures;
+    return Array.isArray(failures) ? failures : [];
+}
+
+/** Factory mirroring `buildOrchestrator()` from agent.ts — `fallback` is
+ *  the loop-runner orchestrator the supervisor falls back to on failure
+ *  AND the orchestrator that handles the briefing path. */
+export function buildSupervisorOrchestrator(
+    deps: SupervisorOrchestratorDeps,
+    fallback: Orchestrator,
+    options: SupervisorOrchestratorOptions = {},
+): Orchestrator {
+    return new SupervisorOrchestrator(deps, fallback, options);
+}
