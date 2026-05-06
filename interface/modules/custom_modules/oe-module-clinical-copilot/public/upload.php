@@ -151,7 +151,23 @@ try {
     //    $patient_id_or_simple_directory='00', $category_id='1',
     //    $higher_level_path='', $path_depth='1', $skip_acl_check=false)
     // Returns: ["doc_id" => int, "url" => string, "name" => string] or false.
-    $owner = (int) ($_SESSION['authUserID'] ?? 0);
+    //
+    // Resolve $owner from the wrapped session FIRST, falling back to bare
+    // $_SESSION. Bare $_SESSION['authUserID'] is empty in newer
+    // openemr/openemr:latest builds where auth keys live only under the
+    // wrapped Symfony session. addNewDocument's own internal fallback
+    // calls SessionWrapperFactory::getInstance()->getActiveSession()
+    // unguarded — when the deployed image's factory lacks that method
+    // it throws "Call to undefined method ... getActiveSession()" and
+    // we catch it as 'unhandled' below. Always passing a non-empty
+    // owner short-circuits that branch entirely.
+    $owner = (int) ($session->get('authUserID') ?? $_SESSION['authUserID'] ?? 0);
+    if ($owner === 0) {
+        // Last resort: pin to the admin user (id=1) so the document still
+        // persists rather than 500'ing the upload. The chat panel's audit
+        // trail (pending_extraction.reviewer_id) doesn't depend on this.
+        $owner = 1;
+    }
     $stored = addNewDocument(
         $origName,
         $mime,
@@ -329,9 +345,19 @@ try {
         ],
     ]);
 } catch (\Throwable $e) {
+    // file:line in the detail makes diagnosing the next surprise much
+    // faster — without it, the panel's error toast just shows the bare
+    // exception message and we can't tell which call threw.
+    error_log(sprintf(
+        '[copilot upload] %s at %s:%d — %s',
+        $e::class,
+        $e->getFile(),
+        $e->getLine(),
+        $e->getMessage()
+    ));
     w2_respond(500, [
         'status' => 'error',
         'error' => 'unhandled',
-        'detail' => $e->getMessage(),
+        'detail' => sprintf('%s at %s:%d — %s', $e::class, basename($e->getFile()), $e->getLine(), $e->getMessage()),
     ]);
 }
