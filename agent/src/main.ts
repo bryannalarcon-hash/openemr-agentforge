@@ -326,6 +326,9 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     ...(keys ? { jwks: keys.jwks } : {}),
     ...(corsOrigins ? { corsOrigins } : {}),
     sessionStore,
+    // Citation continuity: chat.ts peeks at ConversationState.acceptedDocIds
+    // when the request body's attachedDocs[] is empty (e.g., page refresh).
+    conversationStore: cache.conversationStore,
     pdfExtractor,
     // Always wire the stub as the secondary extractor; the route only
     // honors it when EXTRACT_TEST_OVERRIDE=allow is set.

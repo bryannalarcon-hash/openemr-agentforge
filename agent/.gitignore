@@ -7,3 +7,4 @@ coverage/
 tests/eval/**/reports/
 tests/smoke/screenshots/
 test-results/
+.implementation-log.md

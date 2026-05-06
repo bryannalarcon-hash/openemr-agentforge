@@ -266,3 +266,86 @@ test('submit_final_answer: rejects malformed input without throwing', async () =
     assert.equal(r.error, 'invalid_input');
     assert.equal(verifier.calls.length, 0);
 });
+
+test('submit_final_answer: accepts W2 document citation fields and forwards them on the FinalAnswer', async () => {
+    const { ctx } = await buildContextFor();
+    const verifier = new MockVerifier();
+    const judge = new MockJudgeLlm();
+    const handler = buildSubmitFinalAnswer({ verifier, judgeLlm: judge });
+    const r = await handler.execute(
+        {
+            answer: 'Hemoglobin is 14.5 g/dL on 2026-01-15.',
+            citations: [
+                {
+                    resource_type: 'DocumentReference',
+                    resource_id: 'doc-123',
+                    claim: 'Hemoglobin 14.5 g/dL',
+                    source_type: 'document',
+                    page_or_section: 'p.1',
+                    field_or_chunk_id: 'lab_row_3',
+                    quote_or_value: '14.5',
+                    bbox: [0.1, 0.2, 0.3, 0.4],
+                },
+            ],
+            confidence: 'high',
+        },
+        ctx,
+    );
+    assert.equal(r.status, 'ok');
+    const data = r.data as { final: { citations: Array<Record<string, unknown>> } };
+    const c0 = data.final.citations[0]!;
+    assert.equal(c0.resourceType, 'DocumentReference');
+    assert.equal(c0.resourceId, 'doc-123');
+    assert.equal(c0.source_type, 'document');
+    assert.equal(c0.page_or_section, 'p.1');
+    assert.equal(c0.field_or_chunk_id, 'lab_row_3');
+    assert.equal(c0.quote_or_value, '14.5');
+    assert.deepEqual(c0.bbox, [0.1, 0.2, 0.3, 0.4]);
+});
+
+test('submit_final_answer: accepts W2 guideline citation fields', async () => {
+    const { ctx } = await buildContextFor();
+    const verifier = new MockVerifier();
+    const judge = new MockJudgeLlm();
+    const handler = buildSubmitFinalAnswer({ verifier, judgeLlm: judge });
+    const r = await handler.execute(
+        {
+            answer: 'USPSTF recommends statins for primary prevention in adults age 40-75 with risk factors.',
+            citations: [
+                {
+                    resource_type: 'Guideline',
+                    resource_id: 'uspstf-statin-2022',
+                    claim: 'Statin for primary prevention',
+                    source_type: 'guideline',
+                    field_or_chunk_id: 'uspstf-statin-2022#3',
+                    quote_or_value: 'recommend statin therapy for primary prevention',
+                },
+            ],
+            confidence: 'medium',
+        },
+        ctx,
+    );
+    assert.equal(r.status, 'ok');
+    const data = r.data as { final: { citations: Array<Record<string, unknown>> } };
+    assert.equal(data.final.citations[0]!.source_type, 'guideline');
+});
+
+test('submit_final_answer: rejects unknown source_type', async () => {
+    const { ctx } = await buildContextFor();
+    const verifier = new MockVerifier();
+    const judge = new MockJudgeLlm();
+    const handler = buildSubmitFinalAnswer({ verifier, judgeLlm: judge });
+    const r = await handler.execute(
+        {
+            answer: 'x',
+            citations: [{
+                resource_type: 'X', resource_id: 'y', claim: 'z',
+                source_type: 'made_up', // not in the enum
+            }],
+            confidence: 'low',
+        },
+        ctx,
+    );
+    assert.equal(r.status, 'error');
+    assert.equal(r.error, 'invalid_input');
+});
