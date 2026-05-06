@@ -60,14 +60,75 @@
                 {xlt t='Uploaded'}
             </label>
             {foreach from=$file item=onefile}
+            {assign var="docName" value=$onefile->get_name()}
+            {assign var="docId" value=$onefile->get_id()}
+            {assign var="docMime" value=$onefile->get_mimetype()}
+            {assign var="isClinicalDoc" value=false}
+            {if $docMime|strstr:"pdf" || $docMime|strstr:"image/"}{assign var="isClinicalDoc" value=true}{/if}
             <p>
                 {if $error}<i>{$error|text|nl2br}</i><br />{/if}
-                {xlt t='Name'}: {$onefile->get_name()|text}<br /><br />
+                {xlt t='Name'}: {$docName|text}<br />
+                {if $isClinicalDoc && $docId > 0 && $patient_id > 0}
+                <span class="w2-review-affordance" data-w2-review-doc-id="{$docId|attr}" data-w2-review-doc-name="{$docName|attr}">
+                    <button type="button"
+                        class="btn btn-outline-primary btn-sm w2-review-btn mt-1"
+                        data-w2-review-doc-id="{$docId|attr}"
+                        data-w2-review-patient-id="{$patient_id|attr}"
+                        data-w2-review-csrf="{$CSRF_TOKEN_FORM|attr}">
+                        {xlt t='Review with AI (extract + accept)'}
+                    </button>
+                    <select class="form-control form-control-sm w2-review-doctype d-inline-block ml-1"
+                        style="width:auto;display:inline-block!important"
+                        data-w2-review-doctype-for="{$docId|attr}">
+                        <option value="lab_pdf">{xlt t='Lab report'}</option>
+                        <option value="intake_form">{xlt t='Intake form'}</option>
+                        <option value="medication_list">{xlt t='Medication list'}</option>
+                    </select>
+                </span>
+                {/if}
+                <br />
             </p>
             {/foreach}
         </div>
         {/if}
     </form>
+
+    {* W2 — Review-with-AI affordance for clinical-document uploads.
+       Loaded only when at least one upload landed. The bridge handles
+       the promote-existing-document call + opens review.php in a new
+       window. See UPLOAD_COVERAGE.md for the wiring rationale. *}
+    {if !empty($file)}
+    <script src="{$GLOBALS.webroot}/interface/modules/custom_modules/oe-module-clinical-copilot/public/w2-upload-bridge.js"></script>
+    <script>
+        document.querySelectorAll('.w2-review-btn').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const docId = btn.getAttribute('data-w2-review-doc-id');
+                const patientId = btn.getAttribute('data-w2-review-patient-id');
+                const csrf = btn.getAttribute('data-w2-review-csrf');
+                const sel = document.querySelector(
+                    `.w2-review-doctype[data-w2-review-doctype-for="${docId}"]`
+                );
+                const docType = sel ? sel.value : 'lab_pdf';
+                btn.disabled = true;
+                const original = btn.textContent;
+                btn.textContent = 'Extracting…';
+                try {
+                    await window.W2UploadBridge.review({
+                        documentId: docId,
+                        patientId: patientId,
+                        docType: docType,
+                        csrfToken: csrf,
+                    });
+                    btn.textContent = 'Opened review →';
+                } catch (err) {
+                    btn.textContent = 'Review failed — retry';
+                    btn.disabled = false;
+                    console.error('[w2-upload-bridge]', err);
+                }
+            });
+        });
+    </script>
+    {/if}
     <!-- Drag and drop uploader -->
     <div class="row">
         <div class="col-sm mt-1" id="autouploader">
