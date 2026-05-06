@@ -75,3 +75,7 @@ README-week1.md
 W2_ARCH_DEFENSE.md
 # Running planning + bug log — local-only, do not commit
 planning.md
+# Per-session handoff snapshots — append-only audit trail kept locally on
+# each operator's box, not in repo history. Use the `/handoff` skill to
+# author new ones; never modify or delete prior handoffs.
+HANDOFF_*.md
