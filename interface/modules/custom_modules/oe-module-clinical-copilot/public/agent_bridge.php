@@ -173,6 +173,18 @@ function w2_agent_resolve_user_uuid(): string
             $authUser = (string) ($session->get('authUser') ?? '');
         }
     }
+    // Fallback to bare $_SESSION on the deployed openemr/openemr:latest
+    // image whose SessionWrapperFactory has no getActiveSession(). Auth
+    // keys land in $_SESSION directly on that build, so this is the
+    // matching read path for the same data we'd otherwise get from the
+    // wrapped session. Without this, the entire VLM extraction pipeline
+    // skips on every panel upload with "no auth user".
+    if ($authUserID === 0) {
+        $authUserID = (int) ($_SESSION['authUserID'] ?? 0);
+    }
+    if ($authUser === '') {
+        $authUser = (string) ($_SESSION['authUser'] ?? '');
+    }
     if ($authUserID === 0) {
         return '';
     }
