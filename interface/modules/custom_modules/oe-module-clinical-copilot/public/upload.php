@@ -324,6 +324,21 @@ try {
                 $extractMeta['ok'] = true;
                 $extractMeta['validation_errors'] = count($extracted['validation_errors'] ?? []);
                 $extractMeta['tier'] = $tier;
+
+                // Plan §6 Group D content-level: run the per-field /
+                // per-row dup check against the structured JSON so
+                // review.php can render banners + per-row chips on the
+                // form. Out-of-scope for medication_list (Plan §10).
+                if (is_array($extracted['extraction_json'] ?? null)) {
+                    $contentDup = w2_dup_check_extraction(
+                        (int) $patientId,
+                        $docType,
+                        (array) $extracted['extraction_json'],
+                    );
+                    foreach ($contentDup as $k => $v) {
+                        $dupCheck[$k] = $v;
+                    }
+                }
             }
         }
     }

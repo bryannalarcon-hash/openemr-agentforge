@@ -58,3 +58,221 @@ function w2_dup_check_file(int $patientId, int $currentDocId, string $hash): ?ar
         'date'        => (string) ($row['date'] ?? ''),
     ];
 }
+
+/**
+ * Normalize a string for fuzzy title comparison: lowercase, strip
+ * whitespace + ASCII punctuation. Used for medication and allergy
+ * matching. Plan §3.
+ */
+function w2_dup_normalize_title(string $s): string
+{
+    $s = strtolower(trim($s));
+    // Drop whitespace and the punctuation set that commonly varies in
+    // medication / allergy names (period, comma, apostrophe, parens,
+    // hyphens, slashes).
+    return preg_replace('/[\s\.,\(\)\[\]\'\/\\\\\-]+/u', '', $s) ?? $s;
+}
+
+/**
+ * Per-extraction content-level dup check. Returns a structured map
+ * keyed by extraction-array index. The shape varies by doc_type:
+ *
+ *   lab_pdf:
+ *     ['fields' => [ '0' => {existing_id, existing_value, existing_date,
+ *                            existing_units, match_kind}, ... ] ]
+ *
+ *   intake_form:
+ *     ['medications' => [ '0' => {existing_id, existing_title, match_kind}, ... ],
+ *      'allergies'   => [ '0' => {existing_id, existing_title, match_kind}, ... ]]
+ *
+ * Demographics are NEVER flagged (upsert semantics — Plan §3).
+ *
+ * @param array<string, mixed> $extraction
+ * @return array<string, array<string, array<string, mixed>>>
+ */
+function w2_dup_check_extraction(int $patientId, string $docType, array $extraction): array
+{
+    if ($patientId <= 0) {
+        return [];
+    }
+    if ($docType === 'lab_pdf') {
+        return ['fields' => w2_dup_check_lab_fields($patientId, $extraction)];
+    }
+    if ($docType === 'intake_form') {
+        return [
+            'medications' => w2_dup_check_intake_medications($patientId, $extraction),
+            'allergies'   => w2_dup_check_intake_allergies($patientId, $extraction),
+        ];
+    }
+    return [];
+}
+
+/**
+ * Per-field lab dup check. For each field:
+ *   - Same LOINC (case-insensitive)
+ *   - Collection date within ±1 calendar day
+ *   - Numeric value within ±5%; non-numeric falls back to exact
+ *     case-insensitive string match (whitespace-collapsed)
+ *
+ * Returns a map keyed by string field-index → match descriptor, or an
+ * empty array when no overlap.
+ *
+ * @return array<string, array{existing_id: int, existing_value: string,
+ *     existing_date: string, existing_units: string, match_kind: string}>
+ */
+function w2_dup_check_lab_fields(int $patientId, array $extraction): array
+{
+    $fields = is_array($extraction['fields'] ?? null) ? $extraction['fields'] : [];
+    $out = [];
+    foreach ($fields as $i => $field) {
+        if (!is_array($field)) continue;
+        $loinc = trim((string) ($field['loinc'] ?? ''));
+        $date  = trim((string) ($field['collection_date'] ?? ''));
+        if ($loinc === '' || $date === '') continue;
+        $rows = sqlStatement(
+            'SELECT pr.procedure_result_id AS id, pr.result, pr.`date`, pr.units '
+            . 'FROM `procedure_result` pr '
+            . 'JOIN `procedure_report` rpt ON rpt.procedure_report_id = pr.procedure_report_id '
+            . 'JOIN `procedure_order` po ON po.procedure_order_id = rpt.procedure_order_id '
+            . 'WHERE po.patient_id = ? '
+            . '  AND LOWER(pr.result_code) = LOWER(?) '
+            . '  AND ABS(DATEDIFF(pr.`date`, ?)) <= 1',
+            [$patientId, $loinc, $date],
+        );
+        $candidates = [];
+        while ($r = sqlFetchArray($rows)) {
+            $candidates[] = [
+                'id'     => (int) $r['id'],
+                'result' => (string) ($r['result'] ?? ''),
+                'date'   => (string) ($r['date'] ?? ''),
+                'units'  => (string) ($r['units'] ?? ''),
+            ];
+        }
+        if ($candidates === []) continue;
+
+        // Now classify match_kind. Try exact first, then fuzzy for
+        // numeric values within ±5%, else fall through.
+        $newValRaw = (string) ($field['value'] ?? '');
+        $newValTrim = trim($newValRaw);
+        $newNumeric = is_numeric($newValTrim) ? (float) $newValTrim : null;
+        $matched = null;
+        foreach ($candidates as $cand) {
+            $candValTrim = trim($cand['result']);
+            $candNumeric = is_numeric($candValTrim) ? (float) $candValTrim : null;
+            if ($newNumeric !== null && $candNumeric !== null) {
+                if ($candNumeric === 0.0) {
+                    if ($newNumeric === 0.0) {
+                        $matched = $cand;
+                        $matched['match_kind'] = 'exact';
+                        break;
+                    }
+                } else {
+                    $delta = abs($newNumeric - $candNumeric) / abs($candNumeric);
+                    if ($delta < 1e-9) {
+                        $matched = $cand;
+                        $matched['match_kind'] = 'exact';
+                        break;
+                    }
+                    if ($delta <= 0.05) {
+                        // Keep looking for an exact match before settling
+                        // for fuzzy — but record the fuzzy candidate.
+                        if ($matched === null) {
+                            $matched = $cand;
+                            $matched['match_kind'] = 'fuzzy';
+                        }
+                    }
+                }
+                continue;
+            }
+            // Non-numeric fallback: case-insensitive equality on
+            // whitespace-collapsed value.
+            $newCollapsed  = strtolower(preg_replace('/\s+/', ' ', $newValTrim) ?? $newValTrim);
+            $candCollapsed = strtolower(preg_replace('/\s+/', ' ', $candValTrim) ?? $candValTrim);
+            if ($newCollapsed !== '' && $newCollapsed === $candCollapsed) {
+                $matched = $cand;
+                $matched['match_kind'] = 'exact';
+                break;
+            }
+        }
+        if ($matched === null) continue;
+        $out[(string) $i] = [
+            'existing_id'    => (int) $matched['id'],
+            'existing_value' => (string) $matched['result'],
+            'existing_date'  => (string) $matched['date'],
+            'existing_units' => (string) $matched['units'],
+            'match_kind'     => (string) $matched['match_kind'],
+        ];
+    }
+    return $out;
+}
+
+/**
+ * Per-medication intake dup check. Matches on normalized title against
+ * `lists` rows of type='medication' for the patient.
+ *
+ * @return array<string, array{existing_id: int, existing_title: string, match_kind: string}>
+ */
+function w2_dup_check_intake_medications(int $patientId, array $extraction): array
+{
+    return w2_dup_check_intake_list($patientId, $extraction, 'current_medications', 'name', 'medication');
+}
+
+/**
+ * Per-allergy intake dup check. Matches on normalized title (substance)
+ * against `lists` rows of type='allergy' for the patient.
+ *
+ * @return array<string, array{existing_id: int, existing_title: string, match_kind: string}>
+ */
+function w2_dup_check_intake_allergies(int $patientId, array $extraction): array
+{
+    return w2_dup_check_intake_list($patientId, $extraction, 'allergies', 'substance', 'allergy');
+}
+
+/**
+ * Shared backend for medication / allergy dup checks. Pulls the list
+ * once per call and matches via in-PHP normalize so name variations like
+ * "Pen.icillin" / "penicillin" / "Pen Icillin" all collide.
+ *
+ * @return array<string, array{existing_id: int, existing_title: string, match_kind: string}>
+ */
+function w2_dup_check_intake_list(int $patientId, array $extraction, string $arrayKey, string $titleKey, string $listType): array
+{
+    $rows = is_array($extraction[$arrayKey] ?? null) ? $extraction[$arrayKey] : [];
+    if ($rows === []) return [];
+
+    // Pull all of this patient's existing rows of the given list type
+    // once. Indexed by normalized title for O(1) lookups across N
+    // extracted entries.
+    $existing = sqlStatement(
+        'SELECT id, title FROM `lists` WHERE pid = ? AND type = ?',
+        [$patientId, $listType],
+    );
+    $byNormTitle = [];
+    while ($e = sqlFetchArray($existing)) {
+        $norm = w2_dup_normalize_title((string) ($e['title'] ?? ''));
+        if ($norm === '') continue;
+        if (!isset($byNormTitle[$norm])) {
+            $byNormTitle[$norm] = ['id' => (int) $e['id'], 'title' => (string) ($e['title'] ?? '')];
+        }
+    }
+    if ($byNormTitle === []) return [];
+
+    $out = [];
+    foreach ($rows as $i => $row) {
+        if (!is_array($row)) continue;
+        $titleRaw = (string) ($row[$titleKey] ?? '');
+        $norm = w2_dup_normalize_title($titleRaw);
+        if ($norm === '') continue;
+        $hit = $byNormTitle[$norm] ?? null;
+        if ($hit === null) continue;
+        $out[(string) $i] = [
+            'existing_id'    => (int) $hit['id'],
+            'existing_title' => (string) $hit['title'],
+            // Always 'fuzzy' for medication/allergy — the normalize step
+            // is itself a fuzzy match. Even an exact-character match
+            // collapses through w2_dup_normalize_title.
+            'match_kind'     => 'fuzzy',
+        ];
+    }
+    return $out;
+}

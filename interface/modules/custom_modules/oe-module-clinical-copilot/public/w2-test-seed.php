@@ -87,6 +87,81 @@ try {
         w2_seed_respond(400, ['status' => 'error', 'error' => 'invalid_body']);
     }
 
+    $mode = isset($body['mode']) ? (string) $body['mode'] : 'extraction_json';
+
+    // Plan §6 Group D content-level (Δ8): seed `procedure_result` rows
+    // (via a synthetic procedure_order + procedure_report chain) for
+    // tests that need pre-existing chart facts to detect overlap. The
+    // resulting rows are tagged with `control_id_prefix-w2seed` so the
+    // cleanup endpoint scrubs them by filename_prefix on teardown
+    // (joined via document_id; seed includes a stub document so
+    // cleanup catches it).
+    if ($mode === 'procedure_result') {
+        $patientId = isset($body['patient_id']) ? (int) $body['patient_id'] : 0;
+        $controlIdPrefix = isset($body['control_id_prefix']) ? (string) $body['control_id_prefix'] : '';
+        $documentId = isset($body['document_id']) ? (int) $body['document_id'] : 0;
+        $fields = is_array($body['fields'] ?? null) ? $body['fields'] : [];
+        if ($patientId <= 0 || $controlIdPrefix === '' || $documentId <= 0 || $fields === []) {
+            w2_seed_respond(400, ['status' => 'error', 'error' => 'invalid_input']);
+        }
+
+        sqlStatementThrowException(
+            'INSERT INTO `procedure_order` '
+            . '  (`patient_id`, `encounter_id`, `provider_id`, `date_collected`, `date_ordered`, '
+            . '   `order_priority`, `order_status`, `order_diagnosis`, `activity`, `control_id`) '
+            . 'VALUES (?, 0, 0, NOW(), NOW(), ?, ?, ?, 1, ?)',
+            [
+                $patientId,
+                'normal',
+                'completed',
+                'AgentForge-test-seed',
+                $controlIdPrefix . '-w2seed',
+            ],
+        );
+        $orderRow = sqlQuery('SELECT LAST_INSERT_ID() AS id');
+        $orderId = (int) ($orderRow['id'] ?? 0);
+
+        sqlStatementThrowException(
+            'INSERT INTO `procedure_report` '
+            . '  (`procedure_order_id`, `procedure_order_seq`, `date_collected`, `date_report`, '
+            . '   `source`, `specimen_num`, `report_status`, `review_status`, `report_notes`) '
+            . 'VALUES (?, 1, NOW(), NOW(), ?, ?, ?, ?, ?)',
+            [$orderId, $patientId, (string) $documentId, 'final', 'received', 'w2-test-seed'],
+        );
+        $reportRow = sqlQuery('SELECT LAST_INSERT_ID() AS id');
+        $reportId = (int) ($reportRow['id'] ?? 0);
+
+        $resultIds = [];
+        foreach ($fields as $f) {
+            if (!is_array($f)) continue;
+            $loinc = (string) ($f['loinc'] ?? '');
+            $value = (string) ($f['value'] ?? '');
+            $units = (string) ($f['units'] ?? '');
+            $date  = (string) ($f['date'] ?? date('Y-m-d'));
+            sqlStatementThrowException(
+                'INSERT INTO `procedure_result` '
+                . '  (`procedure_report_id`, `result_data_type`, `result_code`, `result_text`, '
+                . '   `date`, `facility`, `units`, `result`, `range`, `abnormal`, `comments`, '
+                . '   `document_id`, `result_status`) '
+                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$reportId, 'N', $loinc, (string) ($f['test_name'] ?? $loinc), $date, '',
+                 $units, $value, '', '', 'w2-test-seed', $documentId, 'final'],
+            );
+            $rRow = sqlQuery('SELECT LAST_INSERT_ID() AS id');
+            $resultIds[] = (int) ($rRow['id'] ?? 0);
+        }
+
+        w2_seed_respond(200, [
+            'status' => 'ok',
+            'seeded' => [
+                'order_id'   => $orderId,
+                'report_id'  => $reportId,
+                'result_ids' => $resultIds,
+            ],
+        ]);
+    }
+
+    // Default mode: legacy extraction_json injection.
     $pendingId = isset($body['pending_id']) ? (int) $body['pending_id'] : 0;
     $extraction = $body['extraction_json'] ?? null;
     if ($pendingId <= 0 || !is_array($extraction)) {
