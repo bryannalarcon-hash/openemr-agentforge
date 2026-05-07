@@ -20,6 +20,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 
 import { ForbiddenError, NotFoundError, UpstreamError } from '../../types/errors.ts';
 import type { Orchestrator, OrchestratorEvent } from '../../types/orchestrator.ts';
+import { normalizeFinalAnswerForWire } from '../../orchestrator/citation-wire.ts';
 import type { ConversationStore } from '../../types/cache.ts';
 import {
   appointmentId as makeAppointmentId,
@@ -322,7 +323,17 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
     let lastWriteAt = Date.now();
 
     const writeEvent = (event: OrchestratorEvent): boolean => {
-      const ok = res.write(`data: ${JSON.stringify(event)}\n\n`);
+      // W2 spec Req 5 (memory-bank/spec_audit.md): the wire shape of
+      // the citation must carry `source_id` (alias === resourceId) and
+      // FHIR-citation extension fields (page_or_section /
+      // field_or_chunk_id / quote_or_value). Normalize at the
+      // serialization boundary so in-process consumers (verifier,
+      // citation_finder, panel.js's resourceId-keyed citation modal)
+      // are unaffected.
+      const wireEvent = event.type === 'final'
+        ? { ...event, answer: normalizeFinalAnswerForWire(event.answer) }
+        : event;
+      const ok = res.write(`data: ${JSON.stringify(wireEvent)}\n\n`);
       // Express types `Response.flush` on compression-enabled responses;
       // on stock Node it's not present, so we feature-detect.
       const maybeFlush = (res as unknown as { flush?: () => void }).flush;

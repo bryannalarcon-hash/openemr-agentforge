@@ -53,7 +53,24 @@ test('briefing: cache-hit-style synchronous return → 200 + FinalAnswer', async
     .set('Authorization', 'Bearer tok');
 
   assert.equal(res.status, 200);
-  assert.deepEqual(res.body, cached);
+  // Top-level shape unchanged.
+  assert.equal(res.body.answer, 'cached');
+  assert.equal(res.body.confidence, 'high');
+  // W2 spec Req 5 wire shape — citation-wire.ts normalizes the
+  // citation at the response boundary. The original fields are
+  // preserved (resourceId, claim, etc.) and the spec-required
+  // additions are present (source_id alias + FHIR-citation
+  // extension defaults derived from resourceType + claim).
+  assert.equal(res.body.citations.length, 1);
+  const c = res.body.citations[0];
+  assert.equal(c.resourceId, 'cond-1', 'resourceId preserved for in-process consumers');
+  assert.equal(c.source_id, 'cond-1', 'source_id alias added on the wire (W2 spec)');
+  assert.equal(c.claim, 'cached claim');
+  assert.equal(c.page_or_section, 'Condition',
+    'FHIR citation default page_or_section uses resourceType when no field path was recorded');
+  assert.equal(c.field_or_chunk_id, 'Condition');
+  assert.equal(c.quote_or_value, 'cached claim',
+    'FHIR citation default quote_or_value is the claim text');
   assert.equal(orchestrator.briefingCalls.length, 1);
   assert.equal(orchestrator.briefingCalls[0]?.patientId, makePatientId('patient-elena-rivera'));
   assert.equal(orchestrator.briefingCalls[0]?.appointmentId, makeAppointmentId('appt-001'));

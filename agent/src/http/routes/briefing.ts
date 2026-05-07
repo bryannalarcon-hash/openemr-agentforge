@@ -20,6 +20,7 @@ import {
   siteId as makeSiteId,
 } from '../../types/ids.ts';
 import { requirePrincipal } from '../middleware/auth.ts';
+import { normalizeFinalAnswerForWire } from '../../orchestrator/citation-wire.ts';
 
 export interface BriefingRoutesDeps {
   orchestrator: Orchestrator;
@@ -49,7 +50,11 @@ export function buildBriefingRoutes(deps: BriefingRoutesDeps): Router {
           ...(token !== undefined ? { userToken: token } : {}),
           ...(role ? { clinicianRole: role } : {}),
         });
-        res.status(200).json(answer);
+        // W2 spec Req 5 wire shape — see citation-wire.ts. Mirrors
+        // chat.ts SSE writer normalization so /briefing and /chat emit
+        // the same citation shape (source_id alias + FHIR extension
+        // defaults).
+        res.status(200).json(normalizeFinalAnswerForWire(answer));
       } catch (err) {
         next(err);
       }
