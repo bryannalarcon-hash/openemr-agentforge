@@ -9,6 +9,8 @@ import { test } from 'node:test';
 
 import {
     EXTRACTION_DOC_TYPES,
+    intakeFormSchema,
+    labPdfSchema,
     schemaForDocType,
     validateIntakeForm,
     validateLabPdf,
@@ -135,4 +137,135 @@ test('schemaForDocType + validatorForDocType: dispatch correctly', () => {
         // Empty object should not validate against any of the schemas.
         assert.equal(validator({}), false);
     }
+});
+
+// =============================================================================
+// Spec Req 2 — required-field shape audit (memory-bank/spec_audit.md).
+//
+// W2 spec lists `reference range` (lab) and `family history` (intake) among
+// the required fields. We model those as nullable (`null` for qualitative
+// labs without a numeric range) and empty-string ("" for intake forms that
+// genuinely don't list relatives) — but the field NAMES must be present in
+// every emitted extraction. These tests assert the schema enforces presence,
+// not value. They were authored to fail BEFORE the schema fix; once the
+// fix lands they pin the contract so a future cleanup can't regress.
+// =============================================================================
+
+test('lab_pdf schema (Spec Req 2 — Gap #1): required[] includes reference_range_low and reference_range_high', () => {
+    const fieldsItems = (labPdfSchema as { properties: { fields: { items: { required: readonly string[] } } } })
+        .properties.fields.items;
+    assert.ok(Array.isArray(fieldsItems.required),
+        'lab_pdf fields.items.required must be an array');
+    assert.ok(fieldsItems.required.includes('reference_range_low'),
+        'spec lists "reference range" as required → reference_range_low must be in required[]');
+    assert.ok(fieldsItems.required.includes('reference_range_high'),
+        'spec lists "reference range" as required → reference_range_high must be in required[]');
+});
+
+test('lab_pdf schema (Spec Req 2 — Gap #1): rejects a field missing reference_range_low', () => {
+    const ok = validateLabPdf({
+        schema_version: 'lab_pdf.v1',
+        fields: [
+            {
+                test_name: 'A1c',
+                value: 7.4,
+                unit: '%',
+                // reference_range_low intentionally omitted
+                reference_range_high: 5.6,
+                abnormal_flag: 'high',
+                collection_date: '2026-04-22',
+                citation: {
+                    source_type: 'document', source_id: 'd1',
+                    page_or_section: 'p.1', field_or_chunk_id: 'r1',
+                    quote_or_value: '7.4',
+                },
+                extraction_confidence: 0.91,
+            },
+        ],
+        validation_errors: [],
+    });
+    assert.equal(ok, false,
+        'a lab field with reference_range_high but no reference_range_low must NOT validate');
+});
+
+test('lab_pdf schema (Spec Req 2 — Gap #1): null is the explicit "no range" value, not omission', () => {
+    // Qualitative tests (urine appearance, "negative" antibody result) don't
+    // carry a numeric range. The spec says reference range is required —
+    // we satisfy that with explicit `null`, which is correct under the
+    // existing `type: ['number', 'null']` declaration. The VLM emits null;
+    // it does NOT omit the key.
+    const ok = validateLabPdf({
+        schema_version: 'lab_pdf.v1',
+        fields: [
+            {
+                test_name: 'Urine appearance',
+                value: 'clear',
+                unit: '',
+                reference_range_low: null,
+                reference_range_high: null,
+                abnormal_flag: 'normal',
+                collection_date: '2026-04-22',
+                citation: {
+                    source_type: 'document', source_id: 'd1',
+                    page_or_section: 'p.1', field_or_chunk_id: 'r1',
+                    quote_or_value: 'clear',
+                },
+                extraction_confidence: 0.95,
+            },
+        ],
+        validation_errors: [],
+    });
+    assert.equal(ok, true,
+        `null ranges must validate (qualitative labs path). errors=${JSON.stringify(validateLabPdf.errors)}`);
+});
+
+test('intake_form schema (Spec Req 2 — Gap #2): required[] includes family_history', () => {
+    const required = (intakeFormSchema as { required: readonly string[] }).required;
+    assert.ok(Array.isArray(required), 'intake_form schema.required must be an array');
+    assert.ok(required.includes('family_history'),
+        'spec lists "family history" as required → family_history must be in required[]');
+});
+
+test('intake_form schema (Spec Req 2 — Gap #2): rejects payload missing family_history', () => {
+    const ok = validateIntakeForm({
+        schema_version: 'intake_form.v1',
+        demographics: { name: 'Jane Doe', dob: '1980-05-12', sex: 'female' },
+        chief_concern: 'fatigue',
+        current_medications: [],
+        allergies: [],
+        // family_history intentionally omitted
+        citation: {
+            source_type: 'document', source_id: 'd1',
+            page_or_section: 'p.1', field_or_chunk_id: 'intake',
+            quote_or_value: 'intake form',
+        },
+        extraction_confidence: 0.85,
+        validation_errors: [],
+    });
+    assert.equal(ok, false,
+        'intake_form without family_history must NOT validate');
+});
+
+test('intake_form schema (Spec Req 2 — Gap #2): empty string is the explicit "no family history" value', () => {
+    // When the patient leaves the family-history section blank or
+    // explicitly writes "none", the VLM emits "" — it does NOT omit
+    // the key. This keeps the field-presence guarantee without forcing
+    // the model to fabricate.
+    const ok = validateIntakeForm({
+        schema_version: 'intake_form.v1',
+        demographics: { name: 'Jane Doe', dob: '1980-05-12', sex: 'female' },
+        chief_concern: 'fatigue',
+        current_medications: [],
+        allergies: [],
+        family_history: '',
+        citation: {
+            source_type: 'document', source_id: 'd1',
+            page_or_section: 'p.1', field_or_chunk_id: 'intake',
+            quote_or_value: 'intake form',
+        },
+        extraction_confidence: 0.85,
+        validation_errors: [],
+    });
+    assert.equal(ok, true,
+        `empty-string family_history must validate. errors=${JSON.stringify(validateIntakeForm.errors)}`);
 });
