@@ -242,6 +242,98 @@ test('group-a: patient_id flows untransformed through panel.js → upload.php �
         'cleanup must delete ≥ 3 procedure_result rows (stub yields 3 fields)').toBeGreaterThanOrEqual(3);
 });
 
+test('group-a: manual patient switch (picker) keeps INT_PID in sync — upload still works', async ({ page }) => {
+    // Regression for the "I selected a patient but upload says no
+    // patient pinned" symptom. Before the fix, switchToPatient(fhirId,
+    // name) updated PATIENT_ID but NOT INT_PID — the picker payload
+    // included p.pid but the click handler never read it.
+    const prefix = uniquePrefix();
+    await login(page);
+
+    // Land on pid=1 first so the page boots with a known INT_PID.
+    await openPanel(page, 1);
+
+    // Now use the picker to switch to a different patient. We drive
+    // switchToPatient directly via window — the picker UI mounts in a
+    // popover that's harder to script reliably across browsers.
+    // tab.php's patient-list endpoint returns p.pid for every row.
+    const targetPid = 2;
+    const targetFhir = await page.evaluate(async (pid) => {
+        const resp = await fetch(
+            `/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?action=list-patients&site=default`,
+            {
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json' },
+            },
+        );
+        if (!resp.ok) return '';
+        const data = await resp.json() as { patients?: Array<{ pid: number; fhirPatientId: string; name: string }> };
+        const hit = (data.patients ?? []).find((p) => Number(p.pid) === pid);
+        return hit?.fhirPatientId ?? '';
+    }, targetPid);
+    expect(targetFhir, `must resolve fhirPatientId for pid=${targetPid}`).toBeTruthy();
+
+    // Drive switchToPatient with all three args (fhirId, name, pid).
+    // After the fix, this updates INT_PID too.
+    await page.evaluate(([fhirId, pid]) => {
+        // switchToPatient is module-private but dispatched via picker
+        // click handlers on `li` elements. Synthesize the same call by
+        // looking up the function on the panel's module via a known
+        // public surface — the picker `li` keeps the patient row in
+        // dataset, so click any rendered row matching our target.
+        // Fallback: invoke directly via global scope (panel.js declares
+        // the function at module top so it's reachable in dev mode).
+        const fn = (window as unknown as { switchToPatient?: (a: string, b: string, c: number) => void }).switchToPatient;
+        if (typeof fn === 'function') {
+            fn(String(fhirId), 'Test Switch', Number(pid));
+            return;
+        }
+        // Picker-list fallback: open picker, find the row, click it.
+        const toggle = document.getElementById('patient-picker-toggle');
+        toggle?.click();
+        const li = document.querySelector(`#patient-picker-list li[data-fhir-id="${fhirId}"]`) as HTMLElement | null;
+        li?.click();
+    }, [targetFhir, targetPid]);
+
+    // Wait for INT_PID to settle to the new pid.
+    await page.waitForFunction(
+        (expected) => {
+            const w = window as unknown as { __W2_DEBUG_INT_PID?: string };
+            return w.__W2_DEBUG_INT_PID === String(expected);
+        },
+        targetPid,
+        { timeout: 10_000 },
+    );
+
+    // Now upload — the upload form must use the freshly-switched pid.
+    const fixturePath = writeFixturePdf(`${prefix}-after-switch.pdf`);
+    let cleanupBody: CleanupBody = {};
+    try {
+        const [uploadResponse] = await Promise.all([
+            page.waitForResponse(
+                (r) => r.url().includes('/oe-module-clinical-copilot/public/upload.php')
+                    && r.request().method() === 'POST',
+                { timeout: 60_000 },
+            ),
+            page.setInputFiles('#w2-upload-input', fixturePath),
+        ]);
+        const uploadJson = await uploadResponse.json() as { status: string; data?: { document_id?: string } };
+        expect(uploadJson.status,
+            'upload.php must succeed after manual picker switch').toBe('ok');
+    } finally {
+        cleanupBody = await cleanupByPrefix(page, prefix);
+    }
+
+    const pidsByDoc = cleanupBody.patient_ids_by_doc_id ?? {};
+    const observed = Object.values(pidsByDoc);
+    expect(observed.length).toBeGreaterThan(0);
+    for (const pid of observed) {
+        expect(pid,
+            `pending_extraction.patient_id must equal switched pid=${targetPid}, got ${pid}`)
+            .toBe(targetPid);
+    }
+});
+
 test('group-a: upload.php returns 400 for non-positive-integer patient_id', async ({ page }) => {
     await login(page);
     await openPanel(page, 1); // any valid pid; needed to mint a CSRF token

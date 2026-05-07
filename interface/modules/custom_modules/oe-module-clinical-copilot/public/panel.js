@@ -543,21 +543,38 @@ async function loadPickerPatients(q) {
       li.innerHTML = `${dot}<span class="copilot-picker__name"></span>${badge}<span class="picker-meta"></span><span class="copilot-picker__arrow">›</span>`;
       li.querySelector('.copilot-picker__name').textContent = p.name || '(unnamed)';
       li.querySelector('.picker-meta').textContent = meta;
-      li.addEventListener('click', () => switchToPatient(p.fhirPatientId, p.name));
+      li.addEventListener('click', () => switchToPatient(p.fhirPatientId, p.name, p.pid));
       list.appendChild(li);
     }
 }
 
 /**
- * Switch the active patient context to the supplied (fhirId, name).
+ * Switch the active patient context to the supplied (fhirId, name, pid).
  * Drops a system note in the chat and closes the picker.
+ *
+ * `pid` is the OpenEMR integer patient id — kept in sync with PATIENT_ID
+ * so the upload form's INT_PID validation passes after a manual switch.
+ * The picker payload from tab.php carries it (see tab.php line 232);
+ * earlier versions of switchToPatient only took (fhirId, name) which
+ * left INT_PID stale and broke uploads after the user clicked the
+ * picker. (See plan_upload_audit_v1.md Group A follow-up.)
+ *
  * @param {string} fhirId
  * @param {string} name
+ * @param {number|string} [pid] OpenEMR integer pid (optional for back-compat)
  */
-function switchToPatient(fhirId, name) {
+function switchToPatient(fhirId, name, pid) {
   if (fhirId === PATIENT_ID) { return; }
   PATIENT_ID = fhirId;
   PATIENT_NAME = name;
+  // Group A follow-up: keep INT_PID in lock-step with the FHIR id the
+  // picker clicked. Without this, uploads after a manual switch trip
+  // the "no patient pinned" toast even though PATIENT_ID is set, because
+  // INT_PID is still whatever the chart poller last wrote (or empty).
+  if (pid !== undefined && pid !== null) {
+    const n = Number(pid);
+    INT_PID = (Number.isInteger(n) && n > 0) ? String(n) : '';
+  }
   patientSource = 'manual';
   // Mark this as a user override so the chart poller leaves it alone
   // until OpenEMR's session shows a NEW chart open.

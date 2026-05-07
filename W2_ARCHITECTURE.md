@@ -329,14 +329,45 @@ runs in production today.
 
 ### 5.2 accept_db service-side writes
 
-The Wave 1 review handler updates `pending_extraction.status =
-'accepted_db'` and stores the edited JSON. Routing the edited rows
-through `ProcedureService` / `ConditionService` / `PrescriptionService` /
-`patient_data` is staged for the deployment hand-off; the citation chain
-(source_doc_id + bbox) is preserved on the row so service-side writes
-can land idempotently.
+The review handler runs the per-doc-type writer in `accept_db.php` BEFORE
+flipping `pending_extraction.status`, so a writer failure no longer masks
+itself by leaving the row marked accepted (fixed 2026-05-06 in Group A —
+see `memory-bank/plans/plan_upload_audit_v1.md`).
 
-### 5.3 Eval fidelity (recorded vs live traces)
+Wired writers:
+
+- **`lab_pdf`** → `procedure_order` + `procedure_report` + `procedure_result`
+  rows with the W2_PROVENANCE marker on `procedure_result.comments`
+  (`accept_db.php:w2_accept_db_lab_pdf`).
+- **`intake_form`** → `patient_data` UPDATE (demographics, non-empty
+  fields only — never blank existing values), plus `lists` rows with
+  `type='medication'` / `type='allergy'`. W2_PROVENANCE marker on
+  `lists.comments` (`accept_db.php:w2_accept_db_intake_form`, added
+  2026-05-06 Group E).
+- **`medication_list`** — out of scope for v1 (Plan §10).
+
+`accept_db.php` refuses `$patientId <= 0` upfront so a regression that
+slips past the upload-side validation still cannot land orphan chart rows.
+
+### 5.3 Duplicate detection
+
+Per-upload dup detection lives in `interface/.../public/dup_check.php`
+(PHP-side; the agent has no MariaDB connection). Two helpers:
+
+- **`w2_dup_check_file($patientId, $documentId, $hash)`** — sha3-512
+  collision against any other `documents` row for the same patient.
+  Returns `{document_id, name, date}` or null. Surfaced in `panel.js`
+  as a "this file was already imported on …" toast before the modal opens.
+- **`w2_dup_check_extraction($patientId, $docType, $extraction)`** —
+  per-row content-level fuzzy match against `procedure_result` (lab) /
+  `lists` (medication, allergy). Lab: same LOINC + ±1-day date + ±5%
+  numeric value (or exact case-insensitive string fallback). Medications/
+  allergies: normalize lowercased + whitespace/punctuation-stripped title.
+  Demographics never flagged (upsert semantics).
+
+Response shape: `data.dup_check = { file?, fields?, medications?, allergies? }`.
+
+### 5.4 Eval fidelity (recorded vs live traces)
 
 The 50-case gate runs against pre-recorded traces for cost discipline
 (~$0 per CI run vs. ~$0.50 with live calls). To re-record, run the agent
@@ -344,17 +375,17 @@ against each case input, capture `(answer, citations, refused)`, and
 update the `trace` field in the case JSON. A `tests/eval/gate/record.ts`
 helper is on the backlog.
 
-### 5.4 No supervisor LLM cost in tests
+### 5.5 No supervisor LLM cost in tests
 
 `StaticSupervisorDecider` makes graph routing deterministic in inner
 tests. Production wires `HaikuSupervisorDecider` (Haiku 4.5, ≈ $0.001
 per decision).
 
-### 5.5 No ColPali / multi-vector
+### 5.6 No ColPali / multi-vector
 
 See §3.4.
 
-### 5.6 PHP-side accept_db extraction → service writes
+### 5.7 PHP-side accept_db extraction → service writes
 
 Currently the Wave 1 review handler stores the edited JSON on
 `pending_extraction.edited_json` but does NOT yet call
