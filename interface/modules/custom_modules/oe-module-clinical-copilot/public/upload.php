@@ -279,7 +279,7 @@ try {
             }
         }
         if (
-            ($clientMode === 'stub' || $clientMode === 'fail')
+            in_array($clientMode, ['stub', 'fail', 'empty'], true)
             && $expectedTestToken !== ''
             && hash_equals($expectedTestToken, (string) $presentedTestToken)
         ) {
@@ -344,6 +344,22 @@ try {
                 $extractMeta['ok'] = true;
                 $extractMeta['validation_errors'] = count($extracted['validation_errors'] ?? []);
                 $extractMeta['tier'] = $tier;
+
+                // Detect "valid-shape but empty" extractions that real
+                // Anthropic returns when it can't extract anything
+                // useful. Schema validation passes (empty arrays are
+                // allowed), but the user sees blank forms and assumes
+                // the upload broke. Surface a warning so panel.js can
+                // include the filename in its end-of-batch summary
+                // toast. extraction_json IS still stored — the user
+                // can review and enter manually if they want.
+                if (w2_extraction_is_empty($encoded)) {
+                    $extractMeta['warning'] = [
+                        'kind'   => 'extraction_failed',
+                        'reason' => 'empty_extraction',
+                        'detail' => 'Automatic extraction returned no fields for this document.',
+                    ];
+                }
 
                 // Plan §6 Group D content-level: run the per-field /
                 // per-row dup check against the structured JSON so

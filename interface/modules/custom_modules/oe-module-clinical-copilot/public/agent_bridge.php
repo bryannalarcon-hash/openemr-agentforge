@@ -279,7 +279,7 @@ function w2_agent_extract_pdf(
     // override even from a request that wasn't gated server-side: the
     // production agent will ignore it.
     $extraHeaders = [];
-    if ($extractMode === 'stub' || $extractMode === 'fail') {
+    if (in_array($extractMode, ['stub', 'fail', 'empty'], true)) {
         $extraHeaders[] = 'X-Extract-Mode: ' . $extractMode;
     }
 

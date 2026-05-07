@@ -28,6 +28,45 @@ if (defined('W2_DUP_CHECK_LOADED')) {
 define('W2_DUP_CHECK_LOADED', true);
 
 /**
+ * Returns true when an extraction_json blob contains no clinically
+ * useful data — empty `fields[]` for lab_pdf, no demographics + no
+ * medications + no allergies for intake_form, empty `medications[]`
+ * for medication_list. The schema validator accepts these as valid
+ * (empty arrays pass) so they show up as "successful extractions"
+ * but the user sees blank review forms. Treating them as failed
+ * extractions surfaces a warning toast AND keeps them from tripping
+ * the file-level dup check on retry. Plan §6 Group D follow-up.
+ */
+function w2_extraction_is_empty(?string $jsonStr): bool
+{
+    if ($jsonStr === null || $jsonStr === '') return true;
+    $data = json_decode($jsonStr, true);
+    if (!is_array($data)) return true;
+    $version = (string) ($data['schema_version'] ?? '');
+    if ($version === 'lab_pdf.v1') {
+        $fields = $data['fields'] ?? null;
+        return !is_array($fields) || count($fields) === 0;
+    }
+    if ($version === 'intake_form.v1') {
+        $demo = $data['demographics'] ?? [];
+        $hasDemo = is_array($demo) && (
+            trim((string) ($demo['name'] ?? '')) !== ''
+            || ((string) ($demo['dob'] ?? '') !== '' && (string) ($demo['dob'] ?? '') !== '1900-01-01')
+        );
+        $meds = $data['current_medications'] ?? null;
+        $allergies = $data['allergies'] ?? null;
+        $hasMeds = is_array($meds) && count($meds) > 0;
+        $hasAllergies = is_array($allergies) && count($allergies) > 0;
+        return !$hasDemo && !$hasMeds && !$hasAllergies;
+    }
+    if ($version === 'medication_list.v1') {
+        $meds = $data['medications'] ?? null;
+        return !is_array($meds) || count($meds) === 0;
+    }
+    return false; // Unknown schema — be conservative; treat as non-empty.
+}
+
+/**
  * Return a previous import of the same file bytes for the same patient,
  * or null. Matches on `documents.hash` (sha3-512) which OpenEMR's
  * `Document::createDocument` populates on every upload — see
@@ -36,10 +75,12 @@ define('W2_DUP_CHECK_LOADED', true);
  * The current upload's row is excluded by id so the user doesn't see
  * "this file is a duplicate of itself."
  *
- * Excludes prior uploads whose extraction_json IS NULL — those are
- * leftovers from a failed extraction, NOT a real duplicate import. A
- * user who re-uploads the same file after a transient agent failure
- * should NOT see "this file was already imported on …" because nothing
+ * Excludes prior uploads whose extraction was never persisted (NULL
+ * extraction_json) AND prior uploads whose extraction was empty/skeletal
+ * — both are functionally "failed extraction" leftovers and should not
+ * trip the dup-check on retry. A user who re-uploads the same file
+ * after a transient agent failure (HTTP 502 OR HTTP 200 with empty
+ * data) should NOT see "this file was already imported on …" — nothing
  * usable was actually imported. Plan §6 Group D follow-up.
  *
  * @return ?array{document_id: int, name: string, date: string}
@@ -49,23 +90,30 @@ function w2_dup_check_file(int $patientId, int $currentDocId, string $hash): ?ar
     if ($patientId <= 0 || $currentDocId <= 0 || $hash === '') {
         return null;
     }
-    $row = sqlQuery(
-        'SELECT d.id, d.name, d.`date` FROM documents d '
+    // Pull all candidate prior rows (ordered newest first) and filter
+    // empty-extraction rows in PHP. Doing the empty-check in SQL would
+    // mean parsing JSON in MariaDB which isn't portable across the
+    // versions we target. The candidate set is tiny (one patient's
+    // hash collisions; typically 0-1 rows) so the in-PHP filter is
+    // cheap.
+    $rs = sqlStatement(
+        'SELECT d.id, d.name, d.`date`, pe.extraction_json '
+        . 'FROM documents d '
         . 'INNER JOIN pending_extraction pe '
         . '    ON CAST(pe.document_id AS UNSIGNED) = d.id '
         . 'WHERE d.hash = ? AND d.foreign_id = ? AND d.id != ? '
-        . '  AND pe.extraction_json IS NOT NULL '
-        . 'ORDER BY d.id DESC LIMIT 1',
+        . 'ORDER BY d.id DESC',
         [$hash, $patientId, $currentDocId],
     );
-    if (!is_array($row) || empty($row['id'])) {
-        return null;
+    while ($row = sqlFetchArray($rs)) {
+        if (w2_extraction_is_empty($row['extraction_json'] ?? null)) continue;
+        return [
+            'document_id' => (int) $row['id'],
+            'name'        => (string) ($row['name'] ?? ''),
+            'date'        => (string) ($row['date'] ?? ''),
+        ];
     }
-    return [
-        'document_id' => (int) $row['id'],
-        'name'        => (string) ($row['name'] ?? ''),
-        'date'        => (string) ($row['date'] ?? ''),
-    ];
+    return null;
 }
 
 /**
