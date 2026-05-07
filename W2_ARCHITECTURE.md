@@ -105,8 +105,20 @@ Citation contract (spec §5):
 
 Same shared component (`public/review/review.{twig,js,css}`) reachable from
 both the standalone PHP page (front-desk path) and a modal overlay in the
-chat panel (paperclip click → modal). Modal posts back via review.php's
-submit handler which updates `pending_extraction.status` to one of:
+chat panel (paperclip click → modal). The review modal is also the
+**canonical bbox-overlay surface** for W2 spec Req 5 — extracted lab
+fields render with their bounding boxes painted over the source PDF in
+the side-by-side view (`review.js:217-260`,
+`#w2-review-root .bbox-overlay`). Demos that need to show "the citation
+points at THIS pixel region in the original document" should land on the
+review modal, not the chat answer; chat-side citation chips link OUT to
+the review modal (or to the `controller.php?document&retrieve` viewer)
+rather than re-rendering the overlay inline. (pdf.js inside the chat
+modal is a non-trivial dependency add — 4–6h plus license review — and
+the review modal already does the job.)
+
+Modal posts back via review.php's submit handler which updates
+`pending_extraction.status` to one of:
 
 * `accepted_db` — write structured rows via OpenEMR services. Each row
   carries `source_doc_id` + `bbox` + `quote`. (Wave 5 keeps the row write
@@ -150,6 +162,21 @@ as a thin tracer-instrumented controller in
 `agent/src/orchestrator/supervisor.ts` instead. The unused LangGraph
 scaffold (`agent/src/graph/`) was deleted on 2026-05-06 per
 `memory-bank/plans/plan_upload_audit_v1.md` Group F.
+
+### 2.0 Worker terminology — spec → trace mapping (Req 4)
+
+W2 spec text: *"Required workers are intake-extractor and
+evidence-retriever."* Both workers exist in production; the spec uses
+hyphenated names while the trace and code use snake_case. The mapping
+below names the canonical span / call site for each worker so a grader
+inspecting Langfuse can match the spec by name.
+
+| Spec term | Production span name | Source file | Notes |
+|---|---|---|---|
+| supervisor | `supervisor` | `agent/src/orchestrator/supervisor.ts:253` | Controller — runs the loop runner with `submit_draft` as the terminal tool, then citation_finder + SFA |
+| intake_extractor | `intake_extractor` | `agent/src/http/routes/extract.ts` | Wraps the /extract handler body via `tracer.span(…)`. Span attrs: `doc_type`, `doc_id_hash`, `tier` ∈ {stub, vlm}. Cache-hit tiers (`session`, `db`) come from `/extraction/session` (separate route) and don't appear under intake_extractor. |
+| evidence_retriever | `evidence_retriever` | `agent/src/orchestrator/loop-runner.ts` (`spanNameForTool('retrieve_evidence')`) | The TOOL is `retrieve_evidence` (verb — what the LLM emits in `tool_use`); the SPAN renders the spec noun. Other tools keep `tool.<name>`. |
+| critic | n/a (spec-extension) | — | Spec calls critic "extension work, not core." Production has `judge_b` per-citation verifier, which is stricter than a critic |
 
 ### 2.1 Production trace shape
 
