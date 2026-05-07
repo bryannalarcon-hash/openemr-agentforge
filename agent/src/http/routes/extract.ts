@@ -42,6 +42,7 @@ import {
 import type { ExtractionResult, ExtractionSessionStore } from '../../extraction/types.ts';
 import type { PdfExtractor } from '../../extraction/pdf-extractor.ts';
 import { requirePrincipal } from '../middleware/auth.ts';
+import type { Tracer } from '@agent/types';
 
 /** Short, non-reversible fingerprint of a document_id so the WARN log
  *  on stub-fire records "which document" without writing the raw id
@@ -69,6 +70,15 @@ export interface ExtractRoutesDeps {
     defaultSiteId: string;
     /** Body limit for the inline-base64 PDF payload. Defaults to 12mb. */
     bodyLimit?: string;
+    /**
+     * Optional tracer. When supplied, the route wraps each request body
+     * in a span literally named `intake_extractor` so the Langfuse trace
+     * matches the W2 spec's "supervisor + 2 workers" terminology — the
+     * other worker is `evidence_retriever` (the retrieve_evidence tool).
+     * See memory-bank/spec_audit.md §"Req 4". Optional so tests that
+     * don't care about tracing still work.
+     */
+    tracer?: Tracer;
 }
 
 interface ExtractBody {
