@@ -117,11 +117,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET['submit'])) {
         ],
     );
 
-    // accept_session: mirror the (possibly edited) JSON into the agent's
-    // Redis-backed session store so the chat path can summarise the doc
-    // for the LLM. Best-effort — DB row is authoritative.
+    // accept_session AND accept_db both mirror the (possibly edited)
+    // extraction JSON into the agent's Redis-backed session store so
+    // /chat's buildAttachmentContext can summarise the doc for the LLM
+    // on later turns. Without this on accept_db, the user could ask
+    // "tell me about the docs i uploaded" and the agent would have no
+    // context — the data lives in chart tables but not in the
+    // conversation-scoped session store. The chart row remains the
+    // source of truth for clinical reasoning; the session-store entry
+    // is a 24h-TTL convenience for the chat thread the upload happened in.
     $sessionMeta = ['attempted' => false, 'ok' => false];
-    if ($action === 'accept_session') {
+    if ($action === 'accept_session' || $action === 'accept_db') {
         $row = sqlQuery(
             'SELECT document_id, doc_type, conversation_id, extraction_json FROM pending_extraction WHERE id = ?',
             [$pendingId],
@@ -138,6 +144,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET['submit'])) {
         $extraction = $jsonStr !== null ? json_decode($jsonStr, true) : null;
         if ($convId !== '' && $documentId !== '' && is_array($extraction)) {
             $sessionMeta['attempted'] = true;
+            // human_reviewed=true for accept_db (clinician deliberately
+            // accepted to chart) and accept_session (clinician accepted
+            // for conversation). Both signal the answerer that the
+            // extraction has been validated by a human.
             $sessionMeta['ok'] = w2_agent_session_put(
                 $convId,
                 $documentId,

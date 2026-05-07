@@ -2315,20 +2315,24 @@ window.addEventListener('message', (event) => {
     log.appendChild(sys);
     log.scrollTop = log.scrollHeight;
   }
-  // Bug #9: on accept_session render a clickable doc card in the chat
-  // log so the clinician has a visible affordance to re-open the doc.
-  // Click → #w2-doc-modal (lazily injected) with an embed of the source.
-  if (action === 'accept_session') {
+  // accept_session AND accept_db both attach the doc to the conversation
+  // so the chatbot has context. Without this on accept_db the user could
+  // ask "tell me about the docs i uploaded" and the agent would have no
+  // record of any document — even though it just landed structured rows
+  // in the chart. The session-store mirror happens server-side in
+  // review.php for both actions; here we mirror the panel-side state.
+  if (action === 'accept_session' || action === 'accept_db') {
     const docId = String(data.document_id || '');
     const docUrl = String(data.document_url || '');
     const docType = String(data.doc_type || '');
     // Original uploaded filename — populated by review.js's postMessage
-    // payload (Plan §6 Group B Δ6). Used as the citation-chip label so
-    // the user sees the file they uploaded instead of an internal locator.
+    // payload (Plan §6 Group B Δ6). Used as the doc-card label and the
+    // citation-chip label so the user sees the file they uploaded
+    // instead of an internal locator.
     const docName = String(data.document_name || '');
     if (docId) {
       // Track this attachment on the conversation so subsequent chat
-      // turns include it as context.
+      // turns include it as context (panel.js attachedDocs[] body field).
       const convId = String(data.conversation_id || '') || getActiveConversationId();
       if (convId) {
         if (!conversationAttachedDocs.has(convId)) {
@@ -2373,7 +2377,10 @@ window.addEventListener('message', (event) => {
 const conversationAttachedDocs = new Map();
 
 /** Render (or refresh) a clickable doc card in the chat log. The card
- *  carries data-w2-attached-doc=<docId> so tests can locate it. */
+ *  carries data-w2-attached-doc=<docId> so tests can locate it. The
+ *  visible label prefers the uploaded filename (`attachment.name`)
+ *  when present — the user uploaded "p01-chen-lipid-panel.pdf" and
+ *  expects to see that, not the internal "lab_pdf (id 2871)" form. */
 function renderAttachedDocCard(attachment) {
   const log = document.getElementById('messages-container');
   if (!log) return;
@@ -2386,9 +2393,16 @@ function renderAttachedDocCard(attachment) {
   card.setAttribute('data-w2-doc-type', String(attachment.docType || ''));
   card.setAttribute('data-w2-doc-url', String(attachment.documentUrl || ''));
   card.setAttribute('aria-label', 'Open attached document');
+  // Prefer the uploaded filename. Fall back to docType + id only when
+  // the name is missing (legacy postMessages from before the document_name
+  // plumbing landed in Group B).
+  const labelText = attachment.name && String(attachment.name).trim().length > 0
+    ? String(attachment.name)
+    : `${attachment.docType || 'document'} (id ${attachment.documentId})`;
+  if (attachment.name) card.title = String(attachment.name);
   card.innerHTML = `
     <span class="w2-doc-card__icon" aria-hidden="true">📄</span>
-    <span class="w2-doc-card__label">${escapeHtml(attachment.docType || 'document')} (id ${escapeHtml(String(attachment.documentId))})</span>
+    <span class="w2-doc-card__label">${escapeHtml(labelText)}</span>
     <span class="w2-doc-card__hint">click to view</span>
   `;
   card.addEventListener('click', () => openDocModal(attachment));
