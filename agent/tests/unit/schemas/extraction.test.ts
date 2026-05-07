@@ -68,6 +68,11 @@ test('lab_pdf schema: rejects non-iso collection_date', () => {
                 test_name: 'A1c',
                 value: 7.4,
                 unit: '%',
+                // Range present so the only reason for rejection is the
+                // bad date format below — keeps the test focused on the
+                // collection_date pattern, post Spec-Req-2 tightening.
+                reference_range_low: 4.0,
+                reference_range_high: 5.6,
                 abnormal_flag: 'high',
                 collection_date: '04/22/2026', // wrong format
                 citation: {
