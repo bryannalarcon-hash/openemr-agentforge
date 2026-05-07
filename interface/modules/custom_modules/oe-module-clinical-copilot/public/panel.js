@@ -2013,6 +2013,12 @@ Object.defineProperty(window, '__W2_DEBUG_INT_PID', {
 window.__W2_TEST = {
   get openReviewModal() { return w2.openReviewModal; },
   get closeModal() { return w2.closeModal; },
+  // Pre-existing smoke (w2-upload.smoke.ts:316) asserts the drag-drop
+  // handler uses the same uploadFile code path as the paperclip. The
+  // smoke originally probed `window.w2.uploadFile`, but `w2` is a
+  // module-scoped const (not on window). Expose it through this seam
+  // instead so the assertion has a stable hook.
+  get uploadFile() { return w2.uploadFile; },
 };
 // Plan §6 Group C — expose live queue state via top-level window
 // getters (NOT __W2_TEST.*, which the smokes overwrite with a spread

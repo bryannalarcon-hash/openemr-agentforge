@@ -73,11 +73,24 @@ async function loginAndOpenPanel(page: Page): Promise<void> {
     await page.fill('input[name="clearPass"]', PASS);
     await page.click('button[type="submit"], input[type="submit"]');
     await page.waitForURL(/main\.php/, { timeout: 15_000 });
+    // Group A (commit d105dc629) tightened panel.js to refuse uploads
+    // unless INT_PID is a positive integer. Pin pid=1 so the upload
+    // gets a valid patient_id; otherwise panel.js short-circuits with
+    // "no patient pinned" and never POSTs, breaking the JSON / wire-
+    // truth assertions below.
+    await page.goto(
+        '/interface/patient_file/summary/demographics.php?set_pid=1&site=default',
+        { waitUntil: 'domcontentloaded' },
+    );
     await page.goto(
         '/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?site=default',
         { waitUntil: 'domcontentloaded' },
     );
     await page.waitForSelector('#w2-upload-button', { timeout: 15_000 });
+    await page.waitForFunction(() => {
+        const w = window as unknown as { __W2_DEBUG_INT_PID?: string };
+        return w.__W2_DEBUG_INT_PID === '1';
+    }, null, { timeout: 15_000 });
 }
 
 /**
@@ -205,25 +218,40 @@ test('upload includes a non-empty patient_id (PATIENT_ID is module-scoped, not o
 
     const pdf = writeFixturePdf('p02-whitaker-cbc.pdf');
 
-    // Capture the actual form fields the browser sends. This catches
-    // panel.js bugs where `window.PATIENT_ID` (undefined for module-scoped
-    // `let`) silently becomes empty string in the FormData.
-    const requestPromise = page.waitForRequest(
-        (req) => req.url().includes('/oe-module-clinical-copilot/public/upload.php')
-            && req.method() === 'POST',
+    // Catches panel.js bugs where `window.PATIENT_ID` (undefined for
+    // module-scoped `let`) silently becomes empty string in the
+    // FormData. Originally this test inspected `req.postData()` to
+    // byte-check the multipart body, but Playwright/Chromium does not
+    // reliably capture multipart bodies created via fetch (postData
+    // and postDataBuffer both return null). Switched to asserting via
+    // the response shape: upload.php now rejects empty / non-numeric
+    // patient_id with `400 invalid_patient_id` (Group A —
+    // memory-bank/plans/plan_upload_audit_v1.md). A `status:'ok'`
+    // response with a populated pending_id therefore proves
+    // patient_id was both present AND a positive integer on the wire.
+    const responsePromise = page.waitForResponse(
+        (resp) => resp.url().includes('/oe-module-clinical-copilot/public/upload.php')
+            && resp.request().method() === 'POST',
         { timeout: 30_000 },
     );
-
     await page.setInputFiles('#w2-upload-input', pdf);
-    const req = await requestPromise;
-
-    const post = req.postData() ?? '';
-    // Multipart-encoded; do a byte-level check for the field values rather
-    // than parsing — catches both empty values and missing fields.
-    expect(post, 'request body must include a non-empty patient_id field')
-        .toMatch(/name="patient_id"\r?\n\r?\n[^\r\n]+\r?\n/);
-    expect(post, 'request body must include a doc_type from the allow-list')
-        .toMatch(/name="doc_type"\r?\n\r?\n(lab_pdf|intake_form|medication_list)\r?\n/);
+    const resp = await responsePromise;
+    const json = await resp.json() as {
+        status?: string;
+        error?: string;
+        data?: { pending_id?: number; doc_type?: string };
+    };
+    expect(json.error,
+        'response.error must NOT be invalid_patient_id (would indicate empty/non-numeric patient_id on the wire)')
+        .not.toBe('invalid_patient_id');
+    expect(json.status,
+        `upload.php must accept the upload; got status=${json.status} error=${json.error}`)
+        .toBe('ok');
+    expect(json.data?.pending_id,
+        'pending_id must be populated when patient_id was valid').toBeTruthy();
+    // doc_type must be one of the allow-list values (cross-checks the
+    // panel's heuristic doesn't pick something out of bounds).
+    expect(['lab_pdf', 'intake_form', 'medication_list']).toContain(json.data?.doc_type);
 });
 
 test('admin login + upload: table self-heals; either succeeds or errors structurally', async ({ page }) => {
@@ -309,14 +337,15 @@ test('drag-and-drop upload uses the same code path as the paperclip', async ({ p
 
     // We can't easily simulate a real OS-level file drag in Playwright,
     // but we CAN verify the drop-event branch of the handler delegates
-    // to the same w2.uploadFile() the paperclip uses. Inspect the handler
-    // wiring by checking that w2.uploadFile is reachable as a function
-    // on the page's `w2` global (declared in panel.js).
+    // to the same w2.uploadFile() the paperclip uses. The `w2` object
+    // is a module-scoped const in panel.js so it isn't on window
+    // directly; the test seam at window.__W2_TEST exposes the methods
+    // we need to assert (see panel.js where it's defined).
     const wiring = await page.evaluate(() => {
-        const w = window as unknown as { w2?: { uploadFile?: unknown; openReviewModal?: unknown } };
+        const w = window as unknown as { __W2_TEST?: { uploadFile?: unknown; openReviewModal?: unknown } };
         return {
-            hasUploadFile: typeof w.w2?.uploadFile === 'function',
-            hasOpenReviewModal: typeof w.w2?.openReviewModal === 'function',
+            hasUploadFile: typeof w.__W2_TEST?.uploadFile === 'function',
+            hasOpenReviewModal: typeof w.__W2_TEST?.openReviewModal === 'function',
         };
     });
     expect(wiring.hasUploadFile, 'w2.uploadFile must be wired (shared between paperclip + drop)').toBe(true);
