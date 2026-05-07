@@ -485,6 +485,7 @@ function render() {
                 pending_id: boot.pending_id ?? null,
                 document_id: boot.document_id ?? '',
                 document_url: boot.document_url ?? '',
+                document_name: boot.document_name ?? '',
                 doc_type: boot.doc_type ?? '',
                 conversation_id: boot.conversation_id ?? '',
             };

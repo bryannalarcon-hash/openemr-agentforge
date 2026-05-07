@@ -54,6 +54,11 @@ export interface ChatRoutesDeps {
 interface AttachedDocRef {
   documentId: string;
   docType?: string;
+  /** Original uploaded filename (e.g. "p01-chen-lipid-panel.pdf"). Threaded
+   *  by panel.js from review.js's postMessage payload so the citation chip
+   *  rendered under the assistant bubble can show the user's filename
+   *  instead of an internal locator. Plan §6 Group B Δ6. */
+  name?: string;
 }
 
 interface ChatRequestBody {
@@ -104,10 +109,12 @@ function parseAttachedDocs(value: unknown): AttachedDocRef[] {
     } else if (v && typeof v === 'object' && 'documentId' in v) {
       const docId = (v as { documentId?: unknown }).documentId;
       const docType = (v as { docType?: unknown }).docType;
+      const name = (v as { name?: unknown }).name;
       if (typeof docId === 'string' && docId.length > 0) {
         out.push({
           documentId: docId,
           ...(typeof docType === 'string' ? { docType } : {}),
+          ...(typeof name === 'string' && name.length > 0 ? { name } : {}),
         });
       }
     }
@@ -175,12 +182,21 @@ async function buildAttachmentContext(
       // Without this guidance the LLM either drops citations entirely or
       // tries to cite an internal FHIR resource that doesn't exist —
       // either way the answer ships without a source-of-truth chip.
+      // The filename header is included so citation_finder (downstream)
+      // can pluck it from the conversation's attached-docs context and
+      // populate `source_doc_name` on every document citation. Without
+      // it, the chip falls back to the internal locator. Plan §6 Group B Δ6.
+      const filenameLine = ref.name ? `Document filename: ${ref.name}\n` : '';
       blocks.push(
         `Document attached to this conversation (${result.docType}, id ${ref.documentId}):\n`
+          + filenameLine
           + `${summary}\n`
           + `When you reference any fact from this document, cite it via submit_final_answer with `
           + `resource_type='DocumentReference', resource_id='${ref.documentId}', `
           + `source_type='document', and quote_or_value=<the literal value or short verbatim quote>. `
+          + (ref.name
+            ? `Set source_doc_name='${ref.name}' on the citation so the user-facing chip displays the uploaded filename. `
+            : '')
           + `Apply this on EVERY turn (not just the first) — the user expects the citation chip to keep `
           + `pointing back to this attached document for follow-up questions about it.`,
       );
@@ -337,7 +353,14 @@ export function buildChatRoutes(deps: ChatRoutesDeps): Router {
         ...(apptId !== undefined ? { appointmentId: apptId } : {}),
         userMessage: userMessageForOrchestrator,
         ...(attachedDocs.length > 0
-          ? { attachedDocIds: attachedDocs.map((d) => d.documentId) }
+          ? {
+              attachedDocIds: attachedDocs.map((d) => d.documentId),
+              attachedDocs: attachedDocs.map((d) => ({
+                documentId: d.documentId,
+                ...(d.docType ? { docType: d.docType } : {}),
+                ...(d.name ? { name: d.name } : {}),
+              })),
+            }
           : {}),
       });
       iterator = stream[Symbol.asyncIterator]();

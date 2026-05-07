@@ -195,6 +195,18 @@ if (((int) $row['patient_id']) > 0) {
     }
 }
 
+// Original uploaded filename (`documents.name`). Threaded through to
+// review.js → postMessage → panel.js → chat attachedDocs → citation
+// chip label. Plan §6 Group B Δ6.
+$documentName = '';
+$docRow = sqlQuery(
+    'SELECT name FROM documents WHERE id = ? LIMIT 1',
+    [(int) $row['document_id']],
+);
+if (is_array($docRow) && isset($docRow['name'])) {
+    $documentName = (string) $docRow['name'];
+}
+
 $webRoot = (string) ($GLOBALS['webroot'] ?? '');
 $publicPath = $webRoot . '/interface/modules/custom_modules/oe-module-clinical-copilot/public';
 
@@ -225,6 +237,7 @@ $documentUrl = $webRoot
 $boot = [
     'pending_id'           => (int) $row['id'],
     'document_id'          => (string) $row['document_id'],
+    'document_name'        => $documentName,
     'patient_id'           => (string) $row['patient_id'],
     'doc_type'             => (string) $row['doc_type'],
     'status'               => (string) $row['status'],

@@ -102,6 +102,45 @@ test('panel.css: modal verdict badges have distinct colors for each verdict', ()
     assert.match(PANEL_CSS, /\.w2-cite-verdict--unverified/);
 });
 
+test('panel.js: document chip prefers source_doc_name over internal locators', () => {
+    // Group B (N1): for source_type='document' citations the chip label
+    // should show the uploaded filename. The branch must reference
+    // source_doc_name *before* falling back to page_or_section /
+    // field_or_chunk_id / resourceId.
+    assert.match(PANEL_JS, /source_doc_name/);
+    // The filename branch should appear inside the chip-label decision
+    // block (i.e. before the fallback chain).
+    const chipLabelBlock = PANEL_JS.match(/if \(st === 'document'\) \{[\s\S]*?\}\s*else if \(st === 'guideline'\)/);
+    assert.ok(chipLabelBlock, 'document chip-label branch must exist');
+    assert.match(chipLabelBlock[0], /c\.source_doc_name/, 'document branch must read source_doc_name first');
+});
+
+test('panel.js: document chip truncates filename to 24 graphemes with ellipsis', () => {
+    // Multi-byte safety: must use Array.from to count graphemes, not
+    // String.length (which counts UTF-16 code units and undercounts
+    // emoji / accented chars). The 24-char limit + ellipsis pattern is
+    // the locked decision D4.
+    assert.match(PANEL_JS, /Array\.from\(filename\)/, 'must use Array.from for grapheme-safe truncation');
+    assert.match(PANEL_JS, /\.slice\(0, ?24\)/, 'must truncate at 24 graphemes');
+    assert.match(PANEL_JS, /'…'|"…"/, 'must append an ellipsis on truncation');
+});
+
+test('panel.js: document chip exposes full filename via title= for hover', () => {
+    // The hover tooltip must carry the full filename so the user can
+    // verify the truncated chip's source. Plan §2 Decision D4.
+    // The unverified-tooltip path ("Source could not be verified") must
+    // also stay intact — the merge case combines both signals.
+    assert.match(PANEL_JS, /chip\.title = titleAttr/);
+    assert.match(PANEL_JS, /Source could not be verified/, 'unverified tooltip must remain');
+});
+
+test('panel.js: chat-send body forwards `name` on attached docs', () => {
+    // Plan §6 Group B Δ6: panel.js must include the uploaded filename
+    // in each attachedDocs[] entry so chat.ts → citation_finder can
+    // populate source_doc_name on document citations.
+    assert.match(PANEL_JS, /attachedDocs[\s\S]{0,400}name:/);
+});
+
 test('panel.js: final-event handler guards against empty-after-render bubble', () => {
     // The previous logic (`accumulated = answer.answer ?? accumulated`)
     // overwrote streamed content with "" when the agent returned an

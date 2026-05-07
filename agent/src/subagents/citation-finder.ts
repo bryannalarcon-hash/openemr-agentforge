@@ -29,6 +29,7 @@
  */
 
 import type { Citation, FinalAnswer } from '../types/citations.ts';
+import type { AttachedDocRef } from '../types/orchestrator.ts';
 import type { LlmTracer } from '../types/observability.ts';
 import type { ToolContext } from '../types/tools.ts';
 import type { Retriever, RetrievedChunk } from '../rag/retriever.ts';
@@ -42,6 +43,14 @@ export interface CitationFinderArgs {
     readonly draft: FinalAnswer;
     readonly ctx: ToolContext;
     readonly acceptedDocIds: ReadonlyArray<string>;
+    /**
+     * Attached docs with metadata (filename + doc type). Plan §6 Group B Δ6.
+     * Used to backfill `source_doc_name` on document citations that the
+     * answerer LLM emitted without it. Optional — when absent the finder
+     * skips the backfill step (older traces, tests, or supervisor variants
+     * that don't pass it).
+     */
+    readonly attachedDocs?: ReadonlyArray<AttachedDocRef>;
 }
 
 export interface CitationFinder {
@@ -206,22 +215,35 @@ export function buildCitationFinder(deps: BuildCitationFinderDeps): CitationFind
     const maxChunks = deps.maxChunks ?? DEFAULT_MAX_CHUNKS;
 
     return {
-        async attach({ draft, acceptedDocIds }: CitationFinderArgs): Promise<FinalAnswer> {
+        async attach({ draft, acceptedDocIds, attachedDocs }: CitationFinderArgs): Promise<FinalAnswer> {
             return deps.tracer.span(
                 'subagent.citation_finder',
                 async (span) => {
-                    const markers = parseClaimMarkers(draft.answer);
+                    // Plan §6 Group B Δ6: backfill source_doc_name on
+                    // existing document citations from the conversation's
+                    // attached-docs map. Done unconditionally (even when
+                    // there are no [claim:N] markers or the retriever is
+                    // disabled) so a chat that consists entirely of
+                    // attached-doc-driven facts still gets correct chip
+                    // labels. The map is keyed by documentId; we only
+                    // backfill when the draft citation lacks the field.
+                    const draftCitations = backfillSourceDocName(draft.citations, attachedDocs);
+                    const draftWithNames: FinalAnswer = draftCitations === draft.citations
+                        ? draft
+                        : { ...draft, citations: [...draftCitations] };
+
+                    const markers = parseClaimMarkers(draftWithNames.answer);
                     span.setAttribute('claimCount', markers.length);
                     span.setAttribute('acceptedDocIds', acceptedDocIds.length);
                     span.setAttribute('retrieverEnabled', deps.retriever !== null);
 
                     if (markers.length === 0) {
                         span.setStatus('ok');
-                        return draft; // Nothing to attach.
+                        return draftWithNames; // Nothing to attach.
                     }
                     if (deps.retriever === null) {
                         span.setStatus('ok', 'retriever_disabled');
-                        return draft; // Degrade: no corpus, no citations.
+                        return draftWithNames; // Degrade: no corpus, no citations.
                     }
 
                     // 1. Single hybrid retrieve over the union of marker contexts.
@@ -234,7 +256,7 @@ export function buildCitationFinder(deps: BuildCitationFinderDeps): CitationFind
                     });
                     if (chunks.length === 0) {
                         span.setStatus('ok', 'no_chunks_retrieved');
-                        return draft;
+                        return draftWithNames;
                     }
 
                     // 2. Single LLM call to map markers → chunks.
@@ -269,7 +291,7 @@ export function buildCitationFinder(deps: BuildCitationFinderDeps): CitationFind
                         outputTokens = response.usage.output_tokens;
                     } catch (err) {
                         span.setStatus('error', err instanceof Error ? err.message : 'attach_failed');
-                        return draft;
+                        return draftWithNames;
                     }
 
                     // 3. Build citations from picks. Markers without a pick
@@ -281,7 +303,7 @@ export function buildCitationFinder(deps: BuildCitationFinderDeps): CitationFind
                     const chunkById = new Map<string, RetrievedChunk>();
                     for (const c of chunks) chunkById.set(c.chunk_id, c);
 
-                    const newCitations: Citation[] = [...draft.citations];
+                    const newCitations: Citation[] = [...draftWithNames.citations];
                     for (const pick of picks) {
                         if (pick.chunk_id === null) continue;
                         const chunk = chunkById.get(pick.chunk_id);
@@ -304,19 +326,47 @@ export function buildCitationFinder(deps: BuildCitationFinderDeps): CitationFind
                         newCitations.push(cite);
                     }
 
-                    span.setAttribute('citationsAttached', newCitations.length - draft.citations.length);
+                    span.setAttribute('citationsAttached', newCitations.length - draftWithNames.citations.length);
                     span.setAttribute('inputTokens', inputTokens);
                     span.setAttribute('outputTokens', outputTokens);
                     span.setStatus('ok');
 
                     return {
-                        ...draft,
+                        ...draftWithNames,
                         citations: newCitations,
                     };
                 },
             );
         },
     };
+}
+
+/** Patch `source_doc_name` on document citations whose resourceId matches
+ *  an attached doc. Returns the same array reference when no patches were
+ *  applied so the caller can detect a no-op (object identity comparison).
+ *  Plan §6 Group B Δ6. */
+function backfillSourceDocName(
+    citations: ReadonlyArray<Citation>,
+    attachedDocs: ReadonlyArray<AttachedDocRef> | undefined,
+): ReadonlyArray<Citation> {
+    if (!attachedDocs || attachedDocs.length === 0) return citations;
+    const nameById = new Map<string, string>();
+    for (const ref of attachedDocs) {
+        if (ref.name && ref.name.length > 0) {
+            nameById.set(ref.documentId, ref.name);
+        }
+    }
+    if (nameById.size === 0) return citations;
+    let patched = false;
+    const out: Citation[] = citations.map((c) => {
+        if (c.source_type !== 'document') return c;
+        if (c.source_doc_name && c.source_doc_name.length > 0) return c;
+        const name = nameById.get(c.resourceId);
+        if (!name) return c;
+        patched = true;
+        return { ...c, source_doc_name: name };
+    });
+    return patched ? out : citations;
 }
 
 /** Count [claim:N] markers in an answer string. */

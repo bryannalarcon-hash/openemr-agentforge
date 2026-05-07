@@ -46,6 +46,13 @@ export interface Citation {
    *  (e.g. "<unverified>", "<source not found>"). Absent on verified or
    *  unjudged citations. */
   label?: string;
+  /** W2 document-only: original uploaded filename (e.g. "p01-chen-lipid-panel.pdf").
+   *  Surfaced as the chip label so the user sees the file they uploaded
+   *  instead of an internal page-or-section locator. The supervisor's
+   *  citation_finder populates this from the conversation's attached-docs
+   *  context (panel.js → AttachedDocRef.name → buildAttachmentContext).
+   *  Absent on `source_type='fhir'` or `'guideline'` citations. */
+  source_doc_name?: string;
 }
 
 export type AnswerConfidence = 'high' | 'medium' | 'low';

@@ -23,6 +23,18 @@ export type OrchestratorEvent =
   | { type: 'final'; answer: FinalAnswer }
   | { type: 'stop'; reason: string };
 
+/**
+ * A document attached to the conversation by the user. Carries enough
+ * metadata for downstream consumers (citation_finder, prompt builders) to
+ * render the chip with the user's filename and to dispatch verification
+ * by source type. Plan §6 Group B Δ6.
+ */
+export interface AttachedDocRef {
+  documentId: string;
+  docType?: string;
+  name?: string;
+}
+
 export interface Orchestrator {
   chat(args: {
     conversationId: ConversationId;
@@ -39,6 +51,12 @@ export interface Orchestrator {
      * attachment list is lost (page refresh, panel reload).
      */
     attachedDocIds?: ReadonlyArray<string>;
+    /**
+     * W2: richer form of attachedDocIds carrying filenames + doc types.
+     * When present, supervisor passes these to citation_finder so document
+     * citations get `source_doc_name` populated. Plan §6 Group B Δ6.
+     */
+    attachedDocs?: ReadonlyArray<AttachedDocRef>;
   }): AsyncIterable<OrchestratorEvent>;
 
   briefing(args: {

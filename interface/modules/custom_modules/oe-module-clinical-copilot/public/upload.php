@@ -324,6 +324,11 @@ try {
             'pending_id'  => $pendingId,
             'document_id' => (string) $docId,
             'doc_type'    => $docType,
+            // Original filename ($_FILES['file']['name'] captured at line 115).
+            // panel.js threads this through to chat.ts so citation chips
+            // can display the user's filename instead of an internal locator.
+            // Plan §6 Group B Δ6.
+            'name'        => $origName,
             'review_url'  => $reviewUrl,
             'extract'     => $extractMeta,
         ],

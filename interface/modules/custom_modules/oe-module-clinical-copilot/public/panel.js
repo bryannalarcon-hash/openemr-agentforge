@@ -992,8 +992,15 @@ async function sendMessage(userMessage) {
   // Bug #10: thread the Accept-for-Conversation attachments into the
   // chat request so the agent's /chat handler can fetch their
   // session-store extractions and inject them into the LLM context.
+  // `name` is the original uploaded filename (Plan §6 Group B Δ6) —
+  // surfaced by citation_finder as `source_doc_name` on document
+  // citations so the chip displays the user's filename.
   const attachedDocs = (conversationAttachedDocs.get(conversationId) ?? [])
-    .map((d) => ({ documentId: d.documentId, docType: d.docType }));
+    .map((d) => ({
+      documentId: d.documentId,
+      docType: d.docType,
+      ...(d.name ? { name: d.name } : {}),
+    }));
 
   const body = {
     message:    userMessage,
@@ -1547,11 +1554,38 @@ function renderCitationChips(wrap, citations) {
     const st = c.source_type || 'fhir';
     const sourceIcon = st === 'document' ? '📄' : st === 'guideline' ? '📚' : '🧬';
     const verdictGlyph = verified ? ' ✓' : unverified ? ' ⚠' : '';
-    const label = st === 'document'
-      ? (c.page_or_section || c.field_or_chunk_id || c.resourceId || 'doc')
-      : st === 'guideline'
-        ? `${c.resourceId || 'guideline'} §${c.page_or_section || ''}`
-        : `${c.resourceType || ''}/${c.resourceId || ''}`;
+    // Group B (N1): for source_type='document' chips, prefer the
+    // uploaded filename (`source_doc_name`) over internal locators.
+    // Truncate to 24 graphemes (Array.from handles multi-byte / emoji
+    // filenames) + ellipsis, full name surfaced via title= for hover.
+    let label;
+    let titleAttr = '';
+    if (st === 'document') {
+      const filename = c.source_doc_name || '';
+      if (filename) {
+        const graphemes = Array.from(filename);
+        label = graphemes.length > 24
+          ? graphemes.slice(0, 24).join('') + '…'
+          : filename;
+        titleAttr = filename;
+      } else {
+        label = c.page_or_section || c.field_or_chunk_id || c.resourceId || 'doc';
+      }
+    } else if (st === 'guideline') {
+      label = `${c.resourceId || 'guideline'} §${c.page_or_section || ''}`;
+    } else {
+      label = `${c.resourceType || ''}/${c.resourceId || ''}`;
+    }
+    // Compose the chip's title: filename (when document chip with name)
+    // and/or the "Source could not be verified" tooltip (when unverified).
+    // The unverified tooltip set above (line 1549) is preserved for
+    // unverified chips without a filename; here we merge them when both
+    // signals apply so the user gets the full context on hover.
+    if (titleAttr && unverified) {
+      chip.title = titleAttr + ' — source could not be verified';
+    } else if (titleAttr) {
+      chip.title = titleAttr;
+    }
     chip.innerHTML = `<span class="w3-cite-icon" aria-hidden="true">${sourceIcon}</span> <span>${escapeHtml(String(label))}${verdictGlyph}</span>`;
     chip.addEventListener('click', () => openCitationInDocModal(c));
     row.appendChild(chip);
@@ -2067,6 +2101,10 @@ window.addEventListener('message', (event) => {
     const docId = String(data.document_id || '');
     const docUrl = String(data.document_url || '');
     const docType = String(data.doc_type || '');
+    // Original uploaded filename — populated by review.js's postMessage
+    // payload (Plan §6 Group B Δ6). Used as the citation-chip label so
+    // the user sees the file they uploaded instead of an internal locator.
+    const docName = String(data.document_name || '');
     if (docId) {
       // Track this attachment on the conversation so subsequent chat
       // turns include it as context.
@@ -2077,10 +2115,10 @@ window.addEventListener('message', (event) => {
         }
         const list = conversationAttachedDocs.get(convId) ?? [];
         if (!list.find((d) => d.documentId === docId)) {
-          list.push({ documentId: docId, docType, documentUrl: docUrl });
+          list.push({ documentId: docId, docType, documentUrl: docUrl, name: docName });
         }
       }
-      renderAttachedDocCard({ documentId: docId, docType, documentUrl: docUrl });
+      renderAttachedDocCard({ documentId: docId, docType, documentUrl: docUrl, name: docName });
     }
   }
   w2.closeModal();

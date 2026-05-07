@@ -39,7 +39,7 @@ import type {
 import type { KnowledgeAssets } from '../types/knowledge.ts';
 import type { TokenSource, UserAuthToken } from '../types/oauth.ts';
 import type { LlmTracer } from '../types/observability.ts';
-import type { Orchestrator, OrchestratorEvent } from '../types/orchestrator.ts';
+import type { AttachedDocRef, Orchestrator, OrchestratorEvent } from '../types/orchestrator.ts';
 import type {
     ToolContext,
     ToolDefinition,
@@ -93,6 +93,9 @@ interface ChatArgs {
     readonly appointmentId?: AppointmentId;
     readonly userMessage: string;
     readonly attachedDocIds?: ReadonlyArray<string>;
+    /** Plan §6 Group B Δ6 — richer attached-docs form (id + name + docType)
+     *  passed through to citation_finder for source_doc_name backfill. */
+    readonly attachedDocs?: ReadonlyArray<AttachedDocRef>;
 }
 
 interface BriefingArgs {
@@ -417,12 +420,15 @@ export class SupervisorOrchestrator implements Orchestrator {
             return events;
         }
 
-        // 8. Citation finder — attach guideline citations to [claim:N] markers.
+        // 8. Citation finder — attach guideline citations to [claim:N] markers,
+        // and backfill source_doc_name on document citations from
+        // args.attachedDocs (Plan §6 Group B Δ6).
         const acceptedDocIds = state.acceptedDocIds ?? [];
         const cited = await this.deps.citationFinder.attach({
             draft,
             ctx: swapper.ctx,
             acceptedDocIds,
+            ...(args.attachedDocs ? { attachedDocs: args.attachedDocs } : {}),
         });
 
         // 9. submit_final_answer — runs judge_b sub-agent inside.
