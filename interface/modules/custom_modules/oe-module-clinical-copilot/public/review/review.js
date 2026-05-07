@@ -389,6 +389,38 @@ function render() {
         }
     }
 
+    // Duplicate-upload banner. Same shape as patient-mismatch above —
+    // yellow, role=alert, strong heading + detail text. boot.dup_check
+    // is refreshed by review.php on modal open (server-side hash
+    // lookup), so it stays accurate even if the modal is reopened
+    // later from the multi-upload queue. The banner is purely
+    // advisory; the user can still Accept (legitimate scenarios:
+    // fixed re-upload, or re-importing for a different timeframe).
+    {
+        const dupFile = (boot.dup_check && boot.dup_check.file) || null;
+        if (dupFile && (dupFile.document_id || dupFile.name)) {
+            const banner = document.createElement('div');
+            banner.className = 'dup-warning-banner';
+            banner.setAttribute('data-testid', 'dup-warning-banner');
+            banner.setAttribute('role', 'alert');
+            banner.innerHTML = '';
+            const strong = document.createElement('strong');
+            strong.textContent = 'Possible duplicate — already imported.';
+            banner.appendChild(strong);
+            const detail = document.createElement('span');
+            const priorName = String(dupFile.name || '').trim();
+            const priorDate = String(dupFile.date || '').slice(0, 10);
+            const priorId = String(dupFile.document_id || '').trim();
+            const dateClause = priorDate ? ` on ${priorDate}` : '';
+            const idClause = priorId ? ` (id ${priorId})` : '';
+            const nameClause = priorName ? `“${priorName}”` : 'a previously imported file';
+            detail.textContent = ` This file matches ${nameClause}${dateClause}${idClause} ` +
+                'in this patient’s chart. Accepting will create a second copy — review carefully before saving.';
+            banner.appendChild(detail);
+            right.appendChild(banner);
+        }
+    }
+
     // Always render the action buttons. When there are no extracted fields
     // yet (fresh upload, extraction pending or denied at source), the
     // user can still pick Deny — and that's the meaningful path. With

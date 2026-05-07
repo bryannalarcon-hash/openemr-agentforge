@@ -168,6 +168,29 @@
 }
 
 /*
+ * Duplicate-upload banner. Same yellow tone + structure as the
+ * patient-mismatch banner above — both are advisory warnings the
+ * clinician needs to glance at before Accept, neither is blocking.
+ * Stacks BELOW the mismatch banner when both apply (chart-correctness
+ * first, redundancy second).
+ */
+#w2-review-root .dup-warning-banner {
+    margin: 8px 0 12px;
+    padding: 10px 12px;
+    background: #fff8e1;
+    border: 1px solid #f0c14b;
+    border-left: 4px solid #d9a300;
+    border-radius: 4px;
+    color: #5a4400;
+    font-size: 0.9rem;
+    line-height: 1.4;
+}
+#w2-review-root .dup-warning-banner strong {
+    display: inline-block;
+    margin-right: 4px;
+}
+
+/*
  * Stub-fixture banner. Red — louder than the patient-mismatch yellow
  * because accepting stub data into a real chart is a worse outcome
  * than missing one mismatched name. Visible only when the agent's

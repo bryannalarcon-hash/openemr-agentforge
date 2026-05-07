@@ -178,16 +178,59 @@ test('dup-banner: review.php renders a banner when the same bytes were already i
             `banner detail must reference the previous filename "${firstFilename}". got=${text.slice(0, 200)}`)
             .toContain(firstFilename.toLowerCase());
 
-        // ---- Control: first upload's review page must NOT carry the banner ----
+        // ---- Symmetric: opening the FIRST upload's review page now also
+        //      flags the duplicate (the second upload exists as a peer).
+        // The dup-check query is patient-scoped and excludes self only,
+        // so both pending_extraction rows see each other as duplicates.
+        // This is the right UX: a clinician opening either review page
+        // should learn about the other copy.
         await page.goto(
             `${REVIEW_URL_BASE}?id=${first.pending_id}&site=default`,
             { waitUntil: 'domcontentloaded' },
         );
-        // Wait for the review root to render before asserting absence so
-        // we don't false-pass on an unrendered page.
+        const firstBanner = page.locator('[data-testid="dup-warning-banner"]');
+        await expect(firstBanner,
+            'first upload review page must ALSO flag the duplicate (symmetric peer reference)')
+            .toBeVisible({ timeout: 10_000 });
+        const firstText = (await firstBanner.textContent() ?? '').toLowerCase();
+        expect(firstText,
+            `first upload's banner must reference the second filename "${secondFilename}". got=${firstText.slice(0, 200)}`)
+            .toContain(secondFilename.toLowerCase());
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
+test('dup-banner: review.php does NOT render the banner when there is no peer with matching bytes', async ({ page }) => {
+    // Control case — single upload, no peer for this patient. The
+    // banner must be absent. Guards against a false positive where
+    // the banner element exists in the DOM unconditionally.
+    const prefix = uniquePrefix();
+    await login(page);
+    await setSessionPid(page, SEED_PATIENT_PID);
+
+    await page.goto(TAB_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => {
+        const w = window as unknown as { __COPILOT_CSRF_TOKEN__?: string };
+        return typeof w.__COPILOT_CSRF_TOKEN__ === 'string' && w.__COPILOT_CSRF_TOKEN__.length > 0;
+    }, null, { timeout: 10_000 });
+
+    const pdf = buildPdf(prefix);
+
+    try {
+        const first = await uploadByApi(page, {
+            patientId: SEED_PATIENT_PID, filename: `${prefix}-solo.pdf`, pdfBytes: pdf,
+        });
+        expect(first.dup_check_file,
+            'solo upload must NOT carry a dup at upload time').toBeNull();
+
+        await page.goto(
+            `${REVIEW_URL_BASE}?id=${first.pending_id}&site=default`,
+            { waitUntil: 'domcontentloaded' },
+        );
         await expect(page.locator('#w2-review-root')).toBeVisible({ timeout: 10_000 });
         await expect(page.locator('[data-testid="dup-warning-banner"]'),
-            'first upload (no prior import) must NOT carry a dup banner')
+            'solo upload (no peer) must NOT show the dup banner')
             .toHaveCount(0);
     } finally {
         await cleanupByPrefix(page, prefix);
