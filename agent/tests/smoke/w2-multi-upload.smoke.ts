@@ -142,21 +142,37 @@ test('group-c: 3-file batch opens one modal with 1/3 counter and working arrows'
         await expect(page.locator('#w2-modal-counter')).toHaveText('1/3');
         await expect(page.locator('#w2-modal-prev')).toBeDisabled();
         await expect(page.locator('#w2-modal-next')).toBeEnabled();
-        const firstName = await page.locator('#w2-modal-filename').textContent();
-        expect(firstName, 'filename header must show the first batch file').toMatch(/-cbc-1\.pdf$/);
+
+        // Walk the queue and assert: each filename is one of the 3 we
+        // uploaded, no filename repeats. Order is non-deterministic
+        // because uploads run via Promise.allSettled and the queue is
+        // sorted by pendingId (= SQL auto-increment from upload.php's
+        // INSERT). Whichever upload wins the race gets the lowest
+        // pendingId. Asserting `-cbc-2.pdf is at index 1` fails ~33%
+        // of the time depending on which upload's INSERT lands first.
+        const seenNames = new Set<string>();
+        const recordCurrentFilename = async (counterExpected: string) => {
+            await expect(page.locator('#w2-modal-counter')).toHaveText(counterExpected);
+            const name = await page.locator('#w2-modal-filename').textContent();
+            expect(name, `filename header at counter=${counterExpected}`).toMatch(/-cbc-[123]\.pdf$/);
+            seenNames.add(String(name).trim());
+        };
+        await recordCurrentFilename('1/3');
 
         // Next → 2/3.
         await page.locator('#w2-modal-next').click();
-        await expect(page.locator('#w2-modal-counter')).toHaveText('2/3');
         await expect(page.locator('#w2-modal-prev')).toBeEnabled();
         await expect(page.locator('#w2-modal-next')).toBeEnabled();
-        await expect(page.locator('#w2-modal-filename')).toContainText('-cbc-2.pdf');
+        await recordCurrentFilename('2/3');
 
         // Next → 3/3, next disabled.
         await page.locator('#w2-modal-next').click();
-        await expect(page.locator('#w2-modal-counter')).toHaveText('3/3');
         await expect(page.locator('#w2-modal-next')).toBeDisabled();
         await expect(page.locator('#w2-modal-prev')).toBeEnabled();
+        await recordCurrentFilename('3/3');
+
+        // All 3 uploaded files must appear exactly once in the queue.
+        expect(seenNames.size, `expected 3 unique filenames; got ${[...seenNames].join(', ')}`).toBe(3);
 
         // Prev twice → back to 1/3.
         await page.locator('#w2-modal-prev').click();
