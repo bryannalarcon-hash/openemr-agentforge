@@ -51,7 +51,17 @@ class SessionTracker
         }
         $last_updated = strtotime((string) $sessionTracker['last_updated']);
         $current_time = strtotime((string) $sessionTracker['current_time']);
-        if ($last_updated > $current_time) {
+        // Both timestamps come from MariaDB's NOW() — last_updated from
+        // an earlier write, current_time from this SELECT. They should
+        // be monotonically non-decreasing, BUT under Docker / WSL2 the
+        // container clock can jitter backwards on host suspend/resume
+        // or NTP-style sync events. A small forward skew here is not
+        // session corruption, just a clock blip — treating it as
+        // "expired" auto-logged the user out via the top-frame
+        // dated_reminders_counter poll. Tolerate ≤5s; anything beyond
+        // that is genuinely anomalous and still trips the safety net.
+        $clockSkewToleranceSeconds = 5;
+        if ($last_updated > $current_time + $clockSkewToleranceSeconds) {
             error_log("OpenEMR Error: isSessionExpired error (last_updated time is ahead of current time which should be impossible)");
             return true;
         }
