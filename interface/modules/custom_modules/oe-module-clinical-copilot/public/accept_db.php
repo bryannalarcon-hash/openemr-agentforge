@@ -223,17 +223,12 @@ function w2_accept_db_intake_form(int $patientId, string $documentId, array $ext
     if ($demo !== []) {
         $sets = [];
         $binds = [];
-        // name → fname / mname / lname (whitespace split, last = lname).
-        $name = trim((string) ($demo['name'] ?? ''));
-        if ($name !== '') {
-            $parts = preg_split('/\s+/', $name) ?: [];
-            $lname = (string) array_pop($parts);
-            $fname = (string) (array_shift($parts) ?? '');
-            $mname = (string) (count($parts) > 0 ? implode(' ', $parts) : '');
-            if ($fname !== '') { $sets[] = '`fname` = ?';  $binds[] = $fname; }
-            if ($mname !== '') { $sets[] = '`mname` = ?';  $binds[] = $mname; }
-            if ($lname !== '') { $sets[] = '`lname` = ?';  $binds[] = $lname; }
-        }
+        // Identity fields (fname/mname/lname) are deliberately NOT written
+        // here. The patient's chart name is identity, not data extracted
+        // from a document — accepting an intake form whose header reads
+        // "Bravo" must never silently rename Alpha's chart. The review
+        // modal surfaces a mismatch banner so the clinician can sanity-
+        // check, but Accept only upserts DOB/sex (form-derived facts).
         $dob = trim((string) ($demo['dob'] ?? ''));
         if ($dob !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dob)) {
             $sets[] = '`DOB` = ?';

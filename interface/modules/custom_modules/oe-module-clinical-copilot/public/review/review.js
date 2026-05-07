@@ -382,7 +382,8 @@ function render() {
             strong.textContent = 'Patient mismatch — review before accepting.';
             banner.appendChild(strong);
             const detail = document.createElement('span');
-            detail.textContent = ` Document is for "${nameOnDoc}", but the open chart is "${activeName}".`;
+            detail.textContent = ` Document is for "${nameOnDoc}", but the open chart is "${activeName}". `
+                + 'The patient’s name will not be changed if you Accept; only DOB and sex are updated from intake forms.';
             banner.appendChild(detail);
             right.appendChild(banner);
         }

@@ -176,6 +176,67 @@ try {
         ]);
     }
 
+    // Read patient_data demographics for the supplied pid. Used by the
+    // name-immunity smoke to capture the chart's identity fields before
+    // and after an intake_form accept_db, asserting they don't drift.
+    if ($mode === 'read_demographics') {
+        $pid = isset($body['patient_id']) ? (int) $body['patient_id'] : 0;
+        if ($pid <= 0) {
+            w2_seed_respond(400, ['status' => 'error', 'error' => 'invalid_input']);
+        }
+        $row = sqlQuery(
+            'SELECT pid, fname, mname, lname, DOB, sex FROM patient_data WHERE pid = ?',
+            [$pid],
+        );
+        if (!is_array($row)) {
+            w2_seed_respond(404, ['status' => 'error', 'error' => 'not_found']);
+        }
+        w2_seed_respond(200, [
+            'status' => 'ok',
+            'demographics' => [
+                'pid'   => (int) $row['pid'],
+                'fname' => (string) ($row['fname'] ?? ''),
+                'mname' => (string) ($row['mname'] ?? ''),
+                'lname' => (string) ($row['lname'] ?? ''),
+                'DOB'   => (string) ($row['DOB'] ?? ''),
+                'sex'   => (string) ($row['sex'] ?? ''),
+            ],
+        ]);
+    }
+
+    // Write/restore patient_data demographics. The name-immunity smoke
+    // mutates pid=2's DOB+sex during the test (intake_form accept_db
+    // legitimately overwrites those) — this mode lets the smoke restore
+    // the captured originals on teardown so the seeded chart isn't
+    // permanently dirtied.
+    if ($mode === 'write_demographics') {
+        $pid = isset($body['patient_id']) ? (int) $body['patient_id'] : 0;
+        if ($pid <= 0) {
+            w2_seed_respond(400, ['status' => 'error', 'error' => 'invalid_input']);
+        }
+        $sets = [];
+        $binds = [];
+        foreach (['fname', 'mname', 'lname', 'sex'] as $col) {
+            if (array_key_exists($col, $body)) {
+                $sets[] = '`' . $col . '` = ?';
+                $binds[] = (string) $body[$col];
+            }
+        }
+        if (array_key_exists('DOB', $body)) {
+            $sets[] = '`DOB` = ?';
+            $binds[] = (string) $body['DOB'];
+        }
+        if ($sets === []) {
+            w2_seed_respond(400, ['status' => 'error', 'error' => 'no_fields']);
+        }
+        $binds[] = $pid;
+        sqlStatementThrowException(
+            'UPDATE `patient_data` SET ' . implode(', ', $sets) . ' WHERE `pid` = ?',
+            $binds,
+        );
+        w2_seed_respond(200, ['status' => 'ok', 'updated' => count($sets)]);
+    }
+
     // Default mode: legacy extraction_json injection.
     $pendingId = isset($body['pending_id']) ? (int) $body['pending_id'] : 0;
     $extraction = $body['extraction_json'] ?? null;
