@@ -148,10 +148,34 @@ export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
                 // an arbitrary client in production. With the gate off,
                 // the header is silently ignored.
                 const overrideHeader = req.header('X-Extract-Mode');
+                const overrideAllowed = process.env['EXTRACT_TEST_OVERRIDE'] === 'allow';
                 const useStub =
-                    process.env['EXTRACT_TEST_OVERRIDE'] === 'allow'
+                    overrideAllowed
                     && overrideHeader === 'stub'
                     && deps.stubExtractor !== undefined;
+                // Test-only forced-failure mode. Lets a Playwright test
+                // exercise the multi-file "some uploads silently fail"
+                // path that the user hit with real Anthropic timeouts in
+                // production. Same gating as stub: only honored when
+                // EXTRACT_TEST_OVERRIDE=allow.
+                const useFail = overrideAllowed && overrideHeader === 'fail';
+                if (useFail) {
+                    // eslint-disable-next-line no-console
+                    console.warn(JSON.stringify({
+                        level: 'warn',
+                        event: 'extract.fail_mode_fired',
+                        msg: 'X-Extract-Mode: fail honored — returning 502 to simulate upstream failure',
+                        userId: principal.userId,
+                        doc_type: body.doc_type,
+                        doc_id_hash: redactDocId(body.document_id),
+                    }));
+                    res.status(502).json({
+                        status: 'error',
+                        error: 'agent_error',
+                        detail: 'X-Extract-Mode: fail (test-only forced failure)',
+                    });
+                    return;
+                }
                 const extractorForRequest = useStub
                     ? (deps.stubExtractor as PdfExtractor)
                     : deps.extractor;

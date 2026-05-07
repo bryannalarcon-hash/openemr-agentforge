@@ -279,11 +279,11 @@ try {
             }
         }
         if (
-            $clientMode === 'stub'
+            ($clientMode === 'stub' || $clientMode === 'fail')
             && $expectedTestToken !== ''
             && hash_equals($expectedTestToken, (string) $presentedTestToken)
         ) {
-            $extractMode = 'stub';
+            $extractMode = $clientMode;
         }
         $extracted = w2_agent_extract_pdf(
             (string) $patientId,

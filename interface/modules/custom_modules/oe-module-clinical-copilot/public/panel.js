@@ -1891,6 +1891,53 @@ const w2 = {
  *  in the finally block of uploadFile. */
 const inFlightUploads = new Map();
 
+/** Per-batch accumulator: filenames whose agent extraction failed. Cleared
+ *  at the start of each batch (drop or paperclip change handler), populated
+ *  by uploadFile() on every extract.warning.kind='extraction_failed'
+ *  response, and drained into a single summary toast at end-of-batch.
+ *  Without batching, a 3-failure batch produced 3 stackable 6s-auto-dismiss
+ *  toasts that the user often missed entirely (the modal popped open and
+ *  stole focus). Plan §6 Group C follow-up. */
+let extractionFailures = [];
+
+/** Drain `extractionFailures` into a single sticky-feeling error toast
+ *  naming every failed file. Called once after each batch's allSettled.
+ *  The toast is PERSISTENT (manual dismiss only) so the user can read
+ *  the full list of failed files even if the modal is open. */
+function reportExtractionFailureSummary() {
+  if (extractionFailures.length === 0) return;
+  const list = extractionFailures.slice();
+  extractionFailures = [];
+  const heading = list.length === 1
+    ? `Extraction failed for “${list[0]}”.`
+    : `Extraction failed for ${list.length} of the uploaded files:`;
+  const body = list.length > 1
+    ? '\n• ' + list.map((n) => String(n)).join('\n• ')
+    : '';
+  const tail = ' The files are uploaded — you can review and edit fields manually.';
+  showPersistentErrorToast(heading + body + tail);
+}
+
+/** Like showErrorToast but does NOT auto-dismiss. The user must click X
+ *  to acknowledge. Used for batch-summary errors that the user shouldn't
+ *  miss while the review modal is stealing focus. */
+function showPersistentErrorToast(message) {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  const toast = document.createElement('div');
+  toast.className = 'copilot-toast copilot-toast--error copilot-toast--persistent';
+  toast.setAttribute('data-testid', 'error-toast-persistent');
+  toast.setAttribute('role', 'alert');
+  toast.innerHTML = `
+    <span class="copilot-toast__icon" aria-hidden="true">⚠</span>
+    <span class="copilot-toast__msg" style="white-space:pre-wrap">${escapeHtml(message)}</span>
+    <button class="copilot-toast__close" aria-label="Dismiss">&times;</button>
+  `;
+  toast.querySelector('.copilot-toast__close')?.addEventListener('click', () => toast.remove());
+  container.appendChild(toast);
+  // No auto-dismiss timeout — user must click X.
+}
+
 /** OpenEMR base URL relative to the panel iframe. tab.php and the panel
  *  live behind the same web root so we can build URLs from `location.pathname`. */
 function API_URL_FOR_OPENEMR_RELATIVE() {
@@ -1909,10 +1956,10 @@ document.getElementById('w2-upload-input')?.addEventListener('change', async (e)
   const input = /** @type {HTMLInputElement} */ (e.target);
   const files = input.files ? Array.from(input.files) : [];
   if (files.length === 0) return;
-  // Reset the queue for this batch — paperclip with `multiple` picks
-  // N files at once and we treat them uniformly with drag-drop.
+  // Reset the queue + failure accumulator for this batch.
   uploadQueue = [];
   queueIndex = 0;
+  extractionFailures = [];
   // Parallelize via Promise.allSettled. Per-PDF latency is the
   // VLM call; running them concurrently is the obvious win and
   // matches Plan §6 Group C's "After all settle" design.
@@ -1923,6 +1970,10 @@ document.getElementById('w2-upload-input')?.addEventListener('change', async (e)
     }
   }
   input.value = ''; // allow re-upload of the same file
+  // Drain accumulated extraction failures into ONE summary toast so
+  // the user can see all the failed files at once instead of catching
+  // them one at a time as 6s-auto-dismiss toasts.
+  reportExtractionFailureSummary();
   if (uploadQueue.length > 0) {
     uploadQueue.sort((a, b) => a.pendingId - b.pendingId);
     queueIndex = 0;
@@ -2110,14 +2161,13 @@ w2.uploadFile = async function uploadFile(file) {
         );
       } else if (w && w.kind === 'extraction_failed') {
         // Per-file extraction failure (agent_error, network 5xx, etc.).
-        // Without this toast the user just saw an empty form and
-        // assumed the file was fine. Include the filename so a
-        // multi-file batch makes it clear WHICH file failed.
+        // Accumulate the filename in a batch-level array so the
+        // drag-drop / paperclip handlers can show ONE summary toast
+        // at end-of-batch instead of N stackable 6s-auto-dismiss
+        // toasts the user might miss. The summary also makes it clear
+        // which files specifically failed in a mixed batch.
         const fileName = String(file.name || json.data.name || 'this file');
-        showErrorToast(
-          `Extraction failed for “${fileName}”: ${w.detail || 'agent error'}. ` +
-          'The file is uploaded — you can review and edit fields manually.'
-        );
+        extractionFailures.push(fileName);
       }
       // Group D file-level dup: when the same bytes already exist on
       // this patient's chart, surface a toast BEFORE opening the modal
@@ -2214,13 +2264,14 @@ w2.uploadFile = async function uploadFile(file) {
     // header with `1/N` instead of N modals fighting for focus.
     uploadQueue = [];
     queueIndex = 0;
+    extractionFailures = [];
     // Parallelize via Promise.allSettled — each upload is independent
     // and the per-PDF VLM call is the dominant latency. Sequential
     // for…of made a 3-file batch take 3× as long as a 1-file upload
     // for no good reason. allSettled means a single failure (network,
-    // 403, unsupported content-type) doesn't drop the rest. Per-file
-    // toasts inside uploadFile already surface errors.
+    // 403, unsupported content-type) doesn't drop the rest.
     await Promise.allSettled(files.map((f) => w2.uploadFile(f)));
+    reportExtractionFailureSummary();
     if (uploadQueue.length > 0) {
       // Sort the queue by pendingId so the user sees uploads in upload
       // order regardless of which extraction completed first.

@@ -89,6 +89,21 @@ try {
 
     $mode = isset($body['mode']) ? (string) $body['mode'] : 'extraction_json';
 
+    // Plan §6 Group D follow-up: clear extraction_json on a pending row
+    // so the next dup-check sees that prior upload as a "failed
+    // extraction" and DOESN'T flag the user's retry as a duplicate.
+    if ($mode === 'clear_extraction') {
+        $pendingId = isset($body['pending_id']) ? (int) $body['pending_id'] : 0;
+        if ($pendingId <= 0) {
+            w2_seed_respond(400, ['status' => 'error', 'error' => 'invalid_input']);
+        }
+        sqlStatementThrowException(
+            'UPDATE pending_extraction SET extraction_json = NULL WHERE id = ?',
+            [$pendingId],
+        );
+        w2_seed_respond(200, ['status' => 'ok', 'cleared' => $pendingId]);
+    }
+
     // Plan §6 Group D content-level (Δ8): seed `procedure_result` rows
     // (via a synthetic procedure_order + procedure_report chain) for
     // tests that need pre-existing chart facts to detect overlap. The

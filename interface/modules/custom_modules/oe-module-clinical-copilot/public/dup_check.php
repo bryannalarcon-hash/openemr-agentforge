@@ -36,6 +36,12 @@ define('W2_DUP_CHECK_LOADED', true);
  * The current upload's row is excluded by id so the user doesn't see
  * "this file is a duplicate of itself."
  *
+ * Excludes prior uploads whose extraction_json IS NULL — those are
+ * leftovers from a failed extraction, NOT a real duplicate import. A
+ * user who re-uploads the same file after a transient agent failure
+ * should NOT see "this file was already imported on …" because nothing
+ * usable was actually imported. Plan §6 Group D follow-up.
+ *
  * @return ?array{document_id: int, name: string, date: string}
  */
 function w2_dup_check_file(int $patientId, int $currentDocId, string $hash): ?array
@@ -44,9 +50,12 @@ function w2_dup_check_file(int $patientId, int $currentDocId, string $hash): ?ar
         return null;
     }
     $row = sqlQuery(
-        'SELECT id, name, `date` FROM documents '
-        . 'WHERE hash = ? AND foreign_id = ? AND id != ? '
-        . 'ORDER BY id DESC LIMIT 1',
+        'SELECT d.id, d.name, d.`date` FROM documents d '
+        . 'INNER JOIN pending_extraction pe '
+        . '    ON CAST(pe.document_id AS UNSIGNED) = d.id '
+        . 'WHERE d.hash = ? AND d.foreign_id = ? AND d.id != ? '
+        . '  AND pe.extraction_json IS NOT NULL '
+        . 'ORDER BY d.id DESC LIMIT 1',
         [$hash, $patientId, $currentDocId],
     );
     if (!is_array($row) || empty($row['id'])) {
