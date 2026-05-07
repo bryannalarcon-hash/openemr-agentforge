@@ -74,8 +74,12 @@ const API_URL = (typeof window.__COPILOT_API_URL__ === 'string' && window.__COPI
  *  async), the injected value is "0". loadInitialPatient + the chart
  *  poller + the picker all keep this var current. The upload form
  *  must read this (NOT PATIENT_ID, which is the FHIR UUID) so
- *  upload.php's (int)$patient_id doesn't yield 0. */
-let INT_PID = (typeof window.__COPILOT_PATIENT_ID__ === 'string' && /^\d+$/.test(window.__COPILOT_PATIENT_ID__))
+ *  upload.php's (int)$patient_id doesn't yield 0.
+ *  Bootstrap regex is /^[1-9]\d*$/ (positive integer, no leading zero)
+ *  so the literal string "0" can never seed INT_PID — that would
+ *  otherwise survive the (int) coercion in upload.php and orphan the
+ *  upload to patient_id=0. */
+let INT_PID = (typeof window.__COPILOT_PATIENT_ID__ === 'string' && /^[1-9]\d*$/.test(window.__COPILOT_PATIENT_ID__))
   ? window.__COPILOT_PATIENT_ID__
   : '';
 
@@ -1753,8 +1757,19 @@ const w2 = {
     const frame = /** @type {HTMLIFrameElement} */ (document.getElementById('w2-modal-frame'));
     if (modal) modal.hidden = true;
     if (frame) frame.src = 'about:blank';
+    // Abort any uploads still in flight so they don't land orphan
+    // pending_extraction rows the user never sees. Per Group A Δ3.
+    for (const ctl of inFlightUploads.values()) {
+      try { ctl.abort(); } catch (_) { /* abort never throws but be safe */ }
+    }
+    inFlightUploads.clear();
   },
 };
+
+/** AbortController registry keyed by File for in-flight uploads. closeModal()
+ *  walks this and aborts each. Entries are added on fetch start and cleared
+ *  in the finally block of uploadFile. */
+const inFlightUploads = new Map();
 
 /** OpenEMR base URL relative to the panel iframe. tab.php and the panel
  *  live behind the same web root so we can build URLs from `location.pathname`. */
@@ -1816,6 +1831,28 @@ window.__W2_TEST = {
   get closeModal() { return w2.closeModal; },
 };
 
+/** Read+validate INT_PID atomically. Returns the integer pid (>0) or null
+ *  if the live value isn't a positive integer string. Bootstrap regex at
+ *  panel.js:78 already rejects "0", but uploadFile re-validates here
+ *  defensively so a future regression that lets "0" land in INT_PID
+ *  (e.g. via a poller bug) still can't orphan an upload. */
+function readPositiveIntPid() {
+  const raw = String(INT_PID ?? '');
+  if (!/^[1-9]\d*$/.test(raw)) return null;
+  const n = parseInt(raw, 10);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/** Read the live CSRF token from window.__COPILOT_CSRF_TOKEN__ or the
+ *  meta tag. Re-read per upload so a session that rotates mid-batch
+ *  picks up the fresh token; the previous code captured once at uploadFile
+ *  entry and reused for every file in a drag-drop batch (Group A Δ4). */
+function readCsrfToken() {
+  return window.__COPILOT_CSRF_TOKEN__
+    || document.querySelector('meta[name="csrf-token"]')?.getAttribute('content')
+    || '';
+}
+
 w2.uploadFile = async function uploadFile(file) {
   if (!file) return;
   // Heuristic doc-type guess from extension; user can override in review.
@@ -1824,19 +1861,24 @@ w2.uploadFile = async function uploadFile(file) {
   if (lower.includes('intake')) docType = 'intake_form';
   else if (lower.includes('med') || lower.includes('rx')) docType = 'medication_list';
 
-  // patient_id on the form MUST be the OpenEMR integer pid, NOT the
-  // FHIR UUID. upload.php does `(int) $patientId` which coerces a UUID
-  // to 0 → pending_extraction.patient_id = 0 →
-  // controller.php?document&retrieve&patient_id=0 returns empty body.
-  // Read the live INT_PID (kept in sync by loadInitialPatient + the
-  // chart poller + the picker — see top of panel.js).
+  // Group A Δ1+Δ2: re-read INT_PID immediately before composing the
+  // FormData, NOT capture earlier. If the patient picker switches between
+  // the user clicking the paperclip and this code running, the upload
+  // belongs to whichever pid is current at POST time. Reject anything
+  // that isn't a positive integer ("", "0", UUIDs, "2.5", etc.) — the
+  // server's upload.php now rejects these too, but a clean client-side
+  // refusal gives a friendlier toast than a 400 response.
+  const pidAtPost = readPositiveIntPid();
+  if (pidAtPost === null) {
+    showErrorToast('Upload failed: no patient pinned. Open a patient chart first.');
+    setStatus('idle', '');
+    return;
+  }
+
   const fd = new FormData();
   fd.append('file', file);
-  fd.append('patient_id', INT_PID);
+  fd.append('patient_id', String(pidAtPost));
   fd.append('doc_type', docType);
-  // Local alias so subsequent log lines can reference both forms of the
-  // patient id without redoing the lookup.
-  const intPid = INT_PID;
   // Use the active conversation id if the user has chatted; otherwise
   // mint a fresh one (and remember it under PATIENT_ID) so the
   // Accept-for-Conversation button is enabled in the review modal even
@@ -1852,14 +1894,17 @@ w2.uploadFile = async function uploadFile(file) {
   }
   if (convId) fd.append('conversation_id', convId);
 
-  if (!intPid && !PATIENT_ID) {
-    showErrorToast('Upload failed: no patient pinned. Pin a patient in the panel first.');
-    setStatus('idle', '');
-    return;
-  }
-
-  const csrf = window.__COPILOT_CSRF_TOKEN__ || document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+  // Group A Δ4: re-read CSRF token per upload so a multi-file batch
+  // doesn't reuse a single token across all files. If the session rotates
+  // mid-batch the later files would 403 silently otherwise.
+  const csrf = readCsrfToken();
   if (csrf) fd.append('csrf_token_form', String(csrf));
+
+  // Group A Δ3: AbortController so closeModal() can cancel an upload
+  // mid-flight. Otherwise the fetch completes silently, lands a
+  // pending_extraction row the user can't see, and adds to orphan count.
+  const controller = new AbortController();
+  inFlightUploads.set(file, controller);
 
   setStatus('busy', 'Extracting…');
   try {
@@ -1884,7 +1929,20 @@ w2.uploadFile = async function uploadFile(file) {
       body: fd,
       credentials: 'same-origin',
       headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
+      signal: controller.signal,
     });
+    // Group A Δ4 (cont): a CSRF failure on this request likely means
+    // the session expired. Surface a single user-actionable toast and
+    // bail — don't let a multi-file batch cascade into N identical
+    // toasts. The browser dispatcher will skip the rest of the batch
+    // because uploadFile rethrows here.
+    if (res.status === 403) {
+      const text403 = await res.text();
+      if (/csrf/i.test(text403) || /403/.test(text403)) {
+        showErrorToast('Session expired — refresh the page and try again.');
+        return;
+      }
+    }
     const text = await res.text();
     let json = null;
     try { json = text ? JSON.parse(text) : null; } catch (_) { /* fall through */ }
@@ -1906,13 +1964,22 @@ w2.uploadFile = async function uploadFile(file) {
         );
       }
       w2.openReviewModal(json.data.pending_id);
+    } else if (json.status === 'error' && json.error === 'invalid_patient_id') {
+      // Server-side validation rejected our pid. This indicates a bug
+      // (panel.js sent something the server hated) — make it loud.
+      showErrorToast('Upload failed: invalid patient. Reopen the patient chart and retry.');
     } else {
       const detail = json.detail ? ` — ${json.detail}` : '';
       showErrorToast(`Upload failed: ${json.error || `HTTP ${res.status}`}${detail}`);
     }
   } catch (err) {
+    // AbortController.abort() lands here as DOMException(name='AbortError').
+    // That's the user closing the modal — don't show a toast for it; the
+    // close itself is the user's signal that they no longer care.
+    if (err && err.name === 'AbortError') return;
     showErrorToast(`Upload failed: ${err && err.message ? err.message : err}`);
   } finally {
+    inFlightUploads.delete(file);
     setStatus('idle', '');
   }
 };

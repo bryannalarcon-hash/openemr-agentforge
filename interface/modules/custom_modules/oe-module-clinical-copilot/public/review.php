@@ -51,19 +51,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET['submit'])) {
         'deny' => 'denied',
     ];
     $editedJson = isset($_POST['edited_json']) ? (string) $_POST['edited_json'] : null;
-    sqlStatement(
-        'UPDATE pending_extraction SET status = ?, edited_json = ?, reviewed_at = NOW(), reviewer_id = ? WHERE id = ?',
-        [
-            $statusByAction[$action],
-            $editedJson,
-            (int) ($_SESSION['authUserID'] ?? 0),
-            $pendingId,
-        ],
-    );
 
-    // accept_db: dispatch to the per-doc-type writer. Currently only
-    // lab_pdf has a full implementation (procedure_order → procedure_report
-    // → procedure_result rows with W2_PROVENANCE markers in `comments`);
+    // accept_db: dispatch to the per-doc-type writer FIRST, then only
+    // flip pending_extraction.status to 'accepted_db' when the dispatcher
+    // returns ok=true. The previous code flipped status unconditionally
+    // before the dispatcher ran, which masked dispatcher failures (a
+    // failed accept_db looked like a successful one to anyone querying
+    // the table). Currently only lab_pdf has a full writer implementation;
     // intake_form / medication_list return a structured "not_implemented"
     // response so the UI can surface a "feature not yet wired" toast.
     $acceptDbMeta = ['attempted' => false];
@@ -92,8 +86,36 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET['submit'])) {
                 $acceptDbMeta['reason'] = 'service_write_failed';
                 $acceptDbMeta['detail'] = $e->getMessage();
             }
+        } else {
+            // Caller-side preconditions failed (no document, no patient,
+            // no extraction). Surface a structured reason so panel.js can
+            // show a non-success toast.
+            $acceptDbMeta['ok'] = false;
+            $acceptDbMeta['reason'] = $patientId <= 0
+                ? 'invalid_patient_id'
+                : ($documentId === '' ? 'missing_document_id' : 'missing_extraction');
         }
     }
+
+    // Decide the new status. accept_session / deny always flip; accept_db
+    // only flips when the dispatcher succeeded — a failed accept_db keeps
+    // the row at its prior status (typically 'pending') so the user can
+    // retry. The edited_json + reviewer fields update regardless.
+    $newStatus = $statusByAction[$action];
+    if ($action === 'accept_db' && (($acceptDbMeta['ok'] ?? false) !== true)) {
+        // Re-read current status to preserve it.
+        $statusRow = sqlQuery('SELECT status FROM pending_extraction WHERE id = ?', [$pendingId]);
+        $newStatus = is_array($statusRow) ? (string) ($statusRow['status'] ?? 'pending') : 'pending';
+    }
+    sqlStatement(
+        'UPDATE pending_extraction SET status = ?, edited_json = ?, reviewed_at = NOW(), reviewer_id = ? WHERE id = ?',
+        [
+            $newStatus,
+            $editedJson,
+            (int) ($_SESSION['authUserID'] ?? 0),
+            $pendingId,
+        ],
+    );
 
     // accept_session: mirror the (possibly edited) JSON into the agent's
     // Redis-backed session store so the chat path can summarise the doc

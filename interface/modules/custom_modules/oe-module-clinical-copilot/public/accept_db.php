@@ -67,6 +67,15 @@ function w2_provenance_marker(array $citation, string $documentId): string
  */
 function w2_accept_db_lab_pdf(int $patientId, string $documentId, array $extraction): array
 {
+    // Defense-in-depth: refuse to write chart rows for patient_id <= 0.
+    // upload.php now rejects non-positive patient_ids at the door, but a
+    // direct sqlStatement caller (or a regression in upload.php) could
+    // still land an orphan procedure_order with patient_id=0 — chart UIs
+    // never surface those rows, so the data effectively disappears.
+    if ($patientId <= 0) {
+        return ['ok' => false, 'reason' => 'invalid_patient_id'];
+    }
+
     $fields = $extraction['fields'] ?? null;
     if (!is_array($fields) || count($fields) === 0) {
         return ['ok' => false, 'reason' => 'no_fields'];

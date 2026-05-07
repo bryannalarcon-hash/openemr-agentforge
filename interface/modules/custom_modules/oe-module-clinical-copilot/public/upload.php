@@ -98,14 +98,24 @@ try {
         w2_respond(403, ['status' => 'error', 'error' => 'csrf']);
     }
 
-    $patientId = isset($_POST['patient_id']) ? (string) $_POST['patient_id'] : '';
+    $patientIdRaw = isset($_POST['patient_id']) ? (string) $_POST['patient_id'] : '';
     $docType = isset($_POST['doc_type']) ? (string) $_POST['doc_type'] : '';
     $conversationId = isset($_POST['conversation_id']) ? (string) $_POST['conversation_id'] : null;
 
     $allowedDocTypes = ['lab_pdf', 'intake_form', 'medication_list'];
-    if ($patientId === '' || !in_array($docType, $allowedDocTypes, true)) {
+
+    // patient_id MUST be a positive integer string. Reject anything else
+    // explicitly — silent (int) coercion previously turned a UUID into 0
+    // and orphaned the upload to patient_id=0 (see plan_upload_audit_v1
+    // §5 "Bug summary"). ctype_digit + > 0 catches "", "abc", UUIDs,
+    // floats like "2.5", negatives, and the literal "0".
+    if (!ctype_digit($patientIdRaw) || (int) $patientIdRaw <= 0) {
+        w2_respond(400, ['status' => 'error', 'error' => 'invalid_patient_id']);
+    }
+    if (!in_array($docType, $allowedDocTypes, true)) {
         w2_respond(400, ['status' => 'error', 'error' => 'invalid_input']);
     }
+    $patientId = $patientIdRaw;
 
     if (!isset($_FILES['file']) || !is_array($_FILES['file']) || ($_FILES['file']['error'] ?? -1) !== UPLOAD_ERR_OK) {
         w2_respond(400, ['status' => 'error', 'error' => 'no_file']);
