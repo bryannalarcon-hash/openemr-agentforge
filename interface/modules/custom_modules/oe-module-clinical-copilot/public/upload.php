@@ -279,7 +279,7 @@ try {
             }
         }
         if (
-            in_array($clientMode, ['stub', 'fail', 'empty'], true)
+            in_array($clientMode, ['stub', 'fail', 'non_json'], true)
             && $expectedTestToken !== ''
             && hash_equals($expectedTestToken, (string) $presentedTestToken)
         ) {
@@ -326,6 +326,21 @@ try {
                 'reason'  => $reason,
                 'detail'  => $detail,
                 'http_status' => isset($extracted['http_status']) ? (int) $extracted['http_status'] : 0,
+            ];
+        } elseif (
+            isset($extracted['ok']) && $extracted['ok'] === true
+            && ($extracted['extraction_json'] ?? null) === null
+        ) {
+            // Defense-in-depth: agent_bridge SHOULD already classify
+            // null extraction_json as ok=false (extraction_failed
+            // reason) but if it doesn't (e.g., a future regression),
+            // catch it here so the user still gets a toast instead of
+            // a silent empty form. Captured 2026-05-07 — the original
+            // bug shape was exactly this fallthrough.
+            $extractMeta['warning'] = [
+                'kind'   => 'extraction_failed',
+                'reason' => 'no_json_content',
+                'detail' => 'Automatic extraction returned no parseable content for this document.',
             ];
         } elseif (
             isset($extracted['ok']) && $extracted['ok'] === true

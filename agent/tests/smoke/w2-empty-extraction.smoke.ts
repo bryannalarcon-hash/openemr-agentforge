@@ -99,7 +99,7 @@ async function openPanelInEmptyMode(page: Page): Promise<void> {
     }, SEED_PATIENT_PID, { timeout: 15_000 });
     await page.evaluate((token) => {
         const w = window as unknown as { __W2_TEST?: Record<string, unknown> };
-        w.__W2_TEST = { ...(w.__W2_TEST ?? {}), extractMode: 'empty', testToken: token };
+        w.__W2_TEST = { ...(w.__W2_TEST ?? {}), extractMode: 'non_json', testToken: token };
     }, CLEANUP_TOKEN);
 }
 
@@ -173,7 +173,7 @@ test('empty-extraction: re-uploading after an empty prior extraction does NOT fl
     const url = '/interface/modules/custom_modules/oe-module-clinical-copilot/public/upload.php';
     const headers = {
         'X-CSRF-Token': csrf,
-        'X-W2-Extract-Mode': 'empty',
+        'X-W2-Extract-Mode': 'non_json',
         'X-W2-Test-Cleanup-Token': CLEANUP_TOKEN,
     };
 

@@ -279,7 +279,7 @@ function w2_agent_extract_pdf(
     // override even from a request that wasn't gated server-side: the
     // production agent will ignore it.
     $extraHeaders = [];
-    if (in_array($extractMode, ['stub', 'fail', 'empty'], true)) {
+    if (in_array($extractMode, ['stub', 'fail', 'non_json'], true)) {
         $extraHeaders[] = 'X-Extract-Mode: ' . $extractMode;
     }
 
@@ -309,12 +309,33 @@ function w2_agent_extract_pdf(
     if (($data['status'] ?? '') !== 'ok' || !isset($data['data'])) {
         return ['ok' => false, 'reason' => 'agent_error', 'http_status' => $resp['status']];
     }
+    // Real Anthropic occasionally returns HTTP 200 with status='ok' BUT
+    // extraction_json=null and validation_errors=['LLM returned non-JSON
+    // content'] (or similar). The HTTP layer succeeded but the model's
+    // emitted text didn't parse. Treat as a failure so upload.php's
+    // extraction_failed warning fires and the user sees a toast.
+    // Captured 2026-05-07 from the real-Anthropic probe — see
+    // memory-bank/plans/plan_upload_audit_v1.md Group D follow-up.
+    $extractionJson = $data['data']['extraction_json'] ?? null;
+    $agentValidationErrors = is_array($data['data']['validation_errors'] ?? null)
+        ? $data['data']['validation_errors']
+        : [];
+    if ($extractionJson === null) {
+        $detail = is_string($agentValidationErrors[0] ?? null)
+            ? $agentValidationErrors[0]
+            : 'Automatic extraction returned no parseable content.';
+        return [
+            'ok'      => false,
+            'reason'  => 'extraction_failed',
+            'detail'  => $detail,
+            'http_status' => $resp['status'],
+            'validation_errors' => $agentValidationErrors,
+        ];
+    }
     return [
         'ok'                => true,
-        'extraction_json'   => $data['data']['extraction_json'] ?? null,
-        'validation_errors' => is_array($data['data']['validation_errors'] ?? null)
-            ? $data['data']['validation_errors']
-            : [],
+        'extraction_json'   => $extractionJson,
+        'validation_errors' => $agentValidationErrors,
         // The agent stamps `tier='stub'` when the X-Extract-Mode override
         // fired (gated on EXTRACT_TEST_OVERRIDE=allow). Forwarded through
         // upload.php so review.js can render a "test fixture data" banner.

@@ -176,54 +176,33 @@ export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
                     });
                     return;
                 }
-                // Test-only empty-extraction mode. Reproduces the
-                // production failure mode the user actually hits with
-                // real Anthropic: HTTP 200 with valid-shape but zero
-                // meaningful data. Schema validates (empty arrays are
-                // allowed) so previously this slipped through as
-                // "successful extraction" — review modal showed empty
-                // forms, no warning. Same gating as fail.
-                const useEmpty = overrideAllowed && overrideHeader === 'empty';
-                if (useEmpty) {
+                // Test-only non-JSON mode. Reproduces the actual
+                // production failure mode captured 2026-05-07 from the
+                // real-Anthropic probe: HTTP 200 with status='ok' BUT
+                // `extraction_json: null` and `validation_errors:
+                // ['LLM returned non-JSON content']`. This shape slipped
+                // past every elseif branch in upload.php, leaving the
+                // user with `extract.ok=false, warning=null` (no toast)
+                // and an empty review form. Same gating as fail/stub.
+                const useNonJson = overrideAllowed && overrideHeader === 'non_json';
+                if (useNonJson) {
                     // eslint-disable-next-line no-console
                     console.warn(JSON.stringify({
                         level: 'warn',
-                        event: 'extract.empty_mode_fired',
-                        msg: 'X-Extract-Mode: empty honored — returning HTTP 200 with empty extraction',
+                        event: 'extract.non_json_mode_fired',
+                        msg: 'X-Extract-Mode: non_json honored — returning HTTP 200 with extraction_json=null + validation_errors',
                         userId: principal.userId,
                         doc_type: body.doc_type,
                         doc_id_hash: redactDocId(body.document_id),
                     }));
-                    const emptyData = body.doc_type === 'lab_pdf'
-                        ? { schema_version: 'lab_pdf.v1', fields: [], validation_errors: [] }
-                        : body.doc_type === 'intake_form'
-                            ? {
-                                schema_version: 'intake_form.v1',
-                                demographics: { name: '', dob: '1900-01-01', sex: 'unknown' },
-                                chief_concern: '',
-                                current_medications: [],
-                                allergies: [],
-                                citation: {
-                                    source_type: 'document',
-                                    resourceType: 'DocumentReference',
-                                    resourceId: body.document_id,
-                                    page_or_section: 'p.1',
-                                    field_or_chunk_id: 'empty',
-                                    quote_or_value: '',
-                                    claim: '',
-                                },
-                                extraction_confidence: 0.0,
-                                validation_errors: [],
-                            }
-                            : { schema_version: 'medication_list.v1', medications: [], validation_errors: [] };
                     res.status(200).json({
                         status: 'ok',
                         data: {
                             document_id: body.document_id,
                             doc_type: body.doc_type,
-                            extraction_json: emptyData,
-                            validation_errors: [],
-                            tier: 'stub',
+                            extraction_json: null,
+                            validation_errors: ['LLM returned non-JSON content'],
+                            tier: 'vlm',
                             tokens_in: 0,
                             tokens_out: 0,
                         },
