@@ -1997,6 +1997,20 @@ w2.uploadFile = async function uploadFile(file) {
           'You can still review and accept the document, but the fields will be empty.'
         );
       }
+      // Group D file-level dup: when the same bytes already exist on
+      // this patient's chart, surface a toast BEFORE opening the modal
+      // so the user knows. Plan §6 Group D / N3.a. The modal still
+      // opens — the user can choose to accept anyway, deny, or close.
+      const fileDup = json.data.dup_check && json.data.dup_check.file;
+      if (fileDup && fileDup.document_id) {
+        const dupName = String(fileDup.name || 'a previously imported file');
+        const dupDate = String(fileDup.date || '').slice(0, 10);
+        const dateClause = dupDate ? ` on ${dupDate}` : '';
+        showErrorToast(
+          `Heads up: this file was already imported${dateClause} as “${dupName}” ` +
+          `(id ${fileDup.document_id}). Review carefully before accepting.`
+        );
+      }
       w2.openReviewModal(json.data.pending_id);
     } else if (json.status === 'error' && json.error === 'invalid_patient_id') {
       // Server-side validation rejected our pid. This indicates a bug

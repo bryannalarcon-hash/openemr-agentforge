@@ -62,6 +62,7 @@ set_error_handler(function (int $severity, string $message, string $file, int $l
 require_once __DIR__ . '/../../../../globals.php';
 require_once __DIR__ . '/../../../../../library/documents.php';
 require_once __DIR__ . '/agent_bridge.php';
+require_once __DIR__ . '/dup_check.php';
 
 use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
@@ -167,6 +168,19 @@ try {
     }
 
     $docId = (int) $stored['doc_id'];
+
+    // Group D file-level dup detection. Read the freshly-stored row's
+    // sha3-512 hash and compare against any other doc the same patient
+    // already has. Plan §6 Group D / N3.a.
+    $dupCheck = ['file' => null];
+    $hashRow = sqlQuery('SELECT hash FROM documents WHERE id = ?', [$docId]);
+    $docHash = (is_array($hashRow) && isset($hashRow['hash'])) ? (string) $hashRow['hash'] : '';
+    if ($docHash !== '') {
+        $fileDup = w2_dup_check_file((int) $patientId, $docId, $docHash);
+        if ($fileDup !== null) {
+            $dupCheck['file'] = $fileDup;
+        }
+    }
 
     // Ensure the pending_extraction table exists. The DDL lives in
     // agent/scripts/sql/pending-extraction-init.sql for ops to apply
@@ -331,6 +345,10 @@ try {
             'name'        => $origName,
             'review_url'  => $reviewUrl,
             'extract'     => $extractMeta,
+            // Plan §6 Group D / N3. `file` is populated when the same
+            // sha3-512 bytes already exist on this patient's chart;
+            // `fields` will be added in the content-level pass (deferred).
+            'dup_check'   => $dupCheck,
         ],
     ]);
 } catch (\Throwable $e) {
