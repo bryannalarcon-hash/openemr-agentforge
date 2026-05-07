@@ -14,12 +14,10 @@
  *     smoke tests can verify the upload→review→accept→chat wiring without
  *     burning real LLM cost or depending on PDF text the model can read.
  *
- * The route mounts whichever one matches the `EXTRACT_PROVIDER` env. We
- * intentionally do NOT route this through the existing `attach_and_extract`
- * tool: that tool was designed for a chat-time three-tier cache lookup
- * (session/db/vlm) and depends on a `PageRenderer` + `VlmClient` pair
- * that were never wired in production. Keeping the upload-time path
- * self-contained shortens the call graph and avoids a dependency cliff.
+ * The route mounts whichever one matches the `EXTRACT_PROVIDER` env.
+ * The upload-time path is intentionally self-contained — it is the
+ * production extraction surface (called by upload.php → POST /extract)
+ * and does not depend on any agent-side tool registry.
  *
  * @package   AgentForge
  */

@@ -2,15 +2,13 @@
  * file_path → DocumentReference id resolver.
  *
  * The PHP module saves an uploaded file via `library/documents.php`
- * `addNewDocument()` and returns the on-disk path. The agent receives
- * (patient_id, file_path, doc_type) per the spec-verbatim
- * `attach_and_extract` signature; before extraction we resolve the path
- * back to the OpenEMR-issued DocumentReference id so the citation chain
- * is stable across all three persistence states.
+ * `addNewDocument()` and returns the on-disk path. Before extraction we
+ * resolve the path back to the OpenEMR-issued DocumentReference id so
+ * the citation chain is stable across all three persistence states
+ * (session-store, accepted_db chart rows, and the source PDF on disk).
  *
- * The resolver caches per-trace (intra-request memo): if `attach_and_extract`
- * is called twice for the same path during a single request, the
- * resolution + DB read happens once.
+ * The resolver caches per-trace (intra-request memo): repeated lookups
+ * for the same path during a single request resolve once.
  *
  * Implementations:
  *   - InMemoryDocumentResolver: tests + dev. Caller seeds path → id.

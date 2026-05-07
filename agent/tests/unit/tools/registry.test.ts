@@ -67,20 +67,20 @@ test('InMemoryToolRegistry: get(unknown) returns undefined; has(unknown) is fals
 });
 
 test('buildToolRegistry: extraTools are appended after the W1 core 9', () => {
-    const w2Stub: ToolHandler = {
-        definition: { name: 'attach_and_extract', description: 'W2 stub', input_schema: { type: 'object' } },
+    const extraStub: ToolHandler = {
+        definition: { name: 'extra_test_tool', description: 'extra-tool stub', input_schema: { type: 'object' } },
         execute: async () => ({ status: 'ok' }),
     };
     const registry = buildToolRegistry({
         verifier: new MockVerifier(),
         judgeLlm: new MockJudgeLlm(),
-        extraTools: [w2Stub],
+        extraTools: [extraStub],
     });
     assert.equal(registry.list().length, EXPECTED_TOOLS.length + 1);
-    assert.ok(registry.has('attach_and_extract'));
+    assert.ok(registry.has('extra_test_tool'));
     // Order: core first, extras last.
     const names = registry.list().map((d) => d.name);
-    assert.equal(names.at(-1), 'attach_and_extract');
+    assert.equal(names.at(-1), 'extra_test_tool');
 });
 
 test('buildToolRegistry: extraTools that collide with W1 core 9 throw', () => {

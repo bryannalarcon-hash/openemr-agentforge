@@ -14,16 +14,16 @@
 
 W2 adds three capabilities on top of the W1 Clinical Co-Pilot — multimodal
 document ingestion, hybrid RAG over a clinical-guideline corpus, and a
-LangGraph supervisor that routes between named workers — without changing
-W1's authoritative behaviors (the FHIR-grounded answerer, three-class
-verifier, Langfuse tracing, and Redis-backed cache).
+supervisor sub-agent that routes between named sub-agents — without
+changing W1's authoritative behaviors (the FHIR-grounded answerer,
+three-class verifier, Langfuse tracing, and Redis-backed cache).
 
 **Document ingestion** runs at upload time. The OpenEMR PHP module accepts
 a multipart POST (paperclip in chat panel OR standalone front-desk
 upload), persists the file via `library/documents.php` `addNewDocument()`,
-and forwards the on-disk path to the agent's `attach_and_extract` tool.
-The tool is spec-verbatim: `attach_and_extract(patient_id, file_path,
-doc_type)`. A side-by-side review screen renders the PDF preview (left)
+and POSTs the bytes (base64) to the agent's `POST /extract` HTTP endpoint
+— the production equivalent of the spec's
+`attach_and_extract(patient_id, file_path, doc_type)` tool signature. A side-by-side review screen renders the PDF preview (left)
 and the extracted JSON as an editable form (right) with per-field
 confidence pills. Three outcomes: **Accept (write to chart)** → rows
 through `ProcedureService`/`ConditionService`/`PrescriptionService`/
@@ -40,17 +40,14 @@ Langfuse Postgres. Retrieval is BM25 (tsvector) + dense (Voyage
 Rerank 3.5. The Cohere call falls back to identity-rerank on any non-2xx
 so retrieval never goes down because of a third-party hiccup.
 
-**LangGraph supervisor** wraps the existing W1 loop runner (now wrapped,
-not rewritten, as the `answerer` node) inside a `StateGraph` with named
-worker nodes: `intake_extractor` (calls `attach_and_extract` with a
-3-tier cache lookup: Redis session → `accepted_db` rows → VLM cold path),
-`evidence_retriever` (calls `retrieve_evidence`), `critic` (uncited
-claims + unsafe action checks; one revision then bypass to verifier),
-and `verifier` (W1 verifier extended for `class-document` and
-`class-guideline` dispatch). The `supervisor` node is a small Haiku 4.5
-JSON-output call deciding which worker should run next. Routing is
-inspectable: every decision lands as a Langfuse span with
-`{worker, reason}`.
+**Supervisor sub-agent** (production path, see §2 below) wraps the W1 loop
+runner with a different system prompt and terminal tool, then post-processes
+the draft through two named sub-agents (`citation_finder` + `judge_b`)
+before shipping to the user. Lives in
+`agent/src/orchestrator/supervisor.ts`. Every sub-agent invocation lands as
+a Langfuse span. The earlier LangGraph StateGraph prototype was deleted
+2026-05-06 (per `memory-bank/plans/plan_upload_audit_v1.md` Group F) — it
+never reached production.
 
 **Tracing — dual-tracer pattern.** The W1 custom Langfuse tracer keeps
 wrapping HTTP-level concerns (`/chat`, `/briefing`, `/extract`). Inside
@@ -77,7 +74,7 @@ citation in any case and the gate fails on `citation_present` regression.
 | PHP module | POST | `/interface/modules/custom_modules/oe-module-clinical-copilot/public/upload.php` | OpenEMR session + CSRF | Persist file → call agent /extract → redirect to review |
 | PHP module | POST | `…/public/review.php?submit=1` | session + CSRF | Three-state outcome handler |
 | PHP module | GET | `…/public/review.php?id=N` | session | Render review screen for `pending_extraction.id = N` |
-| Agent | POST | `/extract` | HMAC JWT bridge | `attach_and_extract` server-side (spec-verbatim) |
+| Agent | POST | `/extract` | HMAC JWT bridge | server-side extraction; production equivalent of the spec's `attach_and_extract` tool |
 | Agent | POST | `/extraction/session` | HMAC JWT | Persist Accept-for-Conversation extraction to Redis |
 
 ### 1.2 Schemas (Ajv-compiled, inline TS)
@@ -122,19 +119,15 @@ submit handler which updates `pending_extraction.status` to one of:
 
 ### 1.4 Three-tier extraction cache
 
-When the chat-time `attach_and_extract` tool fires (because the
-supervisor routed to `intake_extractor`):
-
-1. **Redis session-scoped** — `extraction:conv:{cid}:{did}` lookup.
-   Tier emitted as `attach_and_extract.tier = 'session'`.
-2. **OpenEMR `accepted_db` rows** — joined via `source_doc_id` from
-   `pending_extraction` to the relevant service tables. Tier = `'db'`.
-3. **VLM cold path** — fresh Haiku 4.5 vision call. Result is NOT
-   auto-persisted; returned with `human_reviewed: false` so the
-   answerer caveats. Tier = `'vlm'`.
-
-Each tier sets a span attribute so the routing decision is fully
-inspectable in Langfuse.
+A three-tier extraction cache was specified as part of W2 (Redis
+session → OpenEMR `accepted_db` rows → VLM cold path). The chat-time
+tool that would have driven those tiers (`agent/src/tools/attach-and-extract.ts`)
+was deleted on 2026-05-06 — see `memory-bank/plans/plan_upload_audit_v1.md`
+Group F. The production extraction surface today is the upload-time
+`POST /extract` route at `agent/src/http/routes/extract.ts`, which
+calls Anthropic VLM directly and writes to Redis on
+Accept-for-Conversation via `POST /extraction/session`. Reintroducing
+the chat-time three-tier cache is tracked as a follow-up if it lands.
 
 ---
 
@@ -149,14 +142,14 @@ default (ON in production; the loop-runner orchestrator stays as the
 runtime fallback if the supervisor throws).
 
 The supervisor was originally prototyped as a `@langchain/langgraph`
-StateGraph (still in `agent/src/graph/`); after a clear-eyed audit of
-the integration cost vs benefit (the loop runner has 540+ unit tests,
-LangGraph's immutable-reducer state didn't translate cleanly to its
-mutable model, and SSE adaptation needed a non-trivial `streamEvents`
-shim), the production path landed as a thin tracer-instrumented
-controller in `agent/src/orchestrator/supervisor.ts` instead. The
-LangGraph code remains as an alternate design and is exercised by
-`agent/tests/unit/graph/*` but is not in any production code path.
+StateGraph; after a clear-eyed audit of the integration cost vs benefit
+(the loop runner has 540+ unit tests, LangGraph's immutable-reducer
+state didn't translate cleanly to its mutable model, and SSE adaptation
+needed a non-trivial `streamEvents` shim), the production path landed
+as a thin tracer-instrumented controller in
+`agent/src/orchestrator/supervisor.ts` instead. The unused LangGraph
+scaffold (`agent/src/graph/`) was deleted on 2026-05-06 per
+`memory-bank/plans/plan_upload_audit_v1.md` Group F.
 
 ### 2.1 Production trace shape
 
@@ -324,16 +317,15 @@ To verify the gate blocks regressions:
 
 ## 5. Risks & tradeoffs
 
-### 5.1 LangGraph + Langfuse callback coexistence
+### 5.1 Tracing — single tracer
 
-The dual-tracer pattern (custom Langfuse tracer at HTTP layer +
-`@langfuse/langchain` CallbackHandler inside the graph) is exercised in
-`agent/tests/unit/graph/trace-shape.test.ts` with a recording callback
-that captures the same chain-start/chain-end events the production
-callback emits. Live Langfuse correlation requires the HTTP route to pass
-`metadata.langfuseTraceId` into `graph.invoke({ callbacks, metadata })`;
-this wiring is staged for the Wave 5 deployment when the route layer
-moves from the W1 loop runner to the graph.
+The production path uses one tracer: the custom Langfuse tracer at the
+HTTP layer. Sub-agent spans (`subagent.citation_finder`, `subagent.judge_b`)
+nest under it via AsyncLocalStorage parent-context propagation — see
+`agent/src/observability/tracer.ts`. The earlier LangGraph + Langfuse
+callback dual-tracer design was abandoned with the LangGraph deletion
+(see §2 "originally prototyped"); no `@langfuse/langchain` callback
+runs in production today.
 
 ### 5.2 accept_db service-side writes
 
@@ -377,17 +369,17 @@ in the rollout backlog.
 
 | Surface | W1 | W2 change |
 |---|---|---|
-| Tool registry | hardcoded 9 | + extraTools[] for attach_and_extract + retrieve_evidence |
+| Tool registry | hardcoded 9 | + extraTools[] surface (concrete W2 extras delivered via the HTTP `/extract` route, not the in-tree tool registry) |
 | Citation type | minimal {resourceType,resourceId,claim,...} | + source_type + bbox + quote_or_value |
 | Verifier ClaimClass | A/B/C | + class-document + class-guideline |
 | Tracer span shape | spans + generations | + workerId + handoffMeta on tool spans |
-| Loop runner | direct /chat handler | wrapped as graph `answerer` node (no rewrite) |
+| Loop runner | direct /chat handler | wrapped by SupervisorOrchestrator (`agent/src/orchestrator/supervisor.ts`) when SUPERVISOR_GRAPH_ENABLED |
 | Briefing | unchanged | unchanged (bypasses graph; single-shot) |
 | Auth middleware | HMAC JWT bridge | unchanged; new routes reuse it |
 | Cache layer | bundle + summary in Redis | + extraction:conv:* with TTL |
 | New: VLM extractor | n/a | Haiku 4.5 vision (same SDK + BAA) |
 | New: RAG corpus | n/a | 9 docs, pgvector, voyage-3-lite, Cohere rerank |
-| New: graph orchestration | n/a | LangGraph.js StateGraph |
+| New: supervisor orchestration | n/a | Tracer-instrumented controller in `agent/src/orchestrator/supervisor.ts` (the original LangGraph StateGraph prototype was deleted before production) |
 | New: critic node | n/a | Wave 3 extension; uncited + unsafe-action checks |
 | New: eval gate | per-subsystem evals | 50-case rubric gate, PR-blocking |
 

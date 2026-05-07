@@ -234,19 +234,13 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // from Layer-2 cache before re-minting — without this, prewarm
   // entries were write-only and every briefing was cold (~6s).
   //
-  // Production /chat path = THIS loop runner. The W2 supervisor +
-  // worker graph (`agent/src/graph/supervisor.ts`) is implemented
-  // and unit-tested but NOT wired here — see W2_ARCHITECTURE.md §2
-  // "scaffold-only" note. To switch /chat over to the graph:
-  //   1. import { buildSupervisorGraph, runSupervisorGraph } from './graph/supervisor.ts'
-  //   2. Build the SupervisorDecider (Haiku 4.5 JSON) + AnswererInvocation
-  //      (wraps this loop runner). Pass the same tools / verifier / contextLoader.
-  //   3. In agent/src/http/routes/chat.ts, gate on W2_SUPERVISOR_GRAPH=enabled
-  //      and call `runSupervisorGraph(...)` instead of `orchestrator.chat(...)`,
-  //      using `streamEvents` to keep the SSE token-streaming UX intact.
-  //   4. Add an end-to-end smoke that asserts a `graph.supervisor` span +
-  //      ≥ 1 `graph.worker.*` child appear in the chat trace tree.
-  // Briefing stays on the loop runner regardless.
+  // Production /chat path = THIS loop runner, optionally wrapped by the
+  // SupervisorOrchestrator below when SUPERVISOR_GRAPH_ENABLED. The
+  // older LangGraph-style `agent/src/graph/` scaffold was never wired
+  // in production and was deleted on 2026-05-06 per
+  // memory-bank/plans/plan_upload_audit_v1.md Group F. The supervisor
+  // orchestrator at agent/src/orchestrator/supervisor.ts is the live
+  // production surface.
   const loopRunnerOrchestrator = buildOrchestrator(
     {
       anthropic,

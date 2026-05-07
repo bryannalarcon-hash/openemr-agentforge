@@ -42,12 +42,8 @@ export interface BuildToolRegistryDeps {
     /** Judge LLM (Haiku) — required by the verifier for class-B claims. */
     readonly judgeLlm: JudgeLlm;
     /**
-     * W2 extension: additional tool handlers to register alongside the W1
-     * core 9. Used to inject `attach_and_extract` and `retrieve_evidence`
-     * (the LangGraph intake-extractor / evidence-retriever workers) at
-     * boot without re-touching this factory each time a new tool lands.
-     *
-     * Names must not collide with the W1 core 9 (factory throws on dup).
+     * Additional tool handlers to register alongside the W1 core 9.
+     * Names must not collide with the core 9 (factory throws on dup).
      */
     readonly extraTools?: ReadonlyArray<ToolHandler>;
 }
