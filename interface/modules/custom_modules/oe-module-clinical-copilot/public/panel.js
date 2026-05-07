@@ -1423,6 +1423,13 @@ function setStatus(state, text) {
   if (textEl) {
     textEl.textContent = text;
   }
+  // #status-text is shared with updatePatientHeader's "Active: <name>"
+  // label. When the upload pipeline returns to idle with an empty
+  // message, restore the patient header so the clinician doesn't lose
+  // sight of which chart is open.
+  if (state === 'idle' && text === '') {
+    updatePatientHeader();
+  }
 }
 
 /** Enable the chat textarea and send button. */
