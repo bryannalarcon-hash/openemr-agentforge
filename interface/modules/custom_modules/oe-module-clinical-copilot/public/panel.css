@@ -651,6 +651,56 @@ body {
   border: 0;
 }
 
+/* W2 multi-upload queue chrome (Plan §6 Group C / N2). Sticks above
+   the iframe; only shown when uploadQueue.length > 1. The filename
+   truncates with ellipsis if it's longer than the column allows. */
+.w2-queue-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 18px;
+  border-bottom: 1px solid #ecedee;
+  background: #fafbfc;
+  font-size: 0.85rem;
+  color: #4a4f53;
+}
+/* Author rule above sets display:flex which would otherwise override
+   the user-agent stylesheet's [hidden] { display: none } rule. */
+.w2-queue-header[hidden] { display: none; }
+.w2-queue-nav {
+  background: transparent;
+  border: 1px solid #d0d4d8;
+  border-radius: 4px;
+  padding: 2px 10px;
+  font-size: 1rem;
+  line-height: 1.2;
+  cursor: pointer;
+  color: #2a2f33;
+  min-width: 36px;
+}
+.w2-queue-nav:hover:not(:disabled) {
+  background: #eef1f3;
+  border-color: #a8aeb3;
+}
+.w2-queue-nav:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.w2-queue-filename {
+  flex: 1 1 auto;
+  font-weight: 500;
+  color: #2a2f33;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.w2-queue-counter {
+  flex: 0 0 auto;
+  color: #6c7378;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
 .chat-message--system {
   align-self: center;
   background: #f0f4f8;

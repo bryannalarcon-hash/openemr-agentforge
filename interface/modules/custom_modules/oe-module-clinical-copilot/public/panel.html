@@ -78,11 +78,15 @@
   <footer class="copilot-input-bar" role="contentinfo">
     <form id="chat-form" class="copilot-input-form" autocomplete="off" novalidate>
       <label for="chat-input" class="sr-only">Ask a clinical question</label>
-      <!-- W2: paperclip / file-upload trigger. Hidden file input + button. -->
+      <!-- W2: paperclip / file-upload trigger. Hidden file input + button.
+           `multiple` so the picker can select N files at once; the change
+           handler in panel.js treats them as a batch and opens the queue
+           modal once. Plan §6 Group C / N2. -->
       <input
         type="file"
         id="w2-upload-input"
         accept=".pdf,image/*"
+        multiple
         hidden
         data-testid="w2-upload-input">
       <button
@@ -118,7 +122,10 @@
     </form>
 
     <!-- W2 review modal. Hidden by default; show() injects an iframe pointing
-         at review.php?id=<pendingId> which mounts the shared review component. -->
+         at review.php?id=<pendingId> which mounts the shared review component.
+         The queue chrome (prev/filename/counter/next) above the iframe is
+         driven by panel.js when multiple uploads landed in a single batch
+         (drag-drop, future picker multi-select). Plan §6 Group C / N2. -->
     <div id="w2-review-modal" class="w2-modal" hidden role="dialog" aria-modal="true" aria-labelledby="w2-modal-title">
       <div class="w2-modal__backdrop" data-testid="w2-modal-backdrop"></div>
       <div class="w2-modal__panel">
@@ -126,6 +133,12 @@
           <h3 id="w2-modal-title">Review extracted document</h3>
           <button type="button" class="w2-modal__close" id="w2-modal-close" aria-label="Close">×</button>
         </header>
+        <div class="w2-queue-header" id="w2-queue-header" hidden>
+          <button type="button" class="w2-queue-nav" id="w2-modal-prev" aria-label="Previous document" disabled>◀</button>
+          <span class="w2-queue-filename" id="w2-modal-filename" title=""></span>
+          <span class="w2-queue-counter" id="w2-modal-counter">1/1</span>
+          <button type="button" class="w2-queue-nav" id="w2-modal-next" aria-label="Next document" disabled>▶</button>
+        </div>
         <iframe id="w2-modal-frame" class="w2-modal__frame" title="Review extracted document"></iframe>
       </div>
     </div>

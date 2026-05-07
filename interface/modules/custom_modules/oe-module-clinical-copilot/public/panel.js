@@ -1776,15 +1776,80 @@ function renderTrendStub(loinc) {
 // 11.5 W2 — paperclip upload + modal review
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Plan §6 Group C / N2 — multi-upload audit modal queue.
+ *  Each entry: { pendingId: number, filename: string }. queueIndex points
+ *  at the doc currently mounted in the iframe. Single-doc uploads (the
+ *  common case) leave the queue at length 1 and the chrome stays hidden. */
+let uploadQueue = [];
+let queueIndex = 0;
+
+function queueChromeEls() {
+  return {
+    chrome:   document.getElementById('w2-queue-header'),
+    prev:     /** @type {HTMLButtonElement | null} */ (document.getElementById('w2-modal-prev')),
+    next:     /** @type {HTMLButtonElement | null} */ (document.getElementById('w2-modal-next')),
+    filename: document.getElementById('w2-modal-filename'),
+    counter:  document.getElementById('w2-modal-counter'),
+  };
+}
+
+function refreshQueueChrome() {
+  const els = queueChromeEls();
+  if (!els.chrome) return;
+  if (uploadQueue.length <= 1) {
+    els.chrome.hidden = true;
+    return;
+  }
+  els.chrome.hidden = false;
+  const cur = uploadQueue[queueIndex];
+  if (els.filename) {
+    const name = (cur && cur.filename) ? String(cur.filename) : '';
+    els.filename.textContent = name;
+    els.filename.setAttribute('title', name);
+  }
+  if (els.counter) {
+    els.counter.textContent = `${queueIndex + 1}/${uploadQueue.length}`;
+  }
+  if (els.prev) els.prev.disabled = (queueIndex <= 0);
+  if (els.next) els.next.disabled = (queueIndex >= uploadQueue.length - 1);
+}
+
 const w2 = {
-  /** Open the modal, mount review.php for the given pending_extraction id. */
-  openReviewModal(pendingId) {
+  /** Open the modal at queueIndex (defaults to 0). The queue is whatever
+   *  the most recent batch upload pushed. Single-doc uploads call this
+   *  via openReviewModal below for back-compat. */
+  openQueueModal() {
+    if (uploadQueue.length === 0) return;
+    if (queueIndex < 0 || queueIndex >= uploadQueue.length) queueIndex = 0;
     const modal = document.getElementById('w2-review-modal');
     const frame = /** @type {HTMLIFrameElement} */ (document.getElementById('w2-modal-frame'));
     if (!modal || !frame) return;
-    const url = `${API_URL_FOR_OPENEMR_RELATIVE()}/interface/modules/custom_modules/oe-module-clinical-copilot/public/review.php?id=${encodeURIComponent(pendingId)}`;
+    const cur = uploadQueue[queueIndex];
+    const url = `${API_URL_FOR_OPENEMR_RELATIVE()}/interface/modules/custom_modules/oe-module-clinical-copilot/public/review.php?id=${encodeURIComponent(cur.pendingId)}`;
     frame.src = url;
     modal.hidden = false;
+    refreshQueueChrome();
+  },
+  /** Single-doc convenience used by legacy callers and tests
+   *  (window.__W2_TEST.openReviewModal). Resets the queue to a single entry. */
+  openReviewModal(pendingId) {
+    uploadQueue = [{ pendingId: Number(pendingId), filename: '' }];
+    queueIndex = 0;
+    w2.openQueueModal();
+  },
+  /** D3 (locked): no confirm dialog — silently advance / retreat. Any
+   *  unsaved edits in the iframe are lost when iframe.src changes. */
+  queueNext() {
+    if (queueIndex < uploadQueue.length - 1) {
+      queueIndex += 1;
+      w2.openQueueModal();
+    }
+  },
+  queuePrev() {
+    if (queueIndex > 0) {
+      queueIndex -= 1;
+      w2.openQueueModal();
+    }
   },
   closeModal() {
     const modal = document.getElementById('w2-review-modal');
@@ -1797,6 +1862,10 @@ const w2 = {
       try { ctl.abort(); } catch (_) { /* abort never throws but be safe */ }
     }
     inFlightUploads.clear();
+    // Clear the queue too — the user dismissed everything.
+    uploadQueue = [];
+    queueIndex = 0;
+    refreshQueueChrome();
   },
 };
 
@@ -1821,14 +1890,26 @@ document.getElementById('w2-upload-button')?.addEventListener('click', () => {
 
 document.getElementById('w2-upload-input')?.addEventListener('change', async (e) => {
   const input = /** @type {HTMLInputElement} */ (e.target);
-  const file = input.files && input.files[0];
-  if (!file) return;
+  const files = input.files ? Array.from(input.files) : [];
+  if (files.length === 0) return;
+  // Reset the queue for this batch — paperclip currently picks one
+  // file at a time but we treat it uniformly with drag-drop so
+  // multi-file picker support drops in cleanly later.
+  uploadQueue = [];
+  queueIndex = 0;
   try {
-    await w2.uploadFile(file);
+    for (const f of files) {
+      // eslint-disable-next-line no-await-in-loop
+      await w2.uploadFile(f);
+    }
   } catch (err) {
     console.error('[w2-upload] uploadFile threw:', err && err.message ? err.message : err);
   }
   input.value = ''; // allow re-upload of the same file
+  if (uploadQueue.length > 0) {
+    queueIndex = 0;
+    w2.openQueueModal();
+  }
 });
 
 /**
@@ -1864,6 +1945,18 @@ window.__W2_TEST = {
   get openReviewModal() { return w2.openReviewModal; },
   get closeModal() { return w2.closeModal; },
 };
+// Plan §6 Group C — expose live queue state via top-level window
+// getters (NOT __W2_TEST.*, which the smokes overwrite with a spread
+// that captures getter VALUES, not the getters themselves). Each
+// access returns the current uploadQueue.length / queueIndex.
+Object.defineProperty(window, '__W2_DEBUG_QUEUE_LENGTH', {
+  configurable: true,
+  get() { return uploadQueue.length; },
+});
+Object.defineProperty(window, '__W2_DEBUG_QUEUE_INDEX', {
+  configurable: true,
+  get() { return queueIndex; },
+});
 
 /** Read+validate INT_PID atomically. Returns the integer pid (>0) or null
  *  if the live value isn't a positive integer string. Bootstrap regex at
@@ -2011,7 +2104,14 @@ w2.uploadFile = async function uploadFile(file) {
           `(id ${fileDup.document_id}). Review carefully before accepting.`
         );
       }
-      w2.openReviewModal(json.data.pending_id);
+      // Group C: push to the queue. The drag-drop handler (and any
+      // future multi-file picker) opens the modal once after all
+      // uploads settle; single-file uploads (paperclip) open it
+      // immediately via the change-handler at the bottom of this file.
+      uploadQueue.push({
+        pendingId: Number(json.data.pending_id),
+        filename: String(file.name || json.data.name || ''),
+      });
     } else if (json.status === 'error' && json.error === 'invalid_patient_id') {
       // Server-side validation rejected our pid. This indicates a bug
       // (panel.js sent something the server hated) — make it loud.
@@ -2078,15 +2178,35 @@ w2.uploadFile = async function uploadFile(file) {
     overlay.hidden = true;
     const dt = e.dataTransfer;
     const files = dt && dt.files ? Array.from(dt.files) : [];
+    if (files.length === 0) return;
+    // Reset the queue for this batch (Plan §6 Group C / N2). Each
+    // successful uploadFile pushes its pending_id into uploadQueue;
+    // we open the modal once at the end so the user sees one chrome
+    // header with `1/N` instead of N modals fighting for focus.
+    uploadQueue = [];
+    queueIndex = 0;
     for (const f of files) {
-      // eslint-disable-next-line no-await-in-loop
-      await w2.uploadFile(f);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await w2.uploadFile(f);
+      } catch (_) {
+        // Failed uploads (per Δ4 / 403 abort / network) skip the queue;
+        // the user already saw a toast in uploadFile's error path.
+      }
+    }
+    if (uploadQueue.length > 0) {
+      queueIndex = 0;
+      w2.openQueueModal();
     }
   });
 })();
 
 document.getElementById('w2-modal-close')?.addEventListener('click', () => w2.closeModal());
 document.querySelector('#w2-review-modal .w2-modal__backdrop')?.addEventListener('click', () => w2.closeModal());
+// Plan §6 Group C / N2 — queue navigation. D3: no confirm dialog,
+// unsaved edits in the iframe are silently discarded on nav.
+document.getElementById('w2-modal-prev')?.addEventListener('click', () => w2.queuePrev());
+document.getElementById('w2-modal-next')?.addEventListener('click', () => w2.queueNext());
 
 // Listen for the postMessage emitted by review.js after a successful outcome
 // (accept_db / accept_session / deny). Closes the modal and announces the
@@ -2135,7 +2255,14 @@ window.addEventListener('message', (event) => {
       renderAttachedDocCard({ documentId: docId, docType, documentUrl: docUrl, name: docName });
     }
   }
-  w2.closeModal();
+  // Plan §6 Group C: when the queue still has unreviewed items, advance
+  // to the next instead of closing. The iframe.src swap discards any
+  // unsaved edits in the prior doc per D3.
+  if (uploadQueue.length > 0 && queueIndex < uploadQueue.length - 1) {
+    w2.queueNext();
+  } else {
+    w2.closeModal();
+  }
 });
 
 /** Map<conversationId, [{documentId, docType, documentUrl}]> — tracks the

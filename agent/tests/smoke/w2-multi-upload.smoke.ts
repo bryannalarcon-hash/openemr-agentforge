@@ -1,0 +1,190 @@
+/**
+ * W2 Group C — multi-upload audit modal regression smoke.
+ *
+ * Locks in `memory-bank/plans/plan_upload_audit_v1.md` §6 Group C / N2:
+ * dropping multiple files opens ONE modal with prev/next chrome rather
+ * than N modals fighting for focus.
+ *
+ * Coverage:
+ *   1. Drop 3 files. Modal opens once. Counter shows `1/3`. Filename
+ *      header shows the first file's name. Prev disabled, Next enabled.
+ *   2. Click Next → counter `2/3`. Filename updates. Prev now enabled.
+ *   3. Click Next → counter `3/3`. Next now disabled.
+ *   4. Click Prev twice → back to `1/3`.
+ *   5. Single-doc upload (1 file) keeps the queue chrome hidden — the
+ *      arrows would have nothing to navigate.
+ *
+ * @package   AgentForge
+ */
+
+import { test, expect, type Page } from '@playwright/test';
+import { writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const CHEN_USER = process.env['COPILOT_TEST_USER'] ?? 'dr_chen';
+const CHEN_PASS = process.env['COPILOT_TEST_PASS'] ?? 'pass';
+const CLEANUP_TOKEN = process.env['W2_TEST_CLEANUP_TOKEN'] ?? '';
+const SEED_PATIENT_PID = 1;
+
+function uniquePrefix(): string {
+    return `w2-multi-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function buildPdf(seed: string): Buffer {
+    return Buffer.from([
+        '%PDF-1.1',
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+        '3 0 obj << /Type /Page /Parent 2 0 R /Resources <<>> /MediaBox [0 0 300 144] >> endobj',
+        '% seed=' + seed,
+        'xref',
+        '0 4',
+        '0000000000 65535 f',
+        '0000000018 00000 n',
+        '0000000077 00000 n',
+        '0000000139 00000 n',
+        'trailer << /Size 4 /Root 1 0 R >>',
+        'startxref',
+        '232',
+        '%%EOF',
+        '',
+    ].join('\n'));
+}
+
+function writeFixtureBatch(prefix: string, count: number): string[] {
+    const dir = mkdtempSync(join(tmpdir(), 'w2-multi-'));
+    const paths: string[] = [];
+    for (let i = 0; i < count; i++) {
+        const name = `${prefix}-cbc-${i + 1}.pdf`;
+        const path = join(dir, name);
+        writeFileSync(path, buildPdf(`${prefix}-${i}`));
+        paths.push(path);
+    }
+    return paths;
+}
+
+async function login(page: Page): Promise<void> {
+    await page.goto('/interface/login/login.php?site=default');
+    await page.fill('input[name="authUser"]', CHEN_USER);
+    await page.fill('input[name="clearPass"]', CHEN_PASS);
+    await page.click('button[type="submit"], input[type="submit"]');
+    await page.waitForURL(/main\.php/, { timeout: 15_000 });
+}
+
+async function setSessionPid(page: Page, pid: number): Promise<void> {
+    await page.goto(
+        `/interface/patient_file/summary/demographics.php?set_pid=${pid}&site=default`,
+        { waitUntil: 'domcontentloaded' },
+    );
+}
+
+async function openPanel(page: Page): Promise<void> {
+    await setSessionPid(page, SEED_PATIENT_PID);
+    await page.goto(
+        '/interface/modules/custom_modules/oe-module-clinical-copilot/public/tab.php?site=default',
+        { waitUntil: 'domcontentloaded' },
+    );
+    await page.waitForSelector('#w2-upload-button', { timeout: 15_000 });
+    await page.waitForFunction(
+        (expected) => {
+            const w = window as unknown as { __W2_DEBUG_INT_PID?: string };
+            return w.__W2_DEBUG_INT_PID === String(expected);
+        },
+        SEED_PATIENT_PID,
+        { timeout: 15_000 },
+    );
+    await page.evaluate((token) => {
+        const w = window as unknown as { __W2_TEST?: Record<string, unknown> };
+        w.__W2_TEST = { ...(w.__W2_TEST ?? {}), extractMode: 'stub', testToken: token };
+    }, CLEANUP_TOKEN);
+}
+
+interface CleanupBody {
+    deleted?: { documents?: number; pending_extraction?: number };
+}
+
+async function cleanupByPrefix(page: Page, prefix: string): Promise<CleanupBody> {
+    if (!CLEANUP_TOKEN) return {};
+    const url = '/interface/modules/custom_modules/oe-module-clinical-copilot/public/w2-test-cleanup.php';
+    const resp = await page.request.post(url, {
+        headers: {
+            'X-W2-Test-Cleanup-Token': CLEANUP_TOKEN,
+            'Content-Type': 'application/json',
+        },
+        data: JSON.stringify({ filename_prefix: prefix }),
+    });
+    return await resp.json() as CleanupBody;
+}
+
+test('group-c: 3-file batch opens one modal with 1/3 counter and working arrows', async ({ page }) => {
+    const prefix = uniquePrefix();
+    await login(page);
+    await openPanel(page);
+
+    const paths = writeFixtureBatch(prefix, 3);
+    try {
+        // Drive the live #w2-upload-input with all 3 files at once. The
+        // panel's change handler treats this as a batch — uploads all
+        // three, then opens the modal once.
+        await page.setInputFiles('#w2-upload-input', paths);
+
+        // Wait for the modal + queue chrome.
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 60_000 });
+        await page.waitForFunction(() => {
+            const w = window as unknown as { __W2_DEBUG_QUEUE_LENGTH?: number };
+            return (w.__W2_DEBUG_QUEUE_LENGTH ?? 0) === 3;
+        }, null, { timeout: 60_000 });
+
+
+        // Counter at 1/3, header chrome visible, prev disabled, next enabled.
+        await expect(page.locator('#w2-queue-header')).toBeVisible();
+        await expect(page.locator('#w2-modal-counter')).toHaveText('1/3');
+        await expect(page.locator('#w2-modal-prev')).toBeDisabled();
+        await expect(page.locator('#w2-modal-next')).toBeEnabled();
+        const firstName = await page.locator('#w2-modal-filename').textContent();
+        expect(firstName, 'filename header must show the first batch file').toMatch(/-cbc-1\.pdf$/);
+
+        // Next → 2/3.
+        await page.locator('#w2-modal-next').click();
+        await expect(page.locator('#w2-modal-counter')).toHaveText('2/3');
+        await expect(page.locator('#w2-modal-prev')).toBeEnabled();
+        await expect(page.locator('#w2-modal-next')).toBeEnabled();
+        await expect(page.locator('#w2-modal-filename')).toContainText('-cbc-2.pdf');
+
+        // Next → 3/3, next disabled.
+        await page.locator('#w2-modal-next').click();
+        await expect(page.locator('#w2-modal-counter')).toHaveText('3/3');
+        await expect(page.locator('#w2-modal-next')).toBeDisabled();
+        await expect(page.locator('#w2-modal-prev')).toBeEnabled();
+
+        // Prev twice → back to 1/3.
+        await page.locator('#w2-modal-prev').click();
+        await expect(page.locator('#w2-modal-counter')).toHaveText('2/3');
+        await page.locator('#w2-modal-prev').click();
+        await expect(page.locator('#w2-modal-counter')).toHaveText('1/3');
+        await expect(page.locator('#w2-modal-prev')).toBeDisabled();
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
+test('group-c: single-file upload keeps queue chrome hidden', async ({ page }) => {
+    const prefix = uniquePrefix();
+    await login(page);
+    await openPanel(page);
+
+    const [path] = writeFixtureBatch(prefix, 1);
+    try {
+        await page.setInputFiles('#w2-upload-input', path);
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 60_000 });
+        await page.waitForFunction(() => {
+            const w = window as unknown as { __W2_DEBUG_QUEUE_LENGTH?: number };
+            return (w.__W2_DEBUG_QUEUE_LENGTH ?? 0) === 1;
+        }, null, { timeout: 60_000 });
+        // With queueLength=1, the chrome row must be hidden.
+        await expect(page.locator('#w2-queue-header')).toBeHidden();
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
