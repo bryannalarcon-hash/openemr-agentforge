@@ -372,19 +372,32 @@ export function buildAnthropicPdfExtractor(deps: BuildAnthropicPdfExtractorDeps)
             const responseAny = response as unknown as {
                 content: Array<{ type: string; text?: string }>;
                 usage?: { input_tokens?: number; output_tokens?: number };
+                stop_reason?: string;
             };
             const textBlock = responseAny.content.find((b) => b.type === 'text');
             const rawText = stripJsonFence(textBlock?.text ?? '');
+            const tokensIn  = responseAny.usage?.input_tokens  ?? 0;
+            const tokensOut = responseAny.usage?.output_tokens ?? 0;
+            const truncated = responseAny.stop_reason === 'max_tokens';
 
             let parsed: unknown;
             try {
                 parsed = JSON.parse(rawText);
             } catch {
+                // The most common cause of unparseable output is
+                // stop_reason='max_tokens' — the model was cut off mid-JSON.
+                // Distinguish the two so callers (upload.php, smokes) get
+                // an actionable error instead of a generic
+                // "LLM returned non-JSON content".
+                const reason = truncated
+                    ? `LLM output truncated at max_tokens=${maxTokens} (raise EXTRACT_MAX_TOKENS for larger documents). `
+                      + `tokens_out=${tokensOut}.`
+                    : 'LLM returned non-JSON content';
                 return {
                     data: null,
-                    validationErrors: ['LLM returned non-JSON content'],
-                    tokensIn: responseAny.usage?.input_tokens ?? 0,
-                    tokensOut: responseAny.usage?.output_tokens ?? 0,
+                    validationErrors: [reason],
+                    tokensIn,
+                    tokensOut,
                 };
             }
 
@@ -399,8 +412,8 @@ export function buildAnthropicPdfExtractor(deps: BuildAnthropicPdfExtractorDeps)
             return {
                 data: parsed,
                 validationErrors: errors,
-                tokensIn: responseAny.usage?.input_tokens ?? 0,
-                tokensOut: responseAny.usage?.output_tokens ?? 0,
+                tokensIn,
+                tokensOut,
             };
         },
     };

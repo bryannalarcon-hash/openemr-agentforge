@@ -330,6 +330,10 @@ function w2_agent_extract_pdf(
             'detail'  => $detail,
             'http_status' => $resp['status'],
             'validation_errors' => $agentValidationErrors,
+            // Anthropic charges for input even when the model emits non-JSON.
+            // Surface the real spend so we don't undercount cost on failures.
+            'tokens_in'  => (int) ($data['data']['tokens_in']  ?? 0),
+            'tokens_out' => (int) ($data['data']['tokens_out'] ?? 0),
         ];
     }
     return [
@@ -342,6 +346,12 @@ function w2_agent_extract_pdf(
         'tier'              => is_string($data['data']['tier'] ?? null)
             ? (string) $data['data']['tier']
             : 'vlm',
+        // Token counts from the agent's /extract response. Surface them
+        // through upload.php so the per-call Anthropic spend is visible
+        // (and probes can compute cost). 0 when the stub fired or the
+        // upstream didn't supply usage.
+        'tokens_in'         => (int) ($data['data']['tokens_in']  ?? 0),
+        'tokens_out'        => (int) ($data['data']['tokens_out'] ?? 0),
     ];
 }
 

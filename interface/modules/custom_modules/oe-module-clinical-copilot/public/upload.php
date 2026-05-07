@@ -311,22 +311,38 @@ try {
             isset($extracted['ok']) && $extracted['ok'] === false
         ) {
             // Any non-415 extraction failure (agent_error, agent_unconfigured,
-            // no_auth_user, http 5xx). Previously we silently no-op'd the
-            // extraction_json update and the user saw a blank review form
-            // with no explanation. Now we surface a generic warning so the
-            // user can either retry or fall through to manual entry.
+            // no_auth_user, http 5xx, extraction_failed). Previously we silently
+            // no-op'd the extraction_json update and the user saw a blank review
+            // form with no explanation. Now we surface a warning. When
+            // agent_bridge supplied a specific detail (e.g. the model's
+            // "LLM returned non-JSON content" validation error), prefer that
+            // — it's the actual diagnostic info. Generic strings only as fallback.
             $reason = (string) ($extracted['reason'] ?? 'agent_error');
-            $detail = $reason === 'agent_unconfigured'
-                ? 'Agent service not configured (missing AGENT_HMAC_SECRET).'
-                : ($reason === 'no_auth_user'
-                    ? 'Could not resolve the active user; reload the page and retry.'
-                    : 'Automatic extraction failed for this file. You can still review and accept manually.');
+            $bridgeDetail = isset($extracted['detail']) && is_string($extracted['detail'])
+                ? trim($extracted['detail'])
+                : '';
+            if ($bridgeDetail !== '') {
+                $detail = $bridgeDetail;
+            } elseif ($reason === 'agent_unconfigured') {
+                $detail = 'Agent service not configured (missing AGENT_HMAC_SECRET).';
+            } elseif ($reason === 'no_auth_user') {
+                $detail = 'Could not resolve the active user; reload the page and retry.';
+            } else {
+                $detail = 'Automatic extraction failed for this file. You can still review and accept manually.';
+            }
             $extractMeta['warning'] = [
                 'kind'    => 'extraction_failed',
                 'reason'  => $reason,
                 'detail'  => $detail,
                 'http_status' => isset($extracted['http_status']) ? (int) $extracted['http_status'] : 0,
+                'validation_errors' => is_array($extracted['validation_errors'] ?? null)
+                    ? array_values(array_filter(array_map('strval', $extracted['validation_errors'])))
+                    : [],
             ];
+            // Even on failure, propagate any tokens the model already
+            // consumed — Anthropic charges for input on non-JSON output.
+            $extractMeta['tokens_in']  = (int) ($extracted['tokens_in']  ?? 0);
+            $extractMeta['tokens_out'] = (int) ($extracted['tokens_out'] ?? 0);
         } elseif (
             isset($extracted['ok']) && $extracted['ok'] === true
             && ($extracted['extraction_json'] ?? null) === null
@@ -359,6 +375,8 @@ try {
                 $extractMeta['ok'] = true;
                 $extractMeta['validation_errors'] = count($extracted['validation_errors'] ?? []);
                 $extractMeta['tier'] = $tier;
+                $extractMeta['tokens_in']  = (int) ($extracted['tokens_in']  ?? 0);
+                $extractMeta['tokens_out'] = (int) ($extracted['tokens_out'] ?? 0);
 
                 // Detect "valid-shape but empty" extractions that real
                 // Anthropic returns when it can't extract anything

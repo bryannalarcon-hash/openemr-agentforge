@@ -138,3 +138,64 @@ test('buildAnthropicPdfExtractor: empty bytes + no mime hint rejected gracefully
     assert.equal(result.error, 'unsupported_content_type');
     assert.equal(spy.calls.length, 0);
 });
+
+test('buildAnthropicPdfExtractor: stop_reason=max_tokens surfaces a truncation-specific validation error', async () => {
+    // Regression for the Kowalski CMP probe (2026-05-07): a full lab
+    // panel maxes out the response budget, gets cut off mid-JSON, and
+    // JSON.parse fails. Without the truncation detection the user sees
+    // a generic "LLM returned non-JSON content" — actionable cause is
+    // hidden. The extractor must recognize stop_reason='max_tokens'
+    // and surface a message that names the cap so operators know to
+    // raise EXTRACT_MAX_TOKENS.
+    const truncatingClient: AnthropicMessages = {
+        async create() {
+            return {
+                content: [{ type: 'text', text: '{"schema_version":"lab_pdf.v1","fields":[{"test_name":"Glu' }],
+                usage: { input_tokens: 2744, output_tokens: 2048 },
+                stop_reason: 'max_tokens',
+            } as unknown as Awaited<ReturnType<AnthropicMessages['create']>>;
+        },
+    };
+    const extractor = buildAnthropicPdfExtractor({
+        anthropic: truncatingClient, model: 'claude-haiku-4-5-20251001', maxTokens: 2048,
+    });
+    const result = await extractor.extract({
+        pdfBytes: new Uint8Array(MINIMAL_PDF),
+        documentId: 'd1', docType: 'lab_pdf',
+    });
+    assert.equal(result.data, null);
+    assert.equal(result.tokensIn, 2744);
+    assert.equal(result.tokensOut, 2048);
+    const detail = result.validationErrors[0] ?? '';
+    assert.match(detail, /truncated/i,
+        'truncation detail must say "truncated" so operators see the cause directly');
+    assert.match(detail, /max_tokens=2048/,
+        'detail must include the configured max_tokens so operators know which knob to turn');
+    assert.match(detail, /EXTRACT_MAX_TOKENS/,
+        'detail must reference the env var that controls this');
+});
+
+test('buildAnthropicPdfExtractor: non-JSON output without max_tokens stop falls back to generic error', async () => {
+    // When the model emits prose (no max_tokens cliff), the validation
+    // error should still say "LLM returned non-JSON content" — the
+    // truncation message would be misleading since the cap wasn't hit.
+    const proseClient: AnthropicMessages = {
+        async create() {
+            return {
+                content: [{ type: 'text', text: 'I am sorry, I cannot extract this document.' }],
+                usage: { input_tokens: 100, output_tokens: 12 },
+                stop_reason: 'end_turn',
+            } as unknown as Awaited<ReturnType<AnthropicMessages['create']>>;
+        },
+    };
+    const extractor = buildAnthropicPdfExtractor({
+        anthropic: proseClient, model: 'claude-haiku-4-5-20251001', maxTokens: 8192,
+    });
+    const result = await extractor.extract({
+        pdfBytes: new Uint8Array(MINIMAL_PDF),
+        documentId: 'd1', docType: 'lab_pdf',
+    });
+    assert.equal(result.data, null);
+    assert.equal(result.validationErrors[0], 'LLM returned non-JSON content',
+        'non-truncation parse failures should keep the generic message — truncation is the special case');
+});

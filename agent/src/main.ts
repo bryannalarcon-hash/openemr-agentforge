@@ -398,7 +398,15 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     // that handles PDF document blocks; fall back to the orchestrator
     // model if the operator overrides via EXTRACT_MODEL.
     model: process.env['EXTRACT_MODEL'] ?? 'claude-haiku-4-5-20251001',
-    maxTokens: parseInt(process.env['EXTRACT_MAX_TOKENS'] ?? '2048', 10),
+    // 8192 default. The previous 2048 was too tight for full lab panels
+    // (CMP, CBC w/ diff, lipid+glucose combos) — 14+ fields × ~150 tokens
+    // each saturates 2048, the model gets cut off mid-JSON, validators
+    // see "LLM returned non-JSON content" and the user gets a blank
+    // review form. Captured by the Kowalski CMP probe 2026-05-07:
+    // tokens_out=2048 (exactly the cap) → JSON parse fail. max_tokens is
+    // an upper bound, not a charge — normal-size docs still emit ~500-
+    // 2000 tokens and pay accordingly. Tunable via EXTRACT_MAX_TOKENS.
+    maxTokens: parseInt(process.env['EXTRACT_MAX_TOKENS'] ?? '8192', 10),
   });
   const stubExtractor: PdfExtractor = buildStubPdfExtractor();
   const pdfExtractor: PdfExtractor = forceStubExtractor ? stubExtractor : realExtractor;
