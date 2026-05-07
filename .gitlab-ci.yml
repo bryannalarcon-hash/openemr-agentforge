@@ -56,11 +56,12 @@ typecheck:
   <<: *agent_setup
   script:
     - npm run typecheck
+  # Spec Req 6 / HARD GATE — runs on every MR (eval-gate has
+  # needs: [unit-tests] which has needs: [typecheck], so all three
+  # stages must drop the `changes:` filter or the gate is skipped on
+  # PHP-only MRs). See eval-gate stage below for the full rationale.
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - agent/**/*
-        - .gitlab-ci.yml
     - if: $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "main"
 
 unit-tests:
@@ -69,11 +70,9 @@ unit-tests:
   script:
     - npm test
   needs: [typecheck]
+  # Spec Req 6 / HARD GATE — see typecheck stage above.
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - agent/**/*
-        - .gitlab-ci.yml
     - if: $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "main"
 
 eval-gate:
@@ -87,9 +86,15 @@ eval-gate:
       - agent/tests/eval/gate/report.json
     expire_in: 30 days
   needs: [unit-tests]
+  # Spec Req 6 / HARD GATE — eval-gate runs on EVERY merge request, not
+  # just MRs that touch agent/** or .gitlab-ci.yml. A PHP-only MR used
+  # to skip the gate entirely (empty pipeline → "Pipelines must succeed"
+  # trivially passed), shipping a hypothetical PHP-side regression
+  # unblocked. Dropping the `changes:` filter costs ~3-5 min of CI per
+  # PHP-only MR (eval cases re-run with the same committed traces;
+  # rubric outcomes don't actually change because no agent code
+  # changed); the trade-off is acceptable for the spec contract.
+  # Pinned by tests/unit/ci/eval-gate-runs-on-every-mr.test.ts.
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - agent/**/*
-        - .gitlab-ci.yml
     - if: $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "main"
