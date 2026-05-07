@@ -26,11 +26,18 @@ const PROMPT_BY_DOC_TYPE: Record<ExtractionDocType, string> = {
         'output one entry in `fields[]`. Only output what you can see; never invent values.',
         'Each field MUST include `citation` with `bbox` (the bounding box of the row in',
         'image coordinates) and `quote_or_value` (the verbatim text you read).',
+        'Each field MUST also include `reference_range_low` AND `reference_range_high`',
+        '(W2 spec §2). When the document prints a numeric range emit those numbers;',
+        'when the test is qualitative or no range is printed, emit `null` for both —',
+        'do NOT omit the keys and do NOT fabricate numbers.',
     ].join('\n'),
     intake_form: [
         'You are extracting a patient intake form. Output demographics, the chief concern,',
         'current medications, allergies, and family history. Skip anything you cannot read.',
         'The `citation` field on the result references the form section as a whole.',
+        'Always include `family_history` (W2 spec §2). Copy any printed text verbatim;',
+        'when the section is blank, missing, or the patient declined, emit `""` —',
+        'do NOT omit the key and do NOT fabricate relatives.',
     ].join('\n'),
     medication_list: [
         'You are extracting a patient-supplied medication list. Output one entry in',
