@@ -152,7 +152,7 @@ test('schemaForDocType + validatorForDocType: dispatch correctly', () => {
 // =============================================================================
 
 test('lab_pdf schema (Spec Req 2 — Gap #1): required[] includes reference_range_low and reference_range_high', () => {
-    const fieldsItems = (labPdfSchema as { properties: { fields: { items: { required: readonly string[] } } } })
+    const fieldsItems = (labPdfSchema as unknown as { properties: { fields: { items: { required: readonly string[] } } } })
         .properties.fields.items;
     assert.ok(Array.isArray(fieldsItems.required),
         'lab_pdf fields.items.required must be an array');
@@ -220,7 +220,7 @@ test('lab_pdf schema (Spec Req 2 — Gap #1): null is the explicit "no range" va
 });
 
 test('intake_form schema (Spec Req 2 — Gap #2): required[] includes family_history', () => {
-    const required = (intakeFormSchema as { required: readonly string[] }).required;
+    const required = (intakeFormSchema as unknown as { required: readonly string[] }).required;
     assert.ok(Array.isArray(required), 'intake_form schema.required must be an array');
     assert.ok(required.includes('family_history'),
         'spec lists "family history" as required → family_history must be in required[]');
