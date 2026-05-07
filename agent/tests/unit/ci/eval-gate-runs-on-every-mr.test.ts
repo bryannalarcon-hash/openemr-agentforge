@@ -104,6 +104,25 @@ function extractRulesBlock(jobBody: string): string {
     return out.join('\n');
 }
 
+test('Spec Req 6 / HARD GATE: GitHub workflow has no `paths:` filter on pull_request / push', () => {
+    // Companion to the GitLab CI assertion below. The repo also ships
+    // .github/workflows/agent-eval.yml (kept for portability if a
+    // downstream fork runs on GitHub instead of GitLab). The spec hole
+    // would reopen there — a PHP-only PR with `paths: [agent/**, …]`
+    // doesn't trigger the workflow, so the eval-gate doesn't fire.
+    // Drop the `paths:` arrays under both `pull_request:` and `push:`
+    // so every PR / mainline push runs the gate.
+    const ghPath = join(REPO_ROOT, '.github', 'workflows', 'agent-eval.yml');
+    const text = readFileSync(ghPath, 'utf8');
+    // The `paths:` keys are 4-space-indented children of pull_request
+    // / push (which are 2-space-indented under `on:`). Match either.
+    const hasPathsFilter = /^\s{4}paths:\s*$/m.test(text);
+    assert.equal(hasPathsFilter, false,
+        '.github/workflows/agent-eval.yml must NOT carry a `paths:` filter '
+        + 'under pull_request or push triggers — see .gitlab-ci.yml for the '
+        + 'rationale (HARD GATE must fire on PHP-only PRs too).');
+});
+
 test('Spec Req 6 / HARD GATE: eval-gate stage runs on every merge request', () => {
     const jobs = readJobs();
     const evalGate = jobs.find((j) => j.name === 'eval-gate');
