@@ -1909,21 +1909,22 @@ document.getElementById('w2-upload-input')?.addEventListener('change', async (e)
   const input = /** @type {HTMLInputElement} */ (e.target);
   const files = input.files ? Array.from(input.files) : [];
   if (files.length === 0) return;
-  // Reset the queue for this batch — paperclip currently picks one
-  // file at a time but we treat it uniformly with drag-drop so
-  // multi-file picker support drops in cleanly later.
+  // Reset the queue for this batch — paperclip with `multiple` picks
+  // N files at once and we treat them uniformly with drag-drop.
   uploadQueue = [];
   queueIndex = 0;
-  try {
-    for (const f of files) {
-      // eslint-disable-next-line no-await-in-loop
-      await w2.uploadFile(f);
+  // Parallelize via Promise.allSettled. Per-PDF latency is the
+  // VLM call; running them concurrently is the obvious win and
+  // matches Plan §6 Group C's "After all settle" design.
+  const results = await Promise.allSettled(files.map((f) => w2.uploadFile(f)));
+  for (const r of results) {
+    if (r.status === 'rejected') {
+      console.error('[w2-upload] uploadFile rejected:', r.reason);
     }
-  } catch (err) {
-    console.error('[w2-upload] uploadFile threw:', err && err.message ? err.message : err);
   }
   input.value = ''; // allow re-upload of the same file
   if (uploadQueue.length > 0) {
+    uploadQueue.sort((a, b) => a.pendingId - b.pendingId);
     queueIndex = 0;
     w2.openQueueModal();
   }
@@ -2096,15 +2097,26 @@ w2.uploadFile = async function uploadFile(file) {
       return;
     }
     if (json.status === 'ok' && json.data && json.data.pending_id) {
-      // Surface unsupported-content-type warnings as a toast BEFORE
-      // opening the modal. The upload itself succeeded (row exists,
-      // file is in the documents tree), but the VLM declined the bytes
-      // — the user should know the modal will be empty.
+      // Surface extraction warnings as a toast BEFORE opening the
+      // modal. The upload itself succeeded (row exists, file is in
+      // the documents tree), but the agent's extraction either
+      // declined the bytes or failed — the user should know the
+      // modal will be empty for that document.
       const w = json.data.extract && json.data.extract.warning;
       if (w && w.kind === 'unsupported_content_type') {
         showErrorToast(
           `Heads up: ${w.detail || 'this file type is not yet supported for automatic extraction.'} ` +
           'You can still review and accept the document, but the fields will be empty.'
+        );
+      } else if (w && w.kind === 'extraction_failed') {
+        // Per-file extraction failure (agent_error, network 5xx, etc.).
+        // Without this toast the user just saw an empty form and
+        // assumed the file was fine. Include the filename so a
+        // multi-file batch makes it clear WHICH file failed.
+        const fileName = String(file.name || json.data.name || 'this file');
+        showErrorToast(
+          `Extraction failed for “${fileName}”: ${w.detail || 'agent error'}. ` +
+          'The file is uploaded — you can review and edit fields manually.'
         );
       }
       // Group D file-level dup: when the same bytes already exist on
@@ -2202,16 +2214,17 @@ w2.uploadFile = async function uploadFile(file) {
     // header with `1/N` instead of N modals fighting for focus.
     uploadQueue = [];
     queueIndex = 0;
-    for (const f of files) {
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        await w2.uploadFile(f);
-      } catch (_) {
-        // Failed uploads (per Δ4 / 403 abort / network) skip the queue;
-        // the user already saw a toast in uploadFile's error path.
-      }
-    }
+    // Parallelize via Promise.allSettled — each upload is independent
+    // and the per-PDF VLM call is the dominant latency. Sequential
+    // for…of made a 3-file batch take 3× as long as a 1-file upload
+    // for no good reason. allSettled means a single failure (network,
+    // 403, unsupported content-type) doesn't drop the rest. Per-file
+    // toasts inside uploadFile already surface errors.
+    await Promise.allSettled(files.map((f) => w2.uploadFile(f)));
     if (uploadQueue.length > 0) {
+      // Sort the queue by pendingId so the user sees uploads in upload
+      // order regardless of which extraction completed first.
+      uploadQueue.sort((a, b) => a.pendingId - b.pendingId);
       queueIndex = 0;
       w2.openQueueModal();
     }
@@ -2272,11 +2285,25 @@ window.addEventListener('message', (event) => {
       renderAttachedDocCard({ documentId: docId, docType, documentUrl: docUrl, name: docName });
     }
   }
-  // Plan §6 Group C: when the queue still has unreviewed items, advance
-  // to the next instead of closing. The iframe.src swap discards any
-  // unsaved edits in the prior doc per D3.
-  if (uploadQueue.length > 0 && queueIndex < uploadQueue.length - 1) {
-    w2.queueNext();
+  // Plan §6 Group C — process-and-remove. Once the user has accepted /
+  // attached / denied the current doc, drop it from the queue so the
+  // remaining (unprocessed) docs slide into view. Closing the modal
+  // only happens when the queue is empty.
+  //
+  // Splice semantics: queue=[A,B,C], queueIndex=0, click accept_db on A
+  // → queue becomes [B,C] and queueIndex stays 0 (now points at B).
+  // queue=[A,B,C], queueIndex=2, click accept_db on C → queue becomes
+  // [A,B] and queueIndex must shrink to 1 (now points at B). Generally:
+  // after splice, queueIndex = min(queueIndex, queue.length - 1).
+  if (uploadQueue.length > 0) {
+    const removed = uploadQueue.splice(queueIndex, 1);
+    if (uploadQueue.length === 0) {
+      w2.closeModal();
+    } else {
+      if (queueIndex >= uploadQueue.length) queueIndex = uploadQueue.length - 1;
+      w2.openQueueModal();
+    }
+    void removed; // for future logging hooks
   } else {
     w2.closeModal();
   }

@@ -53,6 +53,21 @@ const PANEL_CSS = readFileSync(
     'utf8',
 );
 
+const REVIEW_JS = readFileSync(
+    join(
+        process.cwd(),
+        '..',
+        'interface',
+        'modules',
+        'custom_modules',
+        'oe-module-clinical-copilot',
+        'public',
+        'review',
+        'review.js',
+    ),
+    'utf8',
+);
+
 test('panel.js: renderCitationChips branches on citation.verified === true', () => {
     assert.match(PANEL_JS, /verified === true/);
     assert.match(PANEL_JS, /w3-cite-chip--verified/);
@@ -139,6 +154,44 @@ test('panel.js: chat-send body forwards `name` on attached docs', () => {
     // in each attachedDocs[] entry so chat.ts → citation_finder can
     // populate source_doc_name on document citations.
     assert.match(PANEL_JS, /attachedDocs[\s\S]{0,400}name:/);
+});
+
+test('review.js: header prefers boot.document_name over doc_type', () => {
+    // Group C follow-up: the modal header used to read "Review: lab_pdf"
+    // (internal doc-type identifier). Now it should read the uploaded
+    // filename, e.g. "Review: p01-chen-lipid-panel.pdf". Falls back to
+    // doc_type when document_name is absent (legacy boot payloads).
+    assert.match(REVIEW_JS, /boot\.document_name \|\| boot\.doc_type/);
+    // The full filename also goes into title= for hover tooltip.
+    assert.match(REVIEW_JS, /heading\.title = boot\.document_name/);
+});
+
+test('panel.js: w2-review-outcome handler removes processed doc from queue', () => {
+    // Regression: clicking accept_db on doc 1 of N used to close the
+    // entire modal. The handler must splice the current entry out and
+    // re-open the modal at the same index (now pointing at what used
+    // to be the next doc). Closing only happens when the queue empties.
+    assert.match(PANEL_JS, /uploadQueue\.splice\(queueIndex, 1\)/,
+        'process-and-remove: must splice the current entry out of the queue');
+    // The fallback path (queue is already empty) still closes.
+    assert.match(PANEL_JS, /if \(uploadQueue\.length === 0\) \{[\s\S]*?w2\.closeModal\(\);/,
+        'after splice: when queue is empty, closeModal');
+});
+
+test('panel.js: extraction_failed warning surfaces a per-file toast', () => {
+    // Group C follow-up: when upload.php's response carries
+    // extract.warning.kind='extraction_failed', the user must see a
+    // toast naming the file. Without this the user just saw an empty
+    // form with no explanation in a multi-file batch.
+    assert.match(PANEL_JS, /extraction_failed/);
+    assert.match(PANEL_JS, /Extraction failed for/);
+});
+
+test('panel.js: multi-file batch uploads in parallel via Promise.allSettled', () => {
+    // Sequential for…of made a 3-file batch take 3× as long as a
+    // 1-file upload because each uploadFile included a synchronous
+    // VLM round-trip. Plan §6 Group C calls for Promise.allSettled.
+    assert.match(PANEL_JS, /Promise\.allSettled\(files\.map\(/);
 });
 
 test('panel.js: final-event handler guards against empty-after-render bubble', () => {

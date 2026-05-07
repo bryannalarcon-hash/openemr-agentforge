@@ -169,6 +169,78 @@ test('group-c: 3-file batch opens one modal with 1/3 counter and working arrows'
     }
 });
 
+test('group-c: processing a doc removes it from the queue (does not close the modal)', async ({ page }) => {
+    // Regression for: "Clicking accept_db on doc 1 of 3 closed the
+    // entire modal even though docs 2 and 3 hadn't been processed."
+    // The handler for w2-review-outcome should splice the current
+    // queue entry out, then re-open the modal at the same index
+    // (now pointing at what used to be the next doc). Closing only
+    // happens when the queue empties.
+    const prefix = uniquePrefix();
+    await login(page);
+    await openPanel(page);
+
+    const paths = writeFixtureBatch(prefix, 3);
+    try {
+        await page.setInputFiles('#w2-upload-input', paths);
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 60_000 });
+        await page.waitForFunction(() => {
+            const w = window as unknown as { __W2_DEBUG_QUEUE_LENGTH?: number };
+            return (w.__W2_DEBUG_QUEUE_LENGTH ?? 0) === 3;
+        }, null, { timeout: 60_000 });
+
+        await expect(page.locator('#w2-modal-counter')).toHaveText('1/3');
+
+        // Synthesize an accept_session outcome for the current doc.
+        // Going through the iframe's actual accept button is brittle
+        // (depends on review.js render timing); the postMessage is the
+        // public seam panel.js consumes, so dispatch it directly.
+        await page.evaluate(() => {
+            window.postMessage({
+                type: 'w2-review-outcome',
+                action: 'accept_session',
+                pending_id: 0, document_id: '', document_url: '',
+                document_name: '', doc_type: 'lab_pdf',
+                conversation_id: '', status: 200, body: '{}',
+            }, '*');
+        });
+
+        // Modal must STILL be open and counter must now read 1/2 (the
+        // first doc was spliced out; what was 2/3 is now 1/2).
+        await expect(page.locator('#w2-review-modal')).not.toBeHidden();
+        await expect(page.locator('#w2-modal-counter')).toHaveText('1/2');
+
+        // Process again → 1/1 (single-doc queue, chrome stays since
+        // queueLength > 1 just stopped being true; chrome is now
+        // hidden but the iframe is still showing the last doc).
+        await page.evaluate(() => {
+            window.postMessage({
+                type: 'w2-review-outcome',
+                action: 'deny',
+                pending_id: 0, document_id: '', document_url: '',
+                document_name: '', doc_type: 'lab_pdf',
+                conversation_id: '', status: 200, body: '{}',
+            }, '*');
+        });
+        await expect(page.locator('#w2-review-modal')).not.toBeHidden();
+        await expect(page.locator('#w2-queue-header')).toBeHidden();
+
+        // Process the last → modal must close.
+        await page.evaluate(() => {
+            window.postMessage({
+                type: 'w2-review-outcome',
+                action: 'accept_db',
+                pending_id: 0, document_id: '', document_url: '',
+                document_name: '', doc_type: 'lab_pdf',
+                conversation_id: '', status: 200, body: '{}',
+            }, '*');
+        });
+        await expect(page.locator('#w2-review-modal')).toBeHidden();
+    } finally {
+        await cleanupByPrefix(page, prefix);
+    }
+});
+
 test('group-c: single-file upload keeps queue chrome hidden', async ({ page }) => {
     const prefix = uniquePrefix();
     await login(page);

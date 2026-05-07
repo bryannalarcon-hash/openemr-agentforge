@@ -308,6 +308,26 @@ try {
                 'detected'=> (string) ($extracted['detected'] ?? ''),
             ];
         } elseif (
+            isset($extracted['ok']) && $extracted['ok'] === false
+        ) {
+            // Any non-415 extraction failure (agent_error, agent_unconfigured,
+            // no_auth_user, http 5xx). Previously we silently no-op'd the
+            // extraction_json update and the user saw a blank review form
+            // with no explanation. Now we surface a generic warning so the
+            // user can either retry or fall through to manual entry.
+            $reason = (string) ($extracted['reason'] ?? 'agent_error');
+            $detail = $reason === 'agent_unconfigured'
+                ? 'Agent service not configured (missing AGENT_HMAC_SECRET).'
+                : ($reason === 'no_auth_user'
+                    ? 'Could not resolve the active user; reload the page and retry.'
+                    : 'Automatic extraction failed for this file. You can still review and accept manually.');
+            $extractMeta['warning'] = [
+                'kind'    => 'extraction_failed',
+                'reason'  => $reason,
+                'detail'  => $detail,
+                'http_status' => isset($extracted['http_status']) ? (int) $extracted['http_status'] : 0,
+            ];
+        } elseif (
             isset($extracted['ok']) && $extracted['ok'] === true
             && ($extracted['extraction_json'] ?? null) !== null
         ) {

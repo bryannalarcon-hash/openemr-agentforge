@@ -294,7 +294,13 @@ function render() {
     const right = document.createElement('section');
     right.className = 'pane right';
     const heading = document.createElement('h2');
-    heading.textContent = `Review: ${boot.doc_type || 'document'}`;
+    // Prefer the uploaded filename — that's the artifact the user
+    // recognizes. Fall back to doc_type then to 'document' for
+    // backward compatibility with older boot payloads that didn't
+    // carry document_name.
+    const headingText = boot.document_name || boot.doc_type || 'document';
+    heading.textContent = `Review: ${headingText}`;
+    if (boot.document_name) heading.title = boot.document_name; // full name on hover
     right.appendChild(heading);
 
     // Fall back to an empty template when there's no extraction yet —
