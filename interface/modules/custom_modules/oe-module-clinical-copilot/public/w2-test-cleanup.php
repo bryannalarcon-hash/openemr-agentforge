@@ -143,6 +143,7 @@ try {
     $procedureResultsDeleted = 0;
     $procedureReportsDeleted = 0;
     $procedureOrdersDeleted  = 0;
+    $listsDeleted = 0;
 
     if (!empty($docIds)) {
         $placeholders = implode(',', array_fill(0, count($docIds), '?'));
@@ -192,6 +193,23 @@ try {
             sqlStatementThrowException(
                 "DELETE FROM procedure_order WHERE procedure_order_id IN ({$oPh})",
                 $orderIds,
+            );
+        }
+
+        // Group E intake_form accept_db writes rows into `lists` with a
+        // W2_PROVENANCE marker on `comments` carrying the source_doc_id.
+        // Match by LIKE on the JSON-encoded source_doc_id to clean up
+        // medications + allergies that this test landed.
+        foreach ($intDocIds as $docIdInt) {
+            $needle = '%W2_PROVENANCE:%"source_doc_id":"' . (string) $docIdInt . '"%';
+            $cnt = sqlQuery(
+                'SELECT COUNT(*) AS n FROM `lists` WHERE `comments` LIKE ?',
+                [$needle],
+            );
+            $listsDeleted += (int) ($cnt['n'] ?? 0);
+            sqlStatementThrowException(
+                'DELETE FROM `lists` WHERE `comments` LIKE ?',
+                [$needle],
             );
         }
 
@@ -256,6 +274,7 @@ try {
             'procedure_result' => $procedureResultsDeleted,
             'procedure_report' => $procedureReportsDeleted,
             'procedure_order'  => $procedureOrdersDeleted,
+            'lists'            => $listsDeleted,
         ],
         'matched_doc_ids' => $docIds,
         'patient_ids_by_doc_id' => $patientIdsByDocId,

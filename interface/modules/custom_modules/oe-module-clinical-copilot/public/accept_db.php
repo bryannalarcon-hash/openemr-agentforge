@@ -188,6 +188,140 @@ function w2_accept_db_lab_pdf(int $patientId, string $documentId, array $extract
 }
 
 /**
+ * Write an intake_form extraction into OpenEMR clinical tables.
+ *
+ *  - demographics → UPDATE patient_data (non-empty fields only; never
+ *    blank an existing value with an empty extracted one).
+ *  - current_medications[] → INSERT into `lists` with type='medication'.
+ *  - allergies[] → INSERT into `lists` with type='allergy'.
+ *
+ * Each lists row carries the W2_PROVENANCE marker on `comments` so the
+ * chart UI can render a "view source" affordance.
+ *
+ * @param array<string, mixed> $extraction The (possibly edited) intake_form JSON.
+ * @return array{
+ *     ok: bool,
+ *     reason?: string,
+ *     demographics_updated?: int,
+ *     medication_ids?: array<int, int>,
+ *     allergy_ids?: array<int, int>,
+ * }
+ */
+function w2_accept_db_intake_form(int $patientId, string $documentId, array $extraction): array
+{
+    if ($patientId <= 0) {
+        return ['ok' => false, 'reason' => 'invalid_patient_id'];
+    }
+
+    // 1. Demographics — UPDATE only non-empty fields. Per Plan §3
+    //    "Demographics are NEVER flagged as duplicates — upsert
+    //    semantics; merge non-empty fields only (don't blank existing
+    //    values)."
+    $demo = is_array($extraction['demographics'] ?? null) ? $extraction['demographics'] : [];
+    $citationDemo = is_array($extraction['citation'] ?? null) ? $extraction['citation'] : [];
+    $demoUpdated = 0;
+    if ($demo !== []) {
+        $sets = [];
+        $binds = [];
+        // name → fname / mname / lname (whitespace split, last = lname).
+        $name = trim((string) ($demo['name'] ?? ''));
+        if ($name !== '') {
+            $parts = preg_split('/\s+/', $name) ?: [];
+            $lname = (string) array_pop($parts);
+            $fname = (string) (array_shift($parts) ?? '');
+            $mname = (string) (count($parts) > 0 ? implode(' ', $parts) : '');
+            if ($fname !== '') { $sets[] = '`fname` = ?';  $binds[] = $fname; }
+            if ($mname !== '') { $sets[] = '`mname` = ?';  $binds[] = $mname; }
+            if ($lname !== '') { $sets[] = '`lname` = ?';  $binds[] = $lname; }
+        }
+        $dob = trim((string) ($demo['dob'] ?? ''));
+        if ($dob !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dob)) {
+            $sets[] = '`DOB` = ?';
+            $binds[] = $dob;
+        }
+        $sex = trim((string) ($demo['sex'] ?? ''));
+        if ($sex !== '') {
+            $sets[] = '`sex` = ?';
+            $binds[] = ucfirst(strtolower($sex));
+        }
+        if (count($sets) > 0) {
+            $binds[] = $patientId;
+            sqlStatementThrowException(
+                'UPDATE `patient_data` SET ' . implode(', ', $sets) . ' WHERE `pid` = ?',
+                $binds,
+            );
+            $demoUpdated = count($sets);
+        }
+    }
+
+    // 2. Medications — INSERT one row per current_medications entry.
+    //    Title is the medication name. Dose / frequency go into
+    //    extrainfo as a single line so they're surfaced in OpenEMR's
+    //    medication list view without schema changes.
+    $medications = is_array($extraction['current_medications'] ?? null) ? $extraction['current_medications'] : [];
+    $medicationIds = [];
+    foreach ($medications as $med) {
+        if (!is_array($med)) continue;
+        $title = trim((string) ($med['name'] ?? ''));
+        if ($title === '') continue;
+        $dose = trim((string) ($med['dose'] ?? ''));
+        $freq = trim((string) ($med['frequency'] ?? ''));
+        $extra = trim($dose . ($freq !== '' ? ' ' . $freq : ''));
+        sqlStatementThrowException(
+            'INSERT INTO `lists` '
+            . '  (`pid`, `type`, `subtype`, `title`, `extrainfo`, `comments`, `activity`, `date`, `user`, `outcome`, `reinjury_id`) '
+            . 'VALUES (?, ?, ?, ?, ?, ?, 1, NOW(), ?, 0, 0)',
+            [
+                $patientId,
+                'medication',
+                '',
+                $title,
+                $extra,
+                w2_provenance_marker($citationDemo, $documentId),
+                (string) ($_SESSION['authUser'] ?? ''),
+            ],
+        );
+        $row = sqlQuery('SELECT LAST_INSERT_ID() AS id');
+        $medicationIds[] = (int) ($row['id'] ?? 0);
+    }
+
+    // 3. Allergies — same pattern; title is the substance.
+    $allergies = is_array($extraction['allergies'] ?? null) ? $extraction['allergies'] : [];
+    $allergyIds = [];
+    foreach ($allergies as $allergy) {
+        if (!is_array($allergy)) continue;
+        $title = trim((string) ($allergy['substance'] ?? ''));
+        if ($title === '') continue;
+        $reaction = trim((string) ($allergy['reaction'] ?? ''));
+        $severity = trim((string) ($allergy['severity'] ?? ''));
+        $extra = trim($reaction . ($severity !== '' ? ' (' . $severity . ')' : ''));
+        sqlStatementThrowException(
+            'INSERT INTO `lists` '
+            . '  (`pid`, `type`, `subtype`, `title`, `extrainfo`, `comments`, `activity`, `date`, `user`, `outcome`, `reinjury_id`) '
+            . 'VALUES (?, ?, ?, ?, ?, ?, 1, NOW(), ?, 0, 0)',
+            [
+                $patientId,
+                'allergy',
+                '',
+                $title,
+                $extra,
+                w2_provenance_marker($citationDemo, $documentId),
+                (string) ($_SESSION['authUser'] ?? ''),
+            ],
+        );
+        $row = sqlQuery('SELECT LAST_INSERT_ID() AS id');
+        $allergyIds[] = (int) ($row['id'] ?? 0);
+    }
+
+    return [
+        'ok'                   => true,
+        'demographics_updated' => $demoUpdated,
+        'medication_ids'       => $medicationIds,
+        'allergy_ids'          => $allergyIds,
+    ];
+}
+
+/**
  * Dispatcher for accept_db writes. Returns the per-doc-type result
  * unchanged so the caller (review.php) can include it in the JSON
  * response and tests can assert on the inserted ids.
@@ -200,10 +334,10 @@ function w2_accept_db_dispatch(string $docType, int $patientId, string $document
     if ($docType === 'lab_pdf') {
         return w2_accept_db_lab_pdf($patientId, $documentId, $extraction);
     }
-    // intake_form / medication_list: scoped TODO. Returning a
-    // structured "not_implemented" response keeps the UI flow honest
-    // — the user gets a "feature not yet wired" toast instead of a
-    // silent success.
+    if ($docType === 'intake_form') {
+        return w2_accept_db_intake_form($patientId, $documentId, $extraction);
+    }
+    // medication_list: scoped TODO (out of scope for v1 — Plan §10).
     return [
         'ok'      => false,
         'reason'  => 'not_implemented',

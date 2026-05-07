@@ -231,20 +231,18 @@ test('accept_db: lab_pdf writes procedure_order/report/result with provenance', 
         'cleanup must delete ≥ 1 procedure_order row').toBeGreaterThanOrEqual(1);
 });
 
-test('accept_db: intake_form returns not_implemented (scoped)', async ({ page }) => {
-    const dir = screenshotDir('accept-db-intake-todo');
+test('accept_db: medication_list returns not_implemented (scoped)', async ({ page }) => {
+    // medication_list accept_db remains out-of-scope for v1 (Plan §10).
+    // intake_form's writer landed in Group E and is covered by
+    // tests/smoke/w2-intake-accept-db.smoke.ts.
+    const dir = screenshotDir('accept-db-medlist-todo');
     const prefix = uniquePrefix();
 
     await login(page);
     await openPanel(page);
-    const fixturePath = writeFixturePdf(`${prefix}-intake.pdf`);
+    void writeFixturePdf(`${prefix}-medlist.pdf`);
 
     try {
-        // Override the doc_type via panel.js's drop handler — the upload
-        // form picker isn't exposed in the panel UI; we set it client-
-        // side. The simplest approach: call upload.php directly with
-        // doc_type=intake_form, then open the review modal. We bypass
-        // the file picker for this scoped test.
         const csrf = await page.evaluate(() => {
             const w = window as unknown as { __COPILOT_CSRF_TOKEN__?: string };
             return w.__COPILOT_CSRF_TOKEN__ ?? '';
@@ -261,8 +259,8 @@ test('accept_db: intake_form returns not_implemented (scoped)', async ({ page })
                 multipart: {
                     csrf_token_form: csrf,
                     patient_id: String(SEED_PATIENT_PID),
-                    doc_type: 'intake_form',
-                    file: { name: `${prefix}-intake.pdf`, mimeType: 'application/pdf', buffer: buf },
+                    doc_type: 'medication_list',
+                    file: { name: `${prefix}-medlist.pdf`, mimeType: 'application/pdf', buffer: buf },
                 },
             },
         );
@@ -274,8 +272,6 @@ test('accept_db: intake_form returns not_implemented (scoped)', async ({ page })
         const pendingId = uploadJson.data?.pending_id;
         expect(pendingId, 'pending_id must be present').toBeTruthy();
 
-        // Submit accept_db directly (bypassing the modal) to verify
-        // the dispatcher returns the not_implemented marker.
         const submitResp = await page.request.post(
             '/interface/modules/custom_modules/oe-module-clinical-copilot/public/review.php?submit=1',
             {
@@ -291,13 +287,12 @@ test('accept_db: intake_form returns not_implemented (scoped)', async ({ page })
         };
         expect(submitJson.status).toBe('ok');
         expect(submitJson.accept_db?.ok,
-            'intake_form must NOT silently report ok=true').toBe(false);
+            'medication_list must NOT silently report ok=true').toBe(false);
         expect(submitJson.accept_db?.reason,
-            'intake_form must signal not_implemented').toBe('not_implemented');
+            'medication_list must signal not_implemented').toBe('not_implemented');
     } finally {
         await cleanupByPrefix(page, prefix);
     }
 
-    // No screenshot needed — this path doesn't open the modal.
     void dir;
 });
