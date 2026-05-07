@@ -407,6 +407,11 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     // an upper bound, not a charge — normal-size docs still emit ~500-
     // 2000 tokens and pay accordingly. Tunable via EXTRACT_MAX_TOKENS.
     maxTokens: parseInt(process.env['EXTRACT_MAX_TOKENS'] ?? '8192', 10),
+    // Surface each Anthropic.create call as a leaf 'extract.vlm-call'
+    // generation in Langfuse so the trace shows the function calling
+    // the VLM (model, tokens, stop_reason, latency) under the route
+    // span — not just the bare /extract HTTP shell.
+    tracer,
   });
   const stubExtractor: PdfExtractor = buildStubPdfExtractor();
   const pdfExtractor: PdfExtractor = forceStubExtractor ? stubExtractor : realExtractor;
