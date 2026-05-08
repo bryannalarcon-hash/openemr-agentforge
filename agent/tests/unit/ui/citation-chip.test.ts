@@ -216,3 +216,77 @@ test('panel.js: final-event handler guards against empty-after-render bubble', (
         'panel.js must surface a fallback when the bubble would be blank',
     );
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Bug fixes 2026-05-07 — codegen surfaced two real-traffic regressions:
+//
+//   1. Clicking a citation chip whose source_type='document' produced
+//      "Internal Server Error" from controller.php?document&retrieve. The
+//      URL only carried document_id; OpenEMR's controller needs patient_id
+//      + the disposition flags review.php sets (as_file=false,
+//      original_file=true, disable_exit=false, show_original=true).
+//
+//   2. The chip label rendered as the bare integer document_id (e.g.
+//      "3029 ✓") instead of the uploaded filename when the LLM emitted a
+//      citation without source_doc_name set. The agent-side backfill in
+//      citation_finder runs first, but on real-Anthropic traffic the
+//      model sometimes omits source_doc_name even when prompted, leaving
+//      the chip falling all the way through to the resourceId fallback.
+//      Defense-in-depth: panel.js itself can recover the filename from
+//      conversationAttachedDocs (which DOES have it, set by the upload
+//      response handler) — the chip never needs to display a raw id.
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('panel.js: openCitationInDocModal document branch URL includes patient_id (bug fix)', () => {
+    // Find the document branch of openCitationInDocModal — the block that
+    // builds the controller.php?document&retrieve URL.
+    const docBranchMatch = /controller\.php\?document&retrieve[^`]*/.exec(PANEL_JS);
+    assert.ok(docBranchMatch,
+        'openCitationInDocModal must build a controller.php?document&retrieve URL');
+    const url = docBranchMatch[0];
+    assert.match(url, /patient_id=/,
+        'document URL must include `patient_id` query param. Without it OpenEMR\'s '
+        + 'controller.php returns 500 — see review.php which builds the same URL '
+        + 'with patient_id + 4 disposition flags. Codegen 2026-05-07 captured the '
+        + '"Internal Server Error (ref: 041a9060a23c3b84)" the missing param produces.');
+    // The 4 disposition flags review.php sets — they keep the embed inline
+    // and prevent OpenEMR from sending Content-Disposition: attachment
+    // (which makes some browsers handle the doc as a download).
+    assert.match(url, /as_file=false/, 'must include as_file=false (else browser may download instead of embed)');
+    assert.match(url, /original_file=true/, 'must include original_file=true');
+});
+
+test('panel.js: chip label falls back to conversationAttachedDocs.name when source_doc_name missing (bug fix)', () => {
+    // The chip-label decision block for source_type='document' must
+    // consult conversationAttachedDocs as the authoritative source of
+    // filename, not just c.source_doc_name. The map is populated by the
+    // upload-response handler with the original filename for every
+    // doc in the conversation; the chip's resourceId is the documentId
+    // the LLM was instructed to use. They line up — when the agent's
+    // backfill misses, the panel-side lookup must catch it.
+    //
+    // Locate the document chip-label branch, then assert it references
+    // conversationAttachedDocs INSIDE the same block (not just elsewhere
+    // in the file — the chip-card path also reads from the map).
+    const docLabelBlock = /if \(st === 'document'\) \{[\s\S]*?\}\s*else if \(st === 'guideline'\)/.exec(PANEL_JS);
+    assert.ok(docLabelBlock, 'document chip-label branch must exist');
+    assert.match(docLabelBlock[0], /conversationAttachedDocs/,
+        'chip label fallback must look up the filename in conversationAttachedDocs '
+        + 'when c.source_doc_name is missing. Without this, real-Anthropic citations '
+        + 'that omit source_doc_name fall through to the resourceId fallback and '
+        + 'the chip displays a bare integer id (e.g. "3029 ✓") — codegen 2026-05-07.');
+});
+
+test('panel.js: openCitationInDocModal looks up documentUrl from conversationAttachedDocs (bug fix)', () => {
+    // Same recovery on the click path. The map already stores documentUrl
+    // (a full URL with patient_id + disposition flags pre-built by review.php)
+    // for every doc the user accepted in this conversation. Using it directly
+    // sidesteps having to rebuild the URL — and avoids drift if review.php
+    // ever adds another flag.
+    const fnBody = /function openCitationInDocModal\(citation\)\s*\{[\s\S]*?\bmodal\.hidden = false;\s*\}/.exec(PANEL_JS);
+    assert.ok(fnBody, 'openCitationInDocModal body must be findable');
+    assert.match(fnBody[0], /conversationAttachedDocs/,
+        'openCitationInDocModal must read documentUrl from conversationAttachedDocs '
+        + 'when the citation\'s resourceId matches an attached doc. Falling through '
+        + 'to a bare document_id URL produces the controller.php 500.');
+});
