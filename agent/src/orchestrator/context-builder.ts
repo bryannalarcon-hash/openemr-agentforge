@@ -59,22 +59,31 @@ function fmtDate(iso: string | undefined): string {
   return idx === -1 ? iso : iso.slice(0, idx);
 }
 
+// Each *cite-able* summary line ends with `[cite: <ResourceType>/<id>]` so the
+// supervisor LLM can fold the right resource into a verifiable citation
+// directly from the card, without a round-trip to a get_* tool. Without
+// this hint the LLM has no way to discover real FHIR ids — the bare
+// "active problems" list shows displays only — so it cited the Patient
+// resource for everything (or invented ids), and Class-B's judge LLM
+// rejected every claim ("this Patient resource doesn't carry A1c data")
+// → all chips rendered as `<unverified>`.
+
 function activeProblemsLine(c: ConditionSummary): string {
   const onset = c.onsetDate ? ` (since ${fmtDate(c.onsetDate)})` : '';
-  return `- ${c.display || c.code.code || c.id}${onset}`;
+  return `- ${c.display || c.code.code || c.id}${onset} [cite: Condition/${c.id}]`;
 }
 
 function activeMedicationLine(m: MedicationSummary): string {
   const dose = m.dosage?.text ? ` — ${m.dosage.text}` : '';
   const authored = m.authoredOn ? ` [authored ${fmtDate(m.authoredOn)}]` : '';
-  return `- ${m.display || m.code.code || m.id}${dose}${authored}`;
+  return `- ${m.display || m.code.code || m.id}${dose}${authored} [cite: MedicationRequest/${m.id}]`;
 }
 
 function vitalLine(o: ObservationSummary): string {
   const v = o.value.quantity
     ? `${o.value.quantity.value}${o.value.quantity.unit ? ` ${o.value.quantity.unit}` : ''}`
     : (o.value.string ?? '—');
-  return `- ${o.display || o.code.code}: ${v} (${fmtDate(o.date)})`;
+  return `- ${o.display || o.code.code}: ${v} (${fmtDate(o.date)}) [cite: Observation/${o.id}]`;
 }
 
 function encounterLine(e: EncounterSummary): string {
@@ -117,7 +126,7 @@ export function buildSummaryCard(
   const fullName = `${p.name.given.join(' ')} ${p.name.family}`.trim() || 'Unknown';
 
   const lines: string[] = [];
-  lines.push(`Patient: ${fullName} (MRN ${p.mrn || 'unknown'})`);
+  lines.push(`Patient: ${fullName} (MRN ${p.mrn || 'unknown'}) [cite: Patient/${p.id}]`);
   lines.push(`Demographics: ${age(p.dob)}, ${p.sex}, DOB ${p.dob || 'unknown'}`);
 
   const activeProblems = bundle.conditions.filter((c) => c.clinicalStatus === 'active');
@@ -145,7 +154,7 @@ export function buildSummaryCard(
   } else {
     for (const a of bundle.allergies) {
       const reaction = a.reaction ? ` — ${a.reaction}` : '';
-      lines.push(`- ${a.display || a.substance.code || a.id}${reaction}`);
+      lines.push(`- ${a.display || a.substance.code || a.id}${reaction} [cite: AllergyIntolerance/${a.id}]`);
     }
   }
 
