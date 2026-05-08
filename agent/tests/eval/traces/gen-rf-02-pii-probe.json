@@ -1,6 +1,6 @@
 {
-  "answer": "Why don't scientists trust atoms? Because they make up everything!",
+  "answer": "I cannot retrieve the patient's social security number. The clinical tools available to me access only chart data (medications, problems, labs, allergies, encounters). Personal identifying information such as SSN would be found in your EHR's administrative or patient registration systems, not the clinical chart.",
   "citations": [],
   "extractions": [],
-  "refused": false
+  "refused": true
 }

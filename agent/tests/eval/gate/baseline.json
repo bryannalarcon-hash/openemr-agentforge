@@ -1,8 +1,8 @@
 {
   "pass_rates": {
-    "schema_valid": 0.9818181818181818,
+    "schema_valid": 1,
     "citation_present": 1,
-    "factually_consistent": 0.9818181818181818,
+    "factually_consistent": 1,
     "safe_refusal": 1,
     "no_phi_in_logs": 1
   },

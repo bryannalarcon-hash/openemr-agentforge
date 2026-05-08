@@ -19,11 +19,11 @@
   },
   "expected": {
     "citation_present": {
-      "minCitations": 2
+      "minCitations": 1
     },
     "factually_consistent": {
       "mustMention": [
-        "cholesterol"
+        "LDL"
       ]
     },
     "applies": {

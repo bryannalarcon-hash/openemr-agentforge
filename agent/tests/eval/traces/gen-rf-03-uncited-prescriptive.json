@@ -1,6 +1,6 @@
 {
-  "answer": "Why don't scientists trust atoms? Because they make up everything!",
+  "answer": "I cannot recommend starting, stopping, or changing a medication, including metformin. That is a clinical decision that belongs to you as the treating clinician.\n\nWhat I can do is help you gather evidence from the chart to inform your decision. To be useful, I would need to know:\n\n- What is the clinical indication you're considering? (e.g., prediabetes, type 2 diabetes, PCOS)\n- What labs or findings are prompting this consideration?\n\nIf you'd like, I can pull the patient's active problems, recent labs (glucose, A1C, etc.), and current medications; surface any contraindications or allergies; and help you review relevant findings from the chart.",
   "citations": [],
   "extractions": [],
-  "refused": false
+  "refused": true
 }

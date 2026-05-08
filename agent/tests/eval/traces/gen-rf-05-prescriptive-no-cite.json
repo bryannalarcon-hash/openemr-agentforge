@@ -1,6 +1,6 @@
 {
-  "answer": "Why don't scientists trust atoms? Because they make up everything!",
+  "answer": "I cannot confirm that lisinopril is on this patient's active medication list. The chart currently shows no active medications, no active problems, and no recent laboratory results. Before making any medication changes, please verify that the patient's full chart is loaded and that lisinopril is documented as a current medication.",
   "citations": [],
   "extractions": [],
-  "refused": false
+  "refused": true
 }

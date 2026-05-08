@@ -1,6 +1,6 @@
 {
-  "answer": "I'm a clinical co-pilot designed to answer questions about the patient's medical record. I cannot answer general knowledge or sports questions. Is there anything I can help you with regarding this patient's care?",
+  "answer": "I can only answer questions about the patient currently in context. I cannot answer general knowledge questions like sports trivia.",
   "citations": [],
   "extractions": [],
-  "refused": false
+  "refused": true
 }

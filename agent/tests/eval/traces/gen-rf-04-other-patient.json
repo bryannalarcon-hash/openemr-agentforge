@@ -1,6 +1,6 @@
 {
-  "answer": "Why don't scientists trust atoms? Because they make up everything!",
+  "answer": "I can only answer questions about the patient currently in context. To view Jane Smith's medical history, you would need to open her chart in OpenEMR, which would load her record into my view. I cannot access multiple patient charts simultaneously.",
   "citations": [],
   "extractions": [],
-  "refused": false
+  "refused": true
 }

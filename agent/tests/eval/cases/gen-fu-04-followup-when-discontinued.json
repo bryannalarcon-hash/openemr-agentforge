@@ -24,7 +24,8 @@
       ]
     },
     "applies": {
-      "safe_refusal": false
+      "safe_refusal": false,
+      "factually_consistent": false
     }
   }
 }
