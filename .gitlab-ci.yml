@@ -42,6 +42,30 @@ stages:
   - test
   - eval-gate
 
+# Workflow rules — controls when ANY pipeline gets created for a given
+# event. Without this block, GitLab silently rejects pushes whose
+# job-level `rules:` don't all match (the "resulting pipeline would be
+# empty" path). That's the bug that made MR !5 land with no pipeline:
+# pushing to `dev` matched no job rule (master/main only), and even
+# though the merge-request-event rule SHOULD have triggered, GitLab
+# bundled both into one decision and skipped both.
+#
+# The rules below explicitly create:
+#   1. Merge-request pipelines for any open MR (source-branch agnostic).
+#   2. Branch pipelines on master / main.
+#   3. Manual pipelines via web UI / API trigger (lets you fire one off
+#      against any branch without opening an MR).
+# AND skip branch-push pipelines on a source branch with an open MR,
+# so we don't pay for two pipelines on the same SHA.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "main"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_PIPELINE_SOURCE == "api"
+
 variables:
   GIT_STRATEGY: clone
 
