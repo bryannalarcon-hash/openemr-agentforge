@@ -334,3 +334,36 @@ test('judge_b: retriever=null on guideline citation → relabel', async () => {
     assert.equal(out.citations[0]!.verified, false);
     assert.equal(out.citations[0]!.label, '<unverified>');
 });
+
+test('judge_b: stub citation (resourceId="unsourced") passes through without LLM call (Q5 Part A)', async () => {
+    // Q5 Part A — citation_finder synthesizes stubs for unsourced
+    // markers. judge_b must NOT relabel them (would clobber the
+    // human-readable '<no supporting source found>' label) and must
+    // NOT pay an LLM round-trip — the stub is already verified=false
+    // at synthesis. Cost stays flat regardless of how many unsourced
+    // markers a draft contains.
+    const tracer = new StackTracer();
+    const anth = new MockAnthropic([]); // No responses — must not be called.
+    const judge = buildJudgeB({ retriever: null, tracer, anthropic: anth.messages });
+    const stub: Citation = {
+        resourceType: 'Guideline',
+        resourceId: 'unsourced',
+        claim: 'A claim with no source',
+        source_type: 'guideline',
+        verified: false,
+        label: '<no supporting source found>',
+    };
+    const out = await judge.verify({
+        answer: { answer: 'unsourced claim [claim:1]', citations: [stub], confidence: 'low' },
+        ctx: stubCtx,
+        verifierFailures: [],
+    });
+
+    assert.equal(out.citations.length, 1);
+    assert.equal(out.citations[0]!.verified, false,
+        'stub must remain verified=false');
+    assert.equal(out.citations[0]!.label, '<no supporting source found>',
+        'stub label MUST NOT be relabelled to <unverified>');
+    assert.equal(anth.messages.calls.length, 0,
+        'judge LLM must NOT be called for stub citations');
+});

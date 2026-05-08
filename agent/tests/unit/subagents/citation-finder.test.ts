@@ -348,7 +348,104 @@ test('citation-finder: marker with no LLM pick at all → also synthesizes a stu
     assert.equal(stub!.label, '<no supporting source found>');
 });
 
-test('citation-finder: malformed Haiku JSON → no citations attached, draft unchanged', async () => {
+test('citation-finder: pre-existing draft.citations are preserved alongside new stubs (Q5 Part A)', async () => {
+    // The supervisor's submit_draft may include FHIR citations the LLM
+    // emitted directly (chart-grounded claims). Those must survive the
+    // citation_finder pass — appended new stubs must not displace them.
+    const tracer = new StackTracer();
+    const embedder = new StubEmbedder(32);
+    const store = new MemoryChunkStore();
+    const meta = {
+        guideline_id: 'ada-2026',
+        version: '2026',
+        section: 'A1c Goals',
+        url: 'https://example.com',
+        license: 'paraphrase_cited' as const,
+        authority: 'ADA',
+    };
+    await store.upsert([
+        {
+            chunk_id: 'ada-2026:a1c-goals:0',
+            guideline_id: 'ada-2026',
+            section: 'A1c Goals',
+            text: 'A1c goal for non-pregnant adults is generally below 7 percent.',
+            token_count: 12,
+            metadata: meta,
+            embedding: (await embedder.embed(['ada a1c']))[0]!,
+        },
+    ]);
+    const retriever = buildRetriever({ embedder, store, reranker: new IdentityReranker() });
+    // LLM returns chunk_id=null for the marker → forces a stub.
+    const anth = new MockAnthropic([
+        textResponse(JSON.stringify({ picks: [{ claim: 1, chunk_id: null }] })),
+    ]);
+    const finder = buildCitationFinder({ retriever, tracer, anthropic: anth.messages });
+
+    const fhirCite = {
+        resourceType: 'MedicationRequest',
+        resourceId: 'med-elena-metformin',
+        claim: 'patient is on metformin',
+        source_type: 'fhir' as const,
+    };
+    const draft: FinalAnswer = {
+        answer: 'Patient is on metformin and an ungrounded claim [claim:1].',
+        citations: [fhirCite],
+        confidence: 'high',
+    };
+    const out = await finder.attach({ draft, ctx: stubCtx, acceptedDocIds: [] });
+
+    // Pre-existing FHIR cite preserved + new stub appended.
+    assert.equal(out.citations.length, 2);
+    assert.equal(out.citations[0]!.resourceId, 'med-elena-metformin',
+        'pre-existing FHIR citation must come first');
+    assert.equal(out.citations[1]!.resourceId, 'unsourced',
+        'stub citation must be appended after pre-existing ones');
+});
+
+test('citation-finder: two markers both unsourced → two stubs in marker order (Q5 Part A)', async () => {
+    // Pin the count + ordering for the multi-marker stub case so a
+    // future refactor can't accidentally collapse multiple stubs
+    // into one or reorder them.
+    const tracer = new StackTracer();
+    const embedder = new StubEmbedder(32);
+    const store = new MemoryChunkStore();
+    const meta = {
+        guideline_id: 'g1',
+        version: 'v1',
+        section: 's',
+        url: 'https://example.com',
+        license: 'verbatim_pd' as const,
+    };
+    await store.upsert([
+        {
+            chunk_id: 'g1:s:0',
+            guideline_id: 'g1',
+            section: 's',
+            text: 'unrelated chunk so retrieval has something to return',
+            token_count: 6,
+            metadata: meta,
+            embedding: (await embedder.embed(['x']))[0]!,
+        },
+    ]);
+    const retriever = buildRetriever({ embedder, store, reranker: new IdentityReranker() });
+    const anth = new MockAnthropic([textResponse(JSON.stringify({ picks: [] }))]);
+    const finder = buildCitationFinder({ retriever, tracer, anthropic: anth.messages });
+
+    const draft: FinalAnswer = {
+        answer: 'First unsourced thing [claim:1]. Second unsourced thing [claim:2].',
+        citations: [],
+        confidence: 'low',
+    };
+    const out = await finder.attach({ draft, ctx: stubCtx, acceptedDocIds: [] });
+
+    assert.equal(out.citations.length, 2);
+    assert.equal(out.citations[0]!.resourceId, 'unsourced');
+    assert.equal(out.citations[1]!.resourceId, 'unsourced');
+    assert.match(out.citations[0]!.claim, /First unsourced thing/);
+    assert.match(out.citations[1]!.claim, /Second unsourced thing/);
+});
+
+test('citation-finder: malformed Haiku JSON → markers get stub citations (Q5 Part A)', async () => {
     const tracer = new StackTracer();
     const embedder = new StubEmbedder(32);
     const store = new MemoryChunkStore();
@@ -385,5 +482,10 @@ test('citation-finder: malformed Haiku JSON → no citations attached, draft unc
         confidence: 'low',
     };
     const out = await finder.attach({ draft, ctx: stubCtx, acceptedDocIds: [] });
-    assert.equal(out.citations.length, 0); // No citation added on parse failure.
+    // Q5 Part A: malformed-JSON path → tryParsePicks returns [] → every
+    // marker gets a stub. Pre-Q5 behavior was 0 citations; we now
+    // synthesize one per marker so the chip slot is filled.
+    assert.equal(out.citations.length, 1);
+    assert.equal(out.citations[0]!.resourceId, 'unsourced');
+    assert.equal(out.citations[0]!.verified, false);
 });

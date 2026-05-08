@@ -294,36 +294,56 @@ export function buildCitationFinder(deps: BuildCitationFinderDeps): CitationFind
                         return draftWithNames;
                     }
 
-                    // 3. Build citations from picks. Markers without a pick
-                    // (or with chunk_id=null) get NO citation here; judge_b
-                    // sees no citation for that claim and the user-facing
-                    // marker simply doesn't render a chip. Preferring "no
-                    // citation" over "wrong citation" matches the spec's
-                    // safety stance.
+                    // 3. Build citations from picks.
+                    //
+                    // Q5 Part A: every marker MUST end up with a citation,
+                    // so a chip renders for every cite-able claim. Real
+                    // picks with a known chunk_id flow through unchanged;
+                    // null picks (or markers the LLM omitted entirely from
+                    // picks[]) get a synthetic stub with
+                    // resourceId='unsourced' + verified=false + a label
+                    // panel.js renders as an amber-warning chip. Without
+                    // this the marker disappeared silently — no chip, no
+                    // signal that the prose carried an unsourced claim.
                     const chunkById = new Map<string, RetrievedChunk>();
                     for (const c of chunks) chunkById.set(c.chunk_id, c);
 
+                    const pickByClaim = new Map<number, ChunkPick>();
+                    for (const p of picks) pickByClaim.set(p.claim, p);
+
                     const newCitations: Citation[] = [...draftWithNames.citations];
-                    for (const pick of picks) {
-                        if (pick.chunk_id === null) continue;
-                        const chunk = chunkById.get(pick.chunk_id);
-                        if (!chunk) continue;
-                        // Re-use the citation shape baked into the chunk by
-                        // the retriever; override claim text with the
-                        // marker's surrounding sentence so the chip's hover
-                        // matches what the user sees.
-                        const marker = markers.find((m) => m.index === pick.claim);
-                        const claimText = marker
-                            ? marker.context.slice(0, 240)
-                            : chunk.citation.claim;
-                        const cite: Citation = {
-                            ...chunk.citation,
-                            claim: claimText,
-                        };
-                        if (pick.quote !== undefined) {
-                            cite.quote_or_value = pick.quote;
+                    for (const marker of markers) {
+                        const pick = pickByClaim.get(marker.index);
+                        const chunk = pick && pick.chunk_id !== null
+                            ? chunkById.get(pick.chunk_id)
+                            : undefined;
+                        if (chunk && pick) {
+                            // Real grounded citation — reuse the chunk's
+                            // baked citation shape; overlay the marker's
+                            // surrounding sentence as the claim text so
+                            // the chip hover matches what the user sees.
+                            const cite: Citation = {
+                                ...chunk.citation,
+                                claim: marker.context.slice(0, 240),
+                            };
+                            if (pick.quote !== undefined) {
+                                cite.quote_or_value = pick.quote;
+                            }
+                            newCitations.push(cite);
+                            continue;
                         }
-                        newCitations.push(cite);
+                        // Stub for an unsourced marker. resourceId='unsourced'
+                        // is the sentinel judge_b uses to skip its
+                        // per-citation LLM round-trip — these are already
+                        // verified=false at synthesis time.
+                        newCitations.push({
+                            resourceType: 'Guideline',
+                            resourceId: 'unsourced',
+                            claim: marker.context.slice(0, 240),
+                            source_type: 'guideline',
+                            verified: false,
+                            label: '<no supporting source found>',
+                        });
                     }
 
                     span.setAttribute('citationsAttached', newCitations.length - draftWithNames.citations.length);

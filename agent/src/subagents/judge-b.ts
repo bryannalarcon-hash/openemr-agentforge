@@ -245,6 +245,28 @@ export function buildJudgeB(deps: BuildJudgeBDeps): JudgeB {
                     for (const c of answer.citations) {
                         const sourceType = c.source_type ?? 'fhir';
                         let reason: JudgeBReason;
+                        // Q5 Part A — synthetic stub from citation_finder
+                        // (no real source backed the marker). Already
+                        // verified=false with its own label; don't run the
+                        // shape check (would relabel '<unverified>' and lose
+                        // the human-readable '<no supporting source found>'),
+                        // and don't pay a judge LLM round-trip — there's
+                        // nothing to judge against.
+                        if (c.resourceId === 'unsourced') {
+                            annotated.push({ ...c, verified: false });
+                            unverifiedCount += 1;
+                            reason = 'guideline_source_not_found';
+                            perCitationReasons.push(reason);
+                            // Same observability shape as other failures so
+                            // a grader can filter on verifyReason.
+                            const child = span.startChild('judge_b.classify', {
+                                verifyReason: reason,
+                                resourceType: c.resourceType,
+                            });
+                            child.setStatus('error', `verify-fail:${reason}`);
+                            child.end();
+                            continue;
+                        }
                         if (sourceType === 'fhir') {
                             const key = `${c.resourceType}/${c.resourceId}`;
                             if (failedFhir.has(key)) {
