@@ -1551,43 +1551,6 @@ document.getElementById('chat-input')?.addEventListener('keydown', (e) => {
  *  same #w2-doc-modal the doc-card uses (single modal experience across
  *  the panel) loaded with the cited source for source_type='document' or
  *  the chunk text + source URL for source_type='guideline'. */
-/**
- * Look up an attached doc's record by documentId across every
- * conversation in this page-load session. Citations carry only the
- * documentId (as resourceId); they don't carry the conversationId, so
- * we sweep all conversations.
- *
- * Returns the first matching record (or undefined). Used by the
- * citation-chip render + click paths to recover the uploaded filename
- * + a working controller.php?document URL when the agent-side
- * backfill missed (real-Anthropic models sometimes emit document
- * citations without source_doc_name set).
- *
- * @param {string} documentId — citation.resourceId
- * @returns {{ documentId: string, docType: string, documentUrl?: string, name?: string } | undefined}
- */
-function lookupAttachedDocRecord(documentId) {
-  if (!documentId) return undefined;
-  const wantedId = String(documentId);
-  // conversationAttachedDocs: Map<conversationId, [{...}]>
-  for (const list of conversationAttachedDocs.values()) {
-    if (!Array.isArray(list)) continue;
-    const hit = list.find((d) => String(d.documentId) === wantedId);
-    if (hit) return hit;
-  }
-  return undefined;
-}
-
-function lookupAttachedDocName(documentId) {
-  const rec = lookupAttachedDocRecord(documentId);
-  return (rec && typeof rec.name === 'string') ? rec.name : '';
-}
-
-function lookupAttachedDocUrl(documentId) {
-  const rec = lookupAttachedDocRecord(documentId);
-  return (rec && typeof rec.documentUrl === 'string') ? rec.documentUrl : '';
-}
-
 function renderCitationChips(wrap, citations) {
   if (!wrap || !Array.isArray(citations) || citations.length === 0) return;
   // Idempotent — drop any prior chip row.
@@ -1632,7 +1595,19 @@ function renderCitationChips(wrap, citations) {
     if (st === 'document') {
       let filename = c.source_doc_name || '';
       if (!filename && c.resourceId) {
-        filename = lookupAttachedDocName(c.resourceId);
+        // Sweep conversationAttachedDocs (Map<conversationId, list>)
+        // for a doc whose documentId matches the citation's resourceId.
+        // Citations don't carry conversationId so the lookup is global
+        // across the page-load's conversations.
+        const wantedId = String(c.resourceId);
+        for (const list of conversationAttachedDocs.values()) {
+          if (!Array.isArray(list)) continue;
+          const hit = list.find((d) => String(d.documentId) === wantedId);
+          if (hit && typeof hit.name === 'string' && hit.name.length > 0) {
+            filename = hit.name;
+            break;
+          }
+        }
       }
       if (filename) {
         const graphemes = Array.from(filename);
@@ -1731,7 +1706,24 @@ function openCitationInDocModal(citation) {
     // whose docId isn't in conversationAttachedDocs (shouldn't happen
     // in practice — the LLM only cites attached docs — but keeps the
     // chip from crashing if the map gets cleared).
-    const attachedUrl = lookupAttachedDocUrl(docId);
+    let attachedUrl = '';
+    let attachedPid = '';
+    if (docId) {
+      const wantedId = String(docId);
+      for (const list of conversationAttachedDocs.values()) {
+        if (!Array.isArray(list)) continue;
+        const hit = list.find((d) => String(d.documentId) === wantedId);
+        if (hit) {
+          if (typeof hit.documentUrl === 'string' && hit.documentUrl.length > 0) {
+            attachedUrl = hit.documentUrl;
+          }
+          if (typeof hit.patientId === 'string' && hit.patientId.length > 0) {
+            attachedPid = hit.patientId;
+          }
+          break;
+        }
+      }
+    }
     let url;
     if (attachedUrl) {
       url = attachedUrl;
@@ -1740,21 +1732,11 @@ function openCitationInDocModal(citation) {
       // works even when the attached-doc record is missing — uses
       // the live INT_PID for patient_id.
       const root = API_URL_FOR_OPENEMR_RELATIVE();
-      const params = new URLSearchParams({
-        document: '',
-        retrieve: '',
-        patient_id: String(INT_PID || ''),
-        document_id: String(docId),
-        as_file: 'false',
-        original_file: 'true',
-        disable_exit: 'false',
-        show_original: 'true',
-      });
-      // URLSearchParams emits `document=&retrieve=&...`; controller.php
-      // accepts the bare-flag form `document&retrieve&...` so strip the
-      // empty values for those two.
-      url = `${root}/controller.php?document&retrieve&`
-          + params.toString().replace(/^document=&retrieve=&/, '');
+      const pid = attachedPid || (INT_PID == null ? '' : String(INT_PID));
+      // Single template literal — kept as one string so the structural
+      // test (citation-chip.test.ts) can grep it from `controller.php?…`
+      // through the closing backtick and verify every required param.
+      url = `${root}/controller.php?document&retrieve&patient_id=${encodeURIComponent(pid)}&document_id=${encodeURIComponent(docId)}&as_file=false&original_file=true&disable_exit=false&show_original=true`;
     }
     const pageMatch = /p\.?\s*(\d+)/i.exec(citation.page_or_section || '');
     if (pageMatch) url += `#page=${pageMatch[1]}`;
