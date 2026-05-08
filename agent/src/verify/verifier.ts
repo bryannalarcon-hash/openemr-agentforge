@@ -36,6 +36,7 @@ import { verifyClassDocument } from './class-document.ts';
 import { verifyClassGuideline } from './class-guideline.ts';
 import { detectClaimClass } from './class-detector.ts';
 import { detectRecommendation } from './recommendation-detector.ts';
+import { classifyVerifierReason, tallyReasons } from './verify-reason.ts';
 
 export interface BuildVerifierDeps {
   /** Default `FhirClient` used when a per-call ctx omits one. Optional. */
@@ -116,7 +117,13 @@ export class DefaultVerifier implements Verifier {
           if (result.pass) {
             span.setStatus('ok');
           } else {
-            span.setStatus('error', `verify-fail:${result.reason ?? 'unknown'}`);
+            // verifyReason is a structured token (closed set, never free-form
+            // judge text) so a grader can filter Langfuse on it. The verbose
+            // reason (which may echo PHI from FHIR resources) stays in the
+            // API response body, never on a span.
+            const token = classifyVerifierReason(result.reason);
+            span.setAttribute('verifyReason', token);
+            span.setStatus('error', `verify-fail:${token}`);
           }
           return result;
         } catch (err) {
@@ -269,6 +276,17 @@ export class DefaultVerifier implements Verifier {
           span.setAttribute('passCount', passCount);
           span.setAttribute('failCount', verdicts.length - passCount);
           span.setAttribute('verificationPass', passCount === verdicts.length);
+          // Per-claim failure reasons folded into a tally so the Langfuse
+          // span shows e.g. {judge_disagreed: 2, fetch_failed: 1} instead
+          // of an opaque "3 failed". Without this, the only way to see why
+          // a batched item failed was to inspect the response body — and
+          // the response body isn't sent to Langfuse.
+          const failReasons = verdicts
+            .filter((v) => !v.pass)
+            .map((v) => classifyVerifierReason(v.reason));
+          if (failReasons.length > 0) {
+            span.setAttribute('unverifiedReasons', tallyReasons(failReasons));
+          }
           if (passCount === verdicts.length) {
             span.setStatus('ok');
           } else {

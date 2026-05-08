@@ -36,6 +36,10 @@ import type { AnthropicMessages } from '../observability/llm-middleware.ts';
 
 import { verifyClassDocument } from '../verify/class-document.ts';
 import { verifyClassGuideline } from '../verify/class-guideline.ts';
+import {
+    type JudgeBReason,
+    tallyReasons,
+} from '../verify/verify-reason.ts';
 
 const DEFAULT_MODEL = 'claude-haiku-4-5-20251001';
 const DEFAULT_MAX_TOKENS = 256;
@@ -236,57 +240,84 @@ export function buildJudgeB(deps: BuildJudgeBDeps): JudgeB {
                     const failedFhir = failedKeysFromVerifier(verifierFailures);
 
                     const annotated: Citation[] = [];
+                    const perCitationReasons: JudgeBReason[] = [];
                     let unverifiedCount = 0;
                     for (const c of answer.citations) {
                         const sourceType = c.source_type ?? 'fhir';
+                        let reason: JudgeBReason;
                         if (sourceType === 'fhir') {
-                            // Trust the existing class-A/B/C verifier (inside SFA);
-                            // relabel any failures it recorded.
                             const key = `${c.resourceType}/${c.resourceId}`;
                             if (failedFhir.has(key)) {
                                 annotated.push(relabel(c, UNVERIFIED_LABEL));
                                 unverifiedCount += 1;
+                                reason = 'fhir_class_failed';
                             } else {
                                 annotated.push(markVerified(c));
+                                reason = 'verified';
                             }
-                            continue;
-                        }
-                        if (sourceType === 'document') {
-                            // Shape check only (no SessionStore reference).
+                        } else if (sourceType === 'document') {
                             const r = verifyClassDocument({ citation: c });
                             if (!r.pass) {
                                 annotated.push(relabel(c, UNVERIFIED_LABEL));
                                 unverifiedCount += 1;
+                                reason = 'document_shape_failed';
                             } else {
                                 annotated.push(markVerified(c));
+                                reason = 'verified';
                             }
-                            continue;
-                        }
-                        // source_type === 'guideline'
-                        const shape = verifyClassGuideline({ citation: c });
-                        if (!shape.pass) {
-                            annotated.push(relabel(c, UNVERIFIED_LABEL));
-                            unverifiedCount += 1;
-                            continue;
-                        }
-                        const sourceText = await fetchGuidelineSource(deps, c);
-                        if (sourceText === null) {
-                            annotated.push(relabel(c, UNVERIFIED_LABEL));
-                            unverifiedCount += 1;
-                            continue;
-                        }
-                        const verdict = await judgeQuoteAgainstSource(deps, {
-                            citation: c,
-                            sourceText,
-                        });
-                        if (verdict.verified) {
-                            annotated.push(markVerified(c));
                         } else {
-                            annotated.push(relabel(c, UNVERIFIED_LABEL));
-                            unverifiedCount += 1;
+                            // sourceType === 'guideline'
+                            const shape = verifyClassGuideline({ citation: c });
+                            if (!shape.pass) {
+                                annotated.push(relabel(c, UNVERIFIED_LABEL));
+                                unverifiedCount += 1;
+                                reason = 'guideline_shape_failed';
+                            } else {
+                                const sourceText = await fetchGuidelineSource(deps, c);
+                                if (sourceText === null) {
+                                    annotated.push(relabel(c, UNVERIFIED_LABEL));
+                                    unverifiedCount += 1;
+                                    reason = 'guideline_source_not_found';
+                                } else {
+                                    const verdict = await judgeQuoteAgainstSource(deps, {
+                                        citation: c,
+                                        sourceText,
+                                    });
+                                    if (verdict.verified) {
+                                        annotated.push(markVerified(c));
+                                        reason = 'verified';
+                                    } else {
+                                        annotated.push(relabel(c, UNVERIFIED_LABEL));
+                                        unverifiedCount += 1;
+                                        reason = 'guideline_judge_disagreed';
+                                    }
+                                }
+                            }
+                        }
+                        perCitationReasons.push(reason);
+                        // Per-citation child span so a Langfuse user can drill
+                        // into "claim N was unverified because guideline_source_not_found"
+                        // instead of seeing a single aggregate count. The
+                        // span has no body work — it's an observability-only
+                        // marker — so it ends immediately after attributes.
+                        if (reason !== 'verified') {
+                            const child = span.startChild('judge_b.classify', {
+                                verifyReason: reason,
+                                resourceType: c.resourceType,
+                            });
+                            child.setStatus('error', `verify-fail:${reason}`);
+                            child.end();
                         }
                     }
 
+                    // Aggregate tally on the parent so a grader sees the
+                    // distribution at a glance: e.g. {guideline_source_not_found: 2,
+                    // guideline_judge_disagreed: 1}. Excludes the 'verified'
+                    // bucket (only failure reasons matter for telemetry).
+                    const failureReasons = perCitationReasons.filter((r) => r !== 'verified');
+                    if (failureReasons.length > 0) {
+                        span.setAttribute('unverifiedReasons', tallyReasons(failureReasons));
+                    }
                     span.setAttribute('unverifiedCount', unverifiedCount);
                     span.setStatus('ok');
                     return { ...answer, citations: annotated };

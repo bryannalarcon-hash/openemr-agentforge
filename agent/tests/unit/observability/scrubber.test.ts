@@ -40,6 +40,47 @@ describe('SAFE_KEYS allowlist', () => {
       assert.ok(SAFE_KEYS.has(key), `Expected SAFE_KEYS to contain "${key}"`);
     }
   });
+
+  it('allows verification-reason keys (added 2026-05-07)', () => {
+    // These keys were added so a Langfuse trace shows WHY a claim was
+    // unverified — at the citation-finder layer (no chunk matched), the
+    // verifier layer (judge LLM disagreed / fetch failed), or judge_b
+    // (guideline source not found / quote not in source). Without them
+    // the only signal a grader saw was an opaque count of failures.
+    const reasonKeys = [
+      'verifyReason',
+      'unverifiedReasons',
+      'unverifiedCount',
+      'unmatchedClaimCount',
+      'unmatchedClaims',
+    ];
+    for (const key of reasonKeys) {
+      assert.ok(SAFE_KEYS.has(key), `Expected SAFE_KEYS to contain "${key}"`);
+    }
+  });
+
+  it('allows attribute keys already used across the codebase', () => {
+    // These were being silently dropped because they were never added
+    // to the allowlist. setAttribute() was wired in citation-finder,
+    // judge-b, retriever, and extract.ts but the values never reached
+    // Langfuse — symptom: spans rendered with NO metadata at all.
+    const previouslyDropped = [
+      'acceptedDocIds',
+      'chunkCount',
+      'chunkId',
+      'citationCount',
+      'citationsAttached',
+      'claimCount',
+      'inputTokens',
+      'outputTokens',
+      'retrieverEnabled',
+      'tier',
+      'topK',
+    ];
+    for (const key of previouslyDropped) {
+      assert.ok(SAFE_KEYS.has(key), `Expected SAFE_KEYS to contain "${key}"`);
+    }
+  });
 });
 
 describe('PHI_KEY_PATTERN regex', () => {

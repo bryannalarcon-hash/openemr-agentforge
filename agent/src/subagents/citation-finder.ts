@@ -329,6 +329,26 @@ export function buildCitationFinder(deps: BuildCitationFinderDeps): CitationFind
                     span.setAttribute('citationsAttached', newCitations.length - draftWithNames.citations.length);
                     span.setAttribute('inputTokens', inputTokens);
                     span.setAttribute('outputTokens', outputTokens);
+                    // Surface markers that did NOT get a citation. These
+                    // are the ones the user-facing UI silently drops, so
+                    // judge_b never sees them as "unverified" — they
+                    // just disappear. Without this attribute the only
+                    // observability signal that a claim was unsupported
+                    // was citationsAttached < claimCount.
+                    const matchedClaims = new Set<number>();
+                    for (const pick of picks) {
+                        if (pick.chunk_id !== null && chunkById.has(pick.chunk_id)) {
+                            matchedClaims.add(pick.claim);
+                        }
+                    }
+                    const unmatchedClaims: number[] = [];
+                    for (const m of markers) {
+                        if (!matchedClaims.has(m.index)) unmatchedClaims.push(m.index);
+                    }
+                    span.setAttribute('unmatchedClaimCount', unmatchedClaims.length);
+                    if (unmatchedClaims.length > 0) {
+                        span.setAttribute('unmatchedClaims', unmatchedClaims);
+                    }
                     span.setStatus('ok');
 
                     return {

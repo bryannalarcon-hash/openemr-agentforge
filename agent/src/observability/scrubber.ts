@@ -45,6 +45,32 @@ export const SAFE_KEYS = new Set<string>([
   'failCount',       // # of failing claims in a batched verifier dispatch
   'items',           // # of items in a judge LLM batch (input metadata)
   'kind',            // 'judge' | 'judge-batch' — judge-call shape marker
+  // observability gaps closed 2026-05-07 (verification reason visibility):
+  // Several attribute keys were already being set on spans across the
+  // codebase (citation-finder, judge-b, retriever, extract route) but
+  // were silently dropped because they were not in this allowlist.
+  // Adding them so a grader can see WHY a claim was marked unverified
+  // without inspecting the response body.
+  'acceptedDocIds',          // # accepted document IDs at citation_finder time
+  'chunkCount',              // # RAG chunks fed to citation_finder LLM call
+  'chunkId',                 // RAG guideline chunk_id (NOT patient PHI)
+  'citationCount',           // # citations on the answer entering judge_b
+  'citationsAttached',       // # citations citation_finder added on top of draft
+  'claimCount',              // # [claim:N] markers in supervisor draft
+  'inputTokens',             // anthropic usage on a sub-agent generation
+  'outputTokens',            // anthropic usage on a sub-agent generation
+  'retrieverEnabled',        // bool — was the RAG retriever wired
+  'tier',                    // extract-route pricing tier (Haiku/Sonnet/Opus)
+  'topK',                    // RAG top-k requested
+  // Per-citation verification reason taxonomy (closed set of tokens —
+  // see verify/judgeReason.ts). Free-form judge LLM reasoning is NEVER
+  // written to spans; only the structured token derived from it.
+  'verifyReason',            // single reason token, e.g. 'judge_disagreed'
+  'unverifiedReasons',       // tally object, e.g. { judge_disagreed: 2 }
+  'unverifiedCount',         // # citations judge_b relabeled as <unverified>
+  'unmatchedClaimCount',     // # [claim:N] markers citation_finder couldn't match
+  'unmatchedClaims',         // list of claim indexes that got no citation
+  'extractionConfidenceAvg', // avg extraction confidence on intake_extractor span
 ]);
 
 /**
@@ -108,10 +134,39 @@ function scrubPayloadValue(value: unknown): unknown {
 }
 
 /**
+ * Recursively walk a value but DO NOT filter object keys. Used for span
+ * attribute values once the parent key has been allowlisted.
+ *
+ * Why this exists: the strict `scrubPayloadValue` denies any nested key
+ * matching PHI_KEY_PATTERN by substring — which produces false positives
+ * for structured reason-tokens like `{fhir_class_failed: 2}` (the inner
+ * key contains "fhir" but the value is an integer count, not a FHIR
+ * payload). Span attributes are codebase-controlled — they're set by
+ * call-sites we own — so the deny-list is unnecessary inside an
+ * allowlisted attribute. The strict scrubber stays in force for
+ * `scrubPayload` (LLM input/output), which DOES carry user text.
+ */
+function passThroughValue(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(passThroughValue);
+  const obj = value as Record<string, unknown>;
+  const result: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    result[k] = passThroughValue(v);
+  }
+  return result;
+}
+
+/**
  * Scrubs a flat record of span attributes. Returns a new object containing
- * only explicitly allowlisted keys. Values for surviving keys are passed
- * through scrubPayloadValue so that nested PHI cannot be smuggled inside a
- * safe-named top-level key.
+ * only explicitly allowlisted keys. Values for surviving keys pass through
+ * verbatim — once a key is on the allowlist, the call-site is trusted to
+ * have produced a structured value (no free-form user text).
+ *
+ * Free-form values still flow through the strict `scrubPayload` path
+ * because they enter via `recordGeneration`'s input/output fields, which
+ * call `scrubPayload(value)` directly — that path's deny-list is intact.
  */
 export function scrubAttrs(
   attrs: Record<string, unknown>,
@@ -119,7 +174,7 @@ export function scrubAttrs(
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(attrs)) {
     if (isSafeKey(key)) {
-      result[key] = scrubPayloadValue(value);
+      result[key] = passThroughValue(value);
     }
   }
   return result;
