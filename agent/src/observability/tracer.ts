@@ -26,6 +26,7 @@ import { Langfuse } from 'langfuse';
 
 import type { GenerationArgs, LlmTracer, Span, Tracer } from '@agent/types';
 import { scrubAttrs, scrubPayload } from './scrubber.ts';
+import { computeCostUsd } from './cost.ts';
 
 /**
  * Common base type for Langfuse observation clients (both spans and
@@ -408,12 +409,25 @@ class LangfuseTracer implements LlmTracer {
     if (args.cacheWriteTokens !== undefined) {
       usage['cacheCreationInputTokens'] = args.cacheWriteTokens;
     }
+    // Spec Req 7 §"cost estimate" — attach per-generation USD cost
+    // so a grader sees step-level cost in Langfuse, not just an
+    // end-of-trace total. Pricing table at observability/cost.ts;
+    // unknown models fall back to 0 (the gap shows up in Langfuse
+    // as a $0 line a grader can grep for).
+    const costUsd = computeCostUsd(
+      args.model,
+      args.inputTokens,
+      args.outputTokens,
+      args.cacheReadTokens,
+      args.cacheWriteTokens,
+    );
     const out: Record<string, unknown> = {
       name: args.name ?? 'llm-call',
       model: args.model,
       input: scrubPayload(args.input),
       output: scrubPayload(args.output),
       usage,
+      metadata: { cost_usd: costUsd },
     };
     if (args.startTime) out['startTime'] = args.startTime;
     if (!open) out['endTime'] = new Date();
