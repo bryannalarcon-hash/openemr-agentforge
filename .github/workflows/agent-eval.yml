@@ -1,16 +1,17 @@
 name: Agent Eval Gate (W2)
 
 on:
+  # Spec Req 6 / HARD GATE — eval-gate runs on EVERY pull request and
+  # mainline push, not just PRs that touch agent/**. A PHP-only PR
+  # used to skip this workflow entirely; if a downstream fork runs on
+  # GitHub instead of GitLab, the identical spec hole reopens. Match
+  # the .gitlab-ci.yml shape (Q3 / memory-bank/spec_audit.md §Req 6)
+  # by dropping `paths:` filters here too. Pinned by
+  # agent/tests/unit/ci/eval-gate-runs-on-every-mr.test.ts.
   pull_request:
     branches: [master, main]
-    paths:
-      - 'agent/**'
-      - '.github/workflows/agent-eval.yml'
   push:
     branches: [master, main]
-    paths:
-      - 'agent/**'
-      - '.github/workflows/agent-eval.yml'
   workflow_dispatch:
 
 jobs:
