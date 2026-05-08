@@ -71,6 +71,7 @@ export const SAFE_KEYS = new Set<string>([
   'unmatchedClaimCount',     // # [claim:N] markers citation_finder couldn't match
   'unmatchedClaims',         // list of claim indexes that got no citation
   'extractionConfidenceAvg', // avg extraction confidence on intake_extractor span
+  'validationErrorCount',    // # Ajv validation errors on intake_extractor span
 ]);
 
 /**

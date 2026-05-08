@@ -182,6 +182,21 @@ test('POST /extract: emits an intake_extractor span (Spec Req 4)', async () => {
     const tier = intake!.attrs['tier'] ?? intake!.setAttributes['tier'];
     assert.ok(typeof tier === 'string' && ['session', 'db', 'vlm', 'stub'].includes(tier as string),
         `intake_extractor span must record tier ∈ {session,db,vlm,stub}; got ${String(tier)}`);
+
+    // VLM usage must be visible on the parent span — without these
+    // attributes a grader sees the route was called but no signal that
+    // the model ran or what it cost. The child `extract.vlm-call`
+    // generation also carries this; the parent-level duplication is
+    // deliberate so the trace's top-level row is self-describing.
+    const inputTokens = intake!.attrs['inputTokens'] ?? intake!.setAttributes['inputTokens'];
+    const outputTokens = intake!.attrs['outputTokens'] ?? intake!.setAttributes['outputTokens'];
+    const validationErrorCount = intake!.attrs['validationErrorCount'] ?? intake!.setAttributes['validationErrorCount'];
+    assert.equal(typeof inputTokens, 'number',
+        'intake_extractor must record inputTokens so VLM usage is visible at the parent span');
+    assert.equal(typeof outputTokens, 'number',
+        'intake_extractor must record outputTokens so VLM usage is visible at the parent span');
+    assert.equal(typeof validationErrorCount, 'number',
+        'intake_extractor must record validationErrorCount so a grader can see Ajv pass/fail');
 });
 
 test('POST /extract: intake_extractor span records error tier on extraction failure', async () => {

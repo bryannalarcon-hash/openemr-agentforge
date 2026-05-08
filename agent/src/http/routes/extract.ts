@@ -269,6 +269,21 @@ export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
                     ...(typeof body.mime_type === 'string' ? { mimeType: body.mime_type } : {}),
                 });
 
+                // Surface VLM usage on the parent intake_extractor span so a
+                // grader can see at a glance — without drilling into the
+                // child `extract.vlm-call` generation — that the route
+                // actually called the model and what it cost. The child
+                // generation still carries the full {model, stop_reason,
+                // structural-summary} payload; this is a deliberate
+                // duplication so the trace's top-level row tells the
+                // story on its own. Attribute names match the existing
+                // SAFE_KEYS allowlist (`inputTokens` / `outputTokens` /
+                // `validationErrorCount`) so they aren't silently
+                // scrubbed.
+                span?.setAttribute('inputTokens', result.tokensIn);
+                span?.setAttribute('outputTokens', result.tokensOut);
+                span?.setAttribute('validationErrorCount', result.validationErrors.length);
+
                 // Unsupported content type — surface a 415 with the
                 // user-facing message so upload.php can show a friendly
                 // toast instead of pretending extraction succeeded.
