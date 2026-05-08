@@ -25,6 +25,8 @@
 import type { ExtractionDocType } from '../schemas/extraction.ts';
 import { validatorForDocType } from '../schemas/extraction.ts';
 import type { AnthropicMessages } from '../observability/index.ts';
+import { summarizeForGeneration } from '../observability/llm-middleware.ts';
+import type { LlmTracer } from '@agent/types';
 
 export interface PdfExtractInput {
     /** Raw bytes — PDF, PNG, JPEG, GIF, or WebP. The extractor sniffs
@@ -248,6 +250,15 @@ export interface BuildAnthropicPdfExtractorDeps {
     anthropic: AnthropicMessages;
     model: string;
     maxTokens?: number;
+    /**
+     * Optional Langfuse tracer. When supplied, each Anthropic.create call
+     * surfaces as a leaf `extract.vlm-call` generation observation in the
+     * trace tree (model, input/output summary, tokens in/out, stop_reason,
+     * startTime). Without this, the route span shows the HTTP shell with
+     * no LLM-call detail underneath. Optional so existing wiring without
+     * a tracer (test harnesses, CLI utilities) still works.
+     */
+    tracer?: LlmTracer;
 }
 
 /** Encode bytes to base64 without copying through a Node Buffer hot path. */
@@ -386,15 +397,47 @@ export function buildAnthropicPdfExtractor(deps: BuildAnthropicPdfExtractorDeps)
             // The agent's AnthropicMessages structural type accepts the SDK's
             // create() shape. PDF document blocks are typed in @anthropic-ai/sdk
             // but the project-local type is intentionally narrow; cast here.
+            const startTime = new Date();
             const response = await deps.anthropic.create(
                 messageRequest as unknown as Parameters<AnthropicMessages['create']>[0],
             );
 
             const responseAny = response as unknown as {
                 content: Array<{ type: string; text?: string }>;
-                usage?: { input_tokens?: number; output_tokens?: number };
+                usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
                 stop_reason?: string;
             };
+
+            // Surface the VLM call as a leaf Langfuse generation. Done HERE
+            // (not in a generationFrame) because the extractor has no
+            // subsequent work that should nest under it — the schema
+            // validator + parsing are local CPU work, not a billable LLM
+            // step. Recording always — including on parse failure — so the
+            // trace + cost rollup don't hide truncated / non-JSON cases.
+            // Pattern matches loop-runner / briefing's existing usage of
+            // summarizeForGeneration + recordGeneration.
+            if (deps.tracer) {
+                const summary = summarizeForGeneration(
+                    messageRequest as unknown as Parameters<typeof summarizeForGeneration>[0],
+                    response as unknown as Parameters<typeof summarizeForGeneration>[1],
+                );
+                deps.tracer.recordGeneration({
+                    name: 'extract.vlm-call',
+                    model: deps.model,
+                    input: summary.input,
+                    output: summary.output,
+                    inputTokens: responseAny.usage?.input_tokens ?? 0,
+                    outputTokens: responseAny.usage?.output_tokens ?? 0,
+                    ...(responseAny.usage?.cache_read_input_tokens !== undefined
+                        ? { cacheReadTokens: responseAny.usage.cache_read_input_tokens }
+                        : {}),
+                    ...(responseAny.usage?.cache_creation_input_tokens !== undefined
+                        ? { cacheWriteTokens: responseAny.usage.cache_creation_input_tokens }
+                        : {}),
+                    startTime,
+                });
+            }
+
             const textBlock = responseAny.content.find((b) => b.type === 'text');
             const rawText = stripJsonFence(textBlock?.text ?? '');
             const tokensIn  = responseAny.usage?.input_tokens  ?? 0;

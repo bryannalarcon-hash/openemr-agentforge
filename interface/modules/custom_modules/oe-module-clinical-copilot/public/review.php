@@ -29,6 +29,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../../../globals.php';
 require_once __DIR__ . '/agent_bridge.php';
 require_once __DIR__ . '/accept_db.php';
+require_once __DIR__ . '/dup_check.php';
 
 // Form submit path. Wave 2 wires accept_session → agent
 // /extraction/session so the chat handler can read the extraction from
@@ -208,13 +209,34 @@ if (((int) $row['patient_id']) > 0) {
 // Original uploaded filename (`documents.name`). Threaded through to
 // review.js → postMessage → panel.js → chat attachedDocs → citation
 // chip label. Plan §6 Group B Δ6.
+//
+// Also pull `documents.hash` here so we can refresh the file-level
+// dup-check state at modal-open time. The same check ran on upload,
+// but the user wants the warning visible INSIDE the review modal
+// (not just as the corner toast panel.js fires before the modal
+// opens). Refreshing on render keeps the banner accurate even if
+// the modal is opened later from history / multi-upload queue.
 $documentName = '';
+$documentHash = '';
 $docRow = sqlQuery(
-    'SELECT name FROM documents WHERE id = ? LIMIT 1',
+    'SELECT name, hash FROM documents WHERE id = ? LIMIT 1',
     [(int) $row['document_id']],
 );
-if (is_array($docRow) && isset($docRow['name'])) {
-    $documentName = (string) $docRow['name'];
+if (is_array($docRow)) {
+    $documentName = (string) ($docRow['name'] ?? '');
+    $documentHash = (string) ($docRow['hash'] ?? '');
+}
+
+// File-level dup-check refresh. Patient-scoped — same bytes under
+// a different chart never flag. Returns null when there's no prior
+// import; review.js renders the banner only when this is non-null.
+$dupCheckFile = null;
+if (((int) $row['patient_id']) > 0 && $documentHash !== '') {
+    $dupCheckFile = w2_dup_check_file(
+        (int) $row['patient_id'],
+        (int) $row['document_id'],
+        $documentHash,
+    );
 }
 
 $webRoot = (string) ($GLOBALS['webroot'] ?? '');
@@ -261,6 +283,12 @@ $boot = [
     // tier === 'stub' so a clinician never mistakes canned data for a
     // real extraction.
     'extraction_tier'      => (string) $row['extraction_tier'],
+    // File-level dup-check state, refreshed at modal-open. When the
+    // same bytes were already imported for this patient, review.js
+    // renders a yellow banner (same shape as patient-mismatch) so
+    // the clinician sees the warning while reviewing — not just
+    // the 6s corner toast that flashes pre-modal-open.
+    'dup_check'            => ['file' => $dupCheckFile],
 ];
 
 ?><!DOCTYPE html>
