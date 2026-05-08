@@ -241,6 +241,113 @@ test('citation-finder: happy path — Haiku picks chunk → citation attached', 
     assert.equal(rerankGen.parent, 'rag.search');
 });
 
+test('citation-finder: null pick → synthesizes a stub citation (Q5 Part A)', async () => {
+    // Demo prep: a marker the LLM couldn't ground (chunk_id: null) used to
+    // disappear silently — no chip rendered, no signal that the prose
+    // contained an unsourced claim. The new behavior synthesizes a
+    // verified=false stub citation labeled '<no supporting source found>'
+    // so panel.js renders an amber-warning chip in the marker's slot.
+    const tracer = new StackTracer();
+    const embedder = new StubEmbedder(32);
+    const store = new MemoryChunkStore();
+    const meta = {
+        guideline_id: 'ada-2026',
+        version: '2026',
+        section: 'A1c Goals',
+        url: 'https://example.com',
+        license: 'paraphrase_cited' as const,
+        authority: 'ADA',
+    };
+    await store.upsert([
+        {
+            chunk_id: 'ada-2026:a1c-goals:0',
+            guideline_id: 'ada-2026',
+            section: 'A1c Goals',
+            text: 'A1c goal for non-pregnant adults is generally below 7 percent.',
+            token_count: 12,
+            metadata: meta,
+            embedding: (await embedder.embed(['ada a1c']))[0]!,
+        },
+    ]);
+    const retriever = buildRetriever({ embedder, store, reranker: new IdentityReranker() });
+
+    // LLM responds with chunk_id: null for claim 1 → no real source
+    // found. Finder must synthesize a stub.
+    const anth = new MockAnthropic([
+        textResponse(JSON.stringify({ picks: [{ claim: 1, chunk_id: null }] })),
+    ]);
+    const finder = buildCitationFinder({ retriever, tracer, anthropic: anth.messages });
+
+    const draft: FinalAnswer = {
+        answer: 'Statin grade B applies for ASCVD risk ≥ 10% [claim:1].',
+        citations: [],
+        confidence: 'medium',
+    };
+    const out = await finder.attach({ draft, ctx: stubCtx, acceptedDocIds: [] });
+
+    assert.equal(out.citations.length, 1, 'one marker → one stub citation');
+    const stub = out.citations[0]!;
+    assert.equal(stub.resourceType, 'Guideline');
+    assert.equal(stub.resourceId, 'unsourced');
+    assert.equal(stub.source_type, 'guideline');
+    assert.equal(stub.verified, false);
+    assert.equal(stub.label, '<no supporting source found>');
+    assert.match(stub.claim, /Statin grade B/, 'stub.claim should carry the marker context');
+});
+
+test('citation-finder: marker with no LLM pick at all → also synthesizes a stub (Q5 Part A)', async () => {
+    // Defensive case — the LLM might omit a claim entirely from its
+    // picks[] array (instead of returning chunk_id:null). The finder
+    // must still synthesize a stub for that marker so the chip slot
+    // is filled.
+    const tracer = new StackTracer();
+    const embedder = new StubEmbedder(32);
+    const store = new MemoryChunkStore();
+    const meta = {
+        guideline_id: 'ada-2026',
+        version: '2026',
+        section: 'A1c Goals',
+        url: 'https://example.com',
+        license: 'paraphrase_cited' as const,
+        authority: 'ADA',
+    };
+    await store.upsert([
+        {
+            chunk_id: 'ada-2026:a1c-goals:0',
+            guideline_id: 'ada-2026',
+            section: 'A1c Goals',
+            text: 'A1c goal for non-pregnant adults is generally below 7 percent.',
+            token_count: 12,
+            metadata: meta,
+            embedding: (await embedder.embed(['ada a1c']))[0]!,
+        },
+    ]);
+    const retriever = buildRetriever({ embedder, store, reranker: new IdentityReranker() });
+
+    // LLM picks only claim 1, omits claim 2 entirely.
+    const anth = new MockAnthropic([
+        textResponse(JSON.stringify({
+            picks: [{ claim: 1, chunk_id: 'ada-2026:a1c-goals:0', quote: 'below 7 percent' }],
+        })),
+    ]);
+    const finder = buildCitationFinder({ retriever, tracer, anthropic: anth.messages });
+
+    const draft: FinalAnswer = {
+        answer: 'A1c goal is below 7% [claim:1]. BP target is below 130/80 [claim:2].',
+        citations: [],
+        confidence: 'medium',
+    };
+    const out = await finder.attach({ draft, ctx: stubCtx, acceptedDocIds: [] });
+
+    assert.equal(out.citations.length, 2, 'two markers → real + stub');
+    const real = out.citations.find((c) => c.resourceId === 'ada-2026');
+    const stub = out.citations.find((c) => c.resourceId === 'unsourced');
+    assert.ok(real, 'claim 1 should have a real ADA citation');
+    assert.ok(stub, 'claim 2 should have a stub citation');
+    assert.equal(stub!.verified, false);
+    assert.equal(stub!.label, '<no supporting source found>');
+});
+
 test('citation-finder: malformed Haiku JSON → no citations attached, draft unchanged', async () => {
     const tracer = new StackTracer();
     const embedder = new StubEmbedder(32);
