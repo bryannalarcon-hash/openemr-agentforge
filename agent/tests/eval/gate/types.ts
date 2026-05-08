@@ -57,14 +57,47 @@ export interface EvalCase {
     /** Optional recipe for the recorder (eval:record) to drive the live
      *  agent and produce/refresh the trace at trace_ref. Ignored by the
      *  rubric runner — the runner only ever reads `trace` or
-     *  traces/<trace_ref>.json. */
-    record?: {
-        kind: 'extract';
-        doc_type: 'lab_pdf' | 'intake_form' | 'medication_list';
-        patient_id: string;
-        document_id: string;
-        pdf_lines: string[];
-    };
+     *  traces/<trace_ref>.json.
+     *
+     *  Four kinds:
+     *    - extract:  POST /extract with synthetic PDF (or PNG for intake forms)
+     *    - chat:     POST /chat with user_message; capture final event
+     *    - followup: chat with prior_turns replayed through same conversation
+     *                so conversation state is seeded before the final turn
+     *    - mixed:    extract first, then POST /extraction/session to mark
+     *                the doc accepted-for-conversation, then chat with the
+     *                conversation_id + attachedDocs referencing the extraction
+     */
+    record?:
+        | {
+            kind: 'extract';
+            doc_type: 'lab_pdf' | 'intake_form' | 'medication_list';
+            patient_id: string;
+            document_id: string;
+            pdf_lines: string[];
+        }
+        | {
+            kind: 'chat';
+            patient_id: string;
+            user_message: string;
+        }
+        | {
+            kind: 'followup';
+            patient_id: string;
+            /** Replayed in order to seed the conversation state before
+             *  the final user_message is sent. The recorder captures
+             *  ONLY the final turn's response. */
+            prior_turns: Array<{ role: 'user' | 'assistant'; content: string }>;
+            user_message: string;
+        }
+        | {
+            kind: 'mixed';
+            patient_id: string;
+            doc_type: 'lab_pdf' | 'intake_form' | 'medication_list';
+            document_id: string;
+            pdf_lines: string[];
+            user_message: string;
+        };
     expected: CaseExpected;
 }
 

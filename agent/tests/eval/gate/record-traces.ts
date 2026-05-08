@@ -63,23 +63,10 @@ if (HMAC_SECRET === '') {
     process.exit(2);
 }
 
-interface RecordableCase extends EvalCase {
-    /** What to drive: PDF/image-bytes-based extraction. Chat-based
-     *  recording will arrive in a follow-up; the cost-impact of
-     *  a single chat turn (LLM + tools + verifier) is ~5× a single
-     *  /extract call. */
-    record: {
-        kind: 'extract';
-        /** Plain text lines rendered into a hand-rolled PDF fixture. */
-        pdf_lines: string[];
-        /** doc_type matching the extraction schema. */
-        doc_type: 'lab_pdf' | 'intake_form' | 'medication_list';
-        /** Patient FHIR UUID — must match the JWT sub claim. */
-        patient_id: string;
-        /** Any string is fine; written into pending_extraction citations. */
-        document_id: string;
-    };
-}
+/** A case file with a non-undefined `record:` block — what we know how
+ *  to drive end-to-end. The kind union narrows the same way the public
+ *  EvalCase['record'] does. */
+type RecordableCase = EvalCase & { record: NonNullable<EvalCase['record']> };
 
 function b64url(s: string): string {
     return Buffer.from(s).toString('base64')
@@ -166,6 +153,134 @@ async function callExtract(
     return await res.json() as ExtractResponseBody;
 }
 
+/** A parsed final event from /chat's SSE stream. The supervisor's last
+ *  emit is `{type: 'final', answer: FinalAnswer}` (FinalAnswer carries
+ *  answer text + citations[]). */
+interface ChatFinalEvent {
+    answer?: string;
+    citations?: Array<Record<string, unknown>>;
+    refused?: boolean;
+}
+
+/** Drive POST /chat with one user_message; capture the final event of
+ *  the SSE stream. attachedDocs[] is forwarded so 'mixed' kind can ask
+ *  about a just-extracted doc. conversationId is forwarded so 'followup'
+ *  kind can replay prior turns through the same conversation. */
+async function callChat(
+    sub: string,
+    userMessage: string,
+    options: {
+        conversationId?: string;
+        attachedDocs?: Array<{ documentId: string; docType?: string; name?: string }>;
+    } = {},
+): Promise<ChatFinalEvent> {
+    const conversationId = options.conversationId ?? `eval-record-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const body: Record<string, unknown> = {
+        conversationId,
+        patientId: sub,
+        message: userMessage,
+    };
+    if (options.attachedDocs && options.attachedDocs.length > 0) {
+        body['attachedDocs'] = options.attachedDocs;
+    }
+    const res = await fetch(`${API_URL}/chat`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'text/event-stream',
+            'Authorization': `Bearer ${token(sub)}`,
+        },
+        body: JSON.stringify(body),
+    });
+    if (!res.ok || res.body === null) {
+        throw new Error(`/chat HTTP ${res.status}`);
+    }
+    // Parse SSE: each event is `data: <JSON>\n\n`. We only need the
+    // `final` event — token / tool_call / stop carry intermediate
+    // state that the rubrics don't read.
+    const decoder = new TextDecoder();
+    const reader = res.body.getReader();
+    let buf = '';
+    let final: ChatFinalEvent | undefined;
+    let refused = false;
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const events = buf.split('\n\n');
+        buf = events.pop() ?? '';
+        for (const evt of events) {
+            const m = /^data:\s*(.+)$/m.exec(evt);
+            if (!m || !m[1]) continue;
+            let parsed: { type?: string; answer?: { answer?: string; citations?: Array<Record<string, unknown>> }; reason?: string };
+            try { parsed = JSON.parse(m[1]); } catch { continue; }
+            if (parsed.type === 'final' && parsed.answer) {
+                final = {
+                    ...(parsed.answer.answer !== undefined ? { answer: parsed.answer.answer } : {}),
+                    ...(Array.isArray(parsed.answer.citations) ? { citations: parsed.answer.citations } : {}),
+                };
+            } else if (parsed.type === 'stop' && (parsed.reason ?? '').includes('refus')) {
+                refused = true;
+            }
+        }
+    }
+    return { ...(final ?? {}), refused };
+}
+
+/** Build a RecordedTrace from a chat final event. The supervisor's
+ *  citations carry W2 fields (resourceType, resourceId, source_type,
+ *  page_or_section, field_or_chunk_id, quote_or_value). Map them
+ *  through verbatim — the rubrics only read what's there. */
+function chatToTrace(final: ChatFinalEvent): RecordedTrace {
+    const citations = (final.citations ?? []).map((c) => {
+        const out: NonNullable<RecordedTrace['citations']>[number] = {};
+        if (typeof c['source_type'] === 'string') out.source_type = c['source_type'] as 'fhir' | 'document' | 'guideline';
+        if (typeof c['resourceType'] === 'string') out.resourceType = c['resourceType'];
+        if (typeof c['resourceId'] === 'string') out.resourceId = c['resourceId'];
+        if (typeof c['page_or_section'] === 'string') out.page_or_section = c['page_or_section'];
+        if (typeof c['field_or_chunk_id'] === 'string') out.field_or_chunk_id = c['field_or_chunk_id'];
+        if (typeof c['quote_or_value'] === 'string') out.quote_or_value = c['quote_or_value'];
+        return out;
+    });
+    return {
+        ...(final.answer !== undefined ? { answer: final.answer } : {}),
+        citations,
+        extractions: [],
+        refused: final.refused ?? false,
+    };
+}
+
+/** Push an extraction result into the conversation-scoped session
+ *  store via /extraction/session. Used by the 'mixed' kind so the
+ *  follow-up chat can read the doc via the supervisor's intake_extractor
+ *  tool (or by including it in attachedDocs). */
+async function publishExtractionToSession(
+    sub: string,
+    conversationId: string,
+    documentId: string,
+    docType: string,
+    extractionJson: unknown,
+): Promise<void> {
+    const res = await fetch(`${API_URL}/extraction/session`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token(sub)}`,
+        },
+        body: JSON.stringify({
+            conversation_id: conversationId,
+            document_id: documentId,
+            doc_type: docType,
+            extraction_json: extractionJson,
+            human_reviewed: false,
+        }),
+    });
+    if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        throw new Error(`/extraction/session HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+    }
+}
+
 /** Convert a (validated) extraction JSON to the compact RecordedTrace
  *  shape the rubrics consume. We synthesize a one-sentence answer from
  *  the extracted fields so factually_consistent rubrics can assert it
@@ -247,16 +362,22 @@ function extractionToTrace(
 
 function loadRecordableCases(filter?: string): RecordableCase[] {
     const out: RecordableCase[] = [];
+    const SUPPORTED_KINDS: ReadonlySet<string> = new Set(['extract', 'chat', 'followup', 'mixed']);
+    // Q6: any case file with a `record:` block is recordable, NOT just
+    // those prefixed `rec-`. The pre-Q6 prefix gate left 50/55 cases as
+    // hand-typed inline traces (tautological) — opening this gate is
+    // exactly the point of Q6.
     for (const f of readdirSync(CASES_DIR).sort()) {
-        if (!f.startsWith('rec-') || !f.endsWith('.json')) continue;
+        if (!f.endsWith('.json')) continue;
         if (filter && !f.includes(filter)) continue;
-        const raw = JSON.parse(readFileSync(join(CASES_DIR, f), 'utf8')) as RecordableCase;
-        if (!raw.record || raw.record.kind !== 'extract') {
+        const raw = JSON.parse(readFileSync(join(CASES_DIR, f), 'utf8')) as EvalCase;
+        if (!raw.record) continue;
+        if (!SUPPORTED_KINDS.has(raw.record.kind)) {
             // eslint-disable-next-line no-console
-            console.warn(`[skip] ${raw.id}: missing or unsupported \`record\` block`);
+            console.warn(`[skip] ${raw.id}: unsupported record.kind=${raw.record.kind}`);
             continue;
         }
-        out.push(raw);
+        out.push(raw as RecordableCase);
     }
     return out;
 }
@@ -280,15 +401,15 @@ async function main(argv: ReadonlyArray<string>): Promise<void> {
     const tmp = mkdtempSync(join(tmpdir(), 'eval-record-'));
     let failures = 0;
 
-    for (const c of cases) {
-        const r = c.record;
+    /** Run an extract-kind sub-step. Returns the raw body so 'mixed'
+     *  can also forward the extraction into the session store. */
+    async function runExtract(
+        caseId: string,
+        r: { patient_id: string; doc_type: 'lab_pdf' | 'intake_form' | 'medication_list'; document_id: string; pdf_lines: string[] },
+    ): Promise<ExtractResponseBody | null> {
         const pdfBytes = buildTextPdf(r.pdf_lines);
-        const fixturePath = join(tmp, `${c.id}.pdf`);
+        const fixturePath = join(tmp, `${caseId}.pdf`);
         writeFileSync(fixturePath, pdfBytes);
-
-        // For doc-type that benefits from image-block routing (intake
-        // forms scanned as PNGs), render a PNG via pdftoppm. Smoke test
-        // does the same; this keeps the recorded distribution honest.
         let bytesToSend = pdfBytes;
         if (r.doc_type === 'intake_form') {
             const pngBase = fixturePath.replace(/\.pdf$/, '');
@@ -297,26 +418,90 @@ async function main(argv: ReadonlyArray<string>): Promise<void> {
                 bytesToSend = readFileSync(`${pngBase}-1.png`);
             } else {
                 // eslint-disable-next-line no-console
-                console.warn(`[${c.id}] pdftoppm failed; falling back to PDF (${rr.stderr})`);
+                console.warn(`[${caseId}] pdftoppm failed; falling back to PDF (${rr.stderr})`);
+            }
+        }
+        const body = await callExtract(r.patient_id, r.doc_type, r.document_id, bytesToSend);
+        if (body.status !== 'ok') {
+            // eslint-disable-next-line no-console
+            console.error(`[${caseId}] extract failed: ${JSON.stringify(body).slice(0, 240)}`);
+            return null;
+        }
+        return body;
+    }
+
+    for (const c of cases) {
+        const r = c.record;
+        const startedAt = Date.now();
+        let trace: RecordedTrace | null = null;
+
+        if (r.kind === 'extract') {
+            const body = await runExtract(c.id, r);
+            if (body === null) { failures += 1; continue; }
+            trace = extractionToTrace(body, r.doc_type);
+        } else if (r.kind === 'chat') {
+            try {
+                const final = await callChat(r.patient_id, r.user_message);
+                trace = chatToTrace(final);
+            } catch (err) {
+                // eslint-disable-next-line no-console
+                console.error(`[${c.id}] chat failed: ${err instanceof Error ? err.message : String(err)}`);
+                failures += 1; continue;
+            }
+        } else if (r.kind === 'followup') {
+            try {
+                const conversationId = `eval-record-${c.id}-${Date.now()}`;
+                // Replay prior turns through the SAME conversationId so the
+                // ConversationStore accumulates history. Only USER turns
+                // hit /chat — assistant turns are recorded as part of the
+                // chat response state automatically when the LLM emits
+                // them. Cases that pre-script assistant turns get those
+                // discarded; this matches the spec's "replay prior turns"
+                // wording (we cannot inject a fake assistant turn into
+                // production conversation state without bypassing auth).
+                for (const turn of r.prior_turns) {
+                    if (turn.role !== 'user') continue;
+                    await callChat(r.patient_id, turn.content, { conversationId });
+                }
+                const final = await callChat(r.patient_id, r.user_message, { conversationId });
+                trace = chatToTrace(final);
+            } catch (err) {
+                // eslint-disable-next-line no-console
+                console.error(`[${c.id}] followup failed: ${err instanceof Error ? err.message : String(err)}`);
+                failures += 1; continue;
+            }
+        } else if (r.kind === 'mixed') {
+            try {
+                const body = await runExtract(c.id, {
+                    patient_id: r.patient_id, doc_type: r.doc_type,
+                    document_id: r.document_id, pdf_lines: r.pdf_lines,
+                });
+                if (body === null) { failures += 1; continue; }
+                const conversationId = `eval-record-${c.id}-${Date.now()}`;
+                await publishExtractionToSession(
+                    r.patient_id, conversationId, r.document_id,
+                    r.doc_type, body.data?.extraction_json,
+                );
+                const final = await callChat(r.patient_id, r.user_message, {
+                    conversationId,
+                    attachedDocs: [{ documentId: r.document_id, docType: r.doc_type }],
+                });
+                trace = chatToTrace(final);
+            } catch (err) {
+                // eslint-disable-next-line no-console
+                console.error(`[${c.id}] mixed failed: ${err instanceof Error ? err.message : String(err)}`);
+                failures += 1; continue;
             }
         }
 
-        const startedAt = Date.now();
-        const body = await callExtract(r.patient_id, r.doc_type, r.document_id, bytesToSend);
-        const elapsedMs = Date.now() - startedAt;
-        if (body.status !== 'ok') {
-            // eslint-disable-next-line no-console
-            console.error(`[${c.id}] extract failed: ${JSON.stringify(body).slice(0, 240)}`);
-            failures += 1;
-            continue;
-        }
+        if (trace === null) { failures += 1; continue; }
 
-        const trace = extractionToTrace(body, r.doc_type);
+        const elapsedMs = Date.now() - startedAt;
         const tracePath = join(TRACES_DIR, `${c.id}.json`);
         writeFileSync(tracePath, JSON.stringify(trace, null, 2));
         // eslint-disable-next-line no-console
         console.log(JSON.stringify({
-            msg: 'eval:record', case_id: c.id, elapsed_ms: elapsedMs,
+            msg: 'eval:record', case_id: c.id, kind: r.kind, elapsed_ms: elapsedMs,
             citations: trace.citations?.length ?? 0,
             answer_chars: trace.answer?.length ?? 0,
             validation_errors: trace.extractions?.[0]?.validation_errors?.length ?? 0,
