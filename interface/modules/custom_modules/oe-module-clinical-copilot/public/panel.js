@@ -1551,6 +1551,43 @@ document.getElementById('chat-input')?.addEventListener('keydown', (e) => {
  *  same #w2-doc-modal the doc-card uses (single modal experience across
  *  the panel) loaded with the cited source for source_type='document' or
  *  the chunk text + source URL for source_type='guideline'. */
+/**
+ * Look up an attached doc's record by documentId across every
+ * conversation in this page-load session. Citations carry only the
+ * documentId (as resourceId); they don't carry the conversationId, so
+ * we sweep all conversations.
+ *
+ * Returns the first matching record (or undefined). Used by the
+ * citation-chip render + click paths to recover the uploaded filename
+ * + a working controller.php?document URL when the agent-side
+ * backfill missed (real-Anthropic models sometimes emit document
+ * citations without source_doc_name set).
+ *
+ * @param {string} documentId — citation.resourceId
+ * @returns {{ documentId: string, docType: string, documentUrl?: string, name?: string } | undefined}
+ */
+function lookupAttachedDocRecord(documentId) {
+  if (!documentId) return undefined;
+  const wantedId = String(documentId);
+  // conversationAttachedDocs: Map<conversationId, [{...}]>
+  for (const list of conversationAttachedDocs.values()) {
+    if (!Array.isArray(list)) continue;
+    const hit = list.find((d) => String(d.documentId) === wantedId);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function lookupAttachedDocName(documentId) {
+  const rec = lookupAttachedDocRecord(documentId);
+  return (rec && typeof rec.name === 'string') ? rec.name : '';
+}
+
+function lookupAttachedDocUrl(documentId) {
+  const rec = lookupAttachedDocRecord(documentId);
+  return (rec && typeof rec.documentUrl === 'string') ? rec.documentUrl : '';
+}
+
 function renderCitationChips(wrap, citations) {
   if (!wrap || !Array.isArray(citations) || citations.length === 0) return;
   // Idempotent — drop any prior chip row.
@@ -1582,10 +1619,21 @@ function renderCitationChips(wrap, citations) {
     // uploaded filename (`source_doc_name`) over internal locators.
     // Truncate to 24 graphemes (Array.from handles multi-byte / emoji
     // filenames) + ellipsis, full name surfaced via title= for hover.
+    //
+    // Bug fix 2026-05-07: when the agent's citation_finder.backfill
+    // didn't populate source_doc_name (real-Anthropic models sometimes
+    // omit it even when prompted), recover the filename here from
+    // conversationAttachedDocs — the upload-response handler already
+    // stored the original filename keyed by documentId. Without this
+    // defense-in-depth fallback, the chip displayed the bare integer
+    // document_id (e.g. "3029 ✓") on those citations.
     let label;
     let titleAttr = '';
     if (st === 'document') {
-      const filename = c.source_doc_name || '';
+      let filename = c.source_doc_name || '';
+      if (!filename && c.resourceId) {
+        filename = lookupAttachedDocName(c.resourceId);
+      }
       if (filename) {
         const graphemes = Array.from(filename);
         label = graphemes.length > 24
@@ -1674,7 +1722,40 @@ function openCitationInDocModal(citation) {
 
   if (st === 'document') {
     const docId = citation.resourceId || '';
-    let url = `${API_URL_FOR_OPENEMR_RELATIVE()}/controller.php?document&retrieve&document_id=${encodeURIComponent(docId)}`;
+    // Bug fix 2026-05-07: prefer the documentUrl review.php pre-built
+    // for this attached doc — it already includes patient_id +
+    // as_file=false + original_file=true + disable_exit=false +
+    // show_original=true. Building from just `document_id` (the prior
+    // shape) returns 500 from controller.php because patient_id is
+    // required for the ACL gate. Fallback path retained for citations
+    // whose docId isn't in conversationAttachedDocs (shouldn't happen
+    // in practice — the LLM only cites attached docs — but keeps the
+    // chip from crashing if the map gets cleared).
+    const attachedUrl = lookupAttachedDocUrl(docId);
+    let url;
+    if (attachedUrl) {
+      url = attachedUrl;
+    } else {
+      // Defensive fallback. Mirrors review.php's URL shape so it
+      // works even when the attached-doc record is missing — uses
+      // the live INT_PID for patient_id.
+      const root = API_URL_FOR_OPENEMR_RELATIVE();
+      const params = new URLSearchParams({
+        document: '',
+        retrieve: '',
+        patient_id: String(INT_PID || ''),
+        document_id: String(docId),
+        as_file: 'false',
+        original_file: 'true',
+        disable_exit: 'false',
+        show_original: 'true',
+      });
+      // URLSearchParams emits `document=&retrieve=&...`; controller.php
+      // accepts the bare-flag form `document&retrieve&...` so strip the
+      // empty values for those two.
+      url = `${root}/controller.php?document&retrieve&`
+          + params.toString().replace(/^document=&retrieve=&/, '');
+    }
     const pageMatch = /p\.?\s*(\d+)/i.exec(citation.page_or_section || '');
     if (pageMatch) url += `#page=${pageMatch[1]}`;
     body.innerHTML = `
