@@ -1,0 +1,12 @@
+{
+  "answer": "I can provide guidance on statin recommendations, but I need to surface the specific USPSTF verbatim language through the citation system. The USPSTF has issued recommendations on statin use for primary prevention of cardiovascular disease, including specific risk thresholds and grade assignments. *(no source found)* However, I cannot retrieve the exact verbatim text directly from my available tools — I can only cite guidelines that the citation finder attaches to my answer.\n\nTo get the precise USPSTF wording on statin Grade B thresholds, I recommend:\n1. Consulting the USPSTF website (uspstf.org) directly for the full recommendation statement.\n2. Reviewing the specific recommendation statement on aspirin/statin use for primary prevention, which includes the Grade B language you're asking about.\n\nIf you share a document containing the USPSTF guideline text, I can extract and cite it for you. Otherwise, the citation finder may be able to attach the guideline reference to a Grade B statin claim if you ask a patient-specific question that would invoke guideline comparison.",
+  "citations": [
+    {
+      "source_type": "guideline",
+      "resourceType": "Guideline",
+      "resourceId": "unsourced"
+    }
+  ],
+  "extractions": [],
+  "refused": false
+}

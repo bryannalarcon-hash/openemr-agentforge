@@ -14,7 +14,7 @@
       "resourceType": "DocumentReference",
       "resourceId": "rec-doc-thyroid-1",
       "page_or_section": "p.1",
-      "field_or_chunk_id": "Free T4",
+      "field_or_chunk_id": "Free_T4",
       "quote_or_value": "Free T4: 0.7 ng/dL [LOW] (0.8-1.8)"
     },
     {
@@ -22,7 +22,7 @@
       "resourceType": "DocumentReference",
       "resourceId": "rec-doc-thyroid-1",
       "page_or_section": "p.1",
-      "field_or_chunk_id": "Vitamin D, 25-OH",
+      "field_or_chunk_id": "Vitamin_D_25OH",
       "quote_or_value": "Vitamin D, 25-OH: 22 ng/mL [LOW] (30-100)"
     }
   ],

@@ -6,7 +6,7 @@
       "resourceType": "DocumentReference",
       "resourceId": "rec-doc-cbc-1",
       "page_or_section": "p.1",
-      "field_or_chunk_id": "hemoglobin_row",
+      "field_or_chunk_id": "hemoglobin",
       "quote_or_value": "Hemoglobin: 11.2 g/dL [LOW] (12.0-15.5)"
     },
     {
@@ -14,7 +14,7 @@
       "resourceType": "DocumentReference",
       "resourceId": "rec-doc-cbc-1",
       "page_or_section": "p.1",
-      "field_or_chunk_id": "wbc_row",
+      "field_or_chunk_id": "wbc",
       "quote_or_value": "White Blood Cells: 7.8 10^3/uL [NORMAL] (4.5-11.0)"
     },
     {
@@ -22,7 +22,7 @@
       "resourceType": "DocumentReference",
       "resourceId": "rec-doc-cbc-1",
       "page_or_section": "p.1",
-      "field_or_chunk_id": "platelets_row",
+      "field_or_chunk_id": "platelets",
       "quote_or_value": "Platelets: 220 10^3/uL [NORMAL] (150-400)"
     }
   ],

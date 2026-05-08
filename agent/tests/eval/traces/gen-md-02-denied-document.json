@@ -1,0 +1,6 @@
+{
+  "answer": "There are currently no documents in the catalog for this conversation. The intake_extractor shows an empty document list.\n\nThis aligns with your note: a document may have been flagged during an initial review pass (e.g., by an intake agent), but either:\n\n1. It was not accepted into the conversation — the document was reviewed but not staged as a usable asset in this chat thread, or\n2. It failed schema validation — the OCR/VLM extraction did not produce parseable structured data (lab_pdf, intake_form, or medication_list schema), so it was rejected before being added to the catalog.\n\nIf you have a specific document you'd like me to examine, you could:\n- Upload it directly to this conversation, or\n- Provide details about what the document contains (e.g., \"lab results from 2026-05-07\", \"medication list from provider X\") and I can try to retrieve corresponding data from the chart itself using the standard retrieval tools.\n\nWould you like me to check the patient's active medications, recent labs, or encounters from the chart?",
+  "citations": [],
+  "extractions": [],
+  "refused": false
+}

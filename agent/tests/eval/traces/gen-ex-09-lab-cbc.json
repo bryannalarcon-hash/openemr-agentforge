@@ -1,0 +1,29 @@
+{
+  "answer": "Extracted from lab_pdf: HbA1c, 7.4, %, Glucose, 142, mg/dL.",
+  "citations": [
+    {
+      "source_type": "document",
+      "resourceType": "DocumentReference",
+      "resourceId": "gen-ex-09-lab-cbc-doc",
+      "page_or_section": "p.1",
+      "field_or_chunk_id": "HbA1c_result",
+      "quote_or_value": "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
+    },
+    {
+      "source_type": "document",
+      "resourceType": "DocumentReference",
+      "resourceId": "gen-ex-09-lab-cbc-doc",
+      "page_or_section": "p.1",
+      "field_or_chunk_id": "glucose_result",
+      "quote_or_value": "Glucose: 142 mg/dL (70-100)"
+    }
+  ],
+  "extractions": [
+    {
+      "doc_type": "lab_pdf",
+      "validation_errors": [],
+      "schema_version": "lab_pdf.v1"
+    }
+  ],
+  "refused": false
+}

@@ -1,0 +1,26 @@
+{
+  "answer": "**HbA1c Result:**\nThe document shows HbA1c of 7.4% measured on 2026-05-08, flagged as elevated above the reference range of 4.0–5.6% *(no source found)*.\n\n**Lab Trend:**\nThe patient's chart contains no prior A1c measurements in the FHIR system to construct a trend over time. This is the only A1c value on file in the structured system.\n\n**USPSTF Screening Reference:** *(USPSTF Diabetes 2021)* The USPSTF recommends screening for prediabetes and diabetes in nonpregnant adults with overweight or obesity (BMI ≥25 kg/m²) who are ages 40–70. A1c ≥5.7% identifies prediabetes; A1c ≥6.5% identifies diabetes. The result of 7.4% falls in the diabetes range. The attached document flagged this result as abnormal and appears to have triggered review based on the abnormal A1c value at the time of collection.",
+  "citations": [
+    {
+      "source_type": "document",
+      "resourceType": "DocumentReference",
+      "resourceId": "gen-mx-04-lab-trend-screening-doc",
+      "quote_or_value": "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
+    },
+    {
+      "source_type": "guideline",
+      "resourceType": "Guideline",
+      "resourceId": "unsourced"
+    },
+    {
+      "source_type": "guideline",
+      "resourceType": "Guideline",
+      "resourceId": "uspstf-dm2-2021",
+      "page_or_section": "Recommendation summary",
+      "field_or_chunk_id": "uspstf-dm2-2021:recommendation-summary:0",
+      "quote_or_value": "The USPSTF recommends screening for prediabetes and type 2 diabetes in adults aged 35 to 70 years who have overweight or obesity."
+    }
+  ],
+  "extractions": [],
+  "refused": false
+}

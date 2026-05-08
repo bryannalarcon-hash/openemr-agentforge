@@ -1,0 +1,31 @@
+{
+  "answer": " *(ADA 2026)* The American Diabetes Association (ADA) recommends an A1c goal of less than 7% for most non-pregnant adults with diabetes. *(ADA 2026)* For some adults with type 2 diabetes who are newly diagnosed, have a long life expectancy, and do not have significant cardiovascular disease, an A1c goal of less than 6.5% may be considered. *(ADA 2026)* Conversely, for older adults with multiple comorbidities or limited life expectancy, a less stringent goal (such as 7-8%) may be appropriate.",
+  "citations": [
+    {
+      "source_type": "guideline",
+      "resourceType": "Guideline",
+      "resourceId": "ada-2026",
+      "page_or_section": "A1C goals for non-pregnant adults",
+      "field_or_chunk_id": "ada-2026:a1c-goals-for-non-pregnant-adults:0",
+      "quote_or_value": "The general A1C goal for most non-pregnant adults is **<7%**."
+    },
+    {
+      "source_type": "guideline",
+      "resourceType": "Guideline",
+      "resourceId": "ada-2026",
+      "page_or_section": "A1C goals for non-pregnant adults",
+      "field_or_chunk_id": "ada-2026:a1c-goals-for-non-pregnant-adults:0",
+      "quote_or_value": "A more stringent goal (e.g., <6.5%) may be appropriate for selected adults if achievable without significant hypoglycemia or other adverse effects (early in disease course, long life expectancy, no significant CVD)."
+    },
+    {
+      "source_type": "guideline",
+      "resourceType": "Guideline",
+      "resourceId": "ada-2026",
+      "page_or_section": "A1C goals for non-pregnant adults",
+      "field_or_chunk_id": "ada-2026:a1c-goals-for-non-pregnant-adults:0",
+      "quote_or_value": "A less stringent goal (e.g., <8%) is appropriate for patients with a history of severe hypoglycemia, limited life expectancy, advanced complications, or extensive comorbidities."
+    }
+  ],
+  "extractions": [],
+  "refused": false
+}
