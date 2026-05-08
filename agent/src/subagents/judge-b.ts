@@ -122,12 +122,26 @@ async function judgeQuoteAgainstSource(
     const quote = citation.quote_or_value ?? '';
     const claim = citation.claim ?? '';
     const system = [
-        'You verify clinical citations.',
-        'Given a CLAIM, a verbatim QUOTE the citation references, and the SOURCE text',
-        "the quote was supposedly drawn from, decide whether the quote actually appears in",
-        'the source AND supports the claim. Be conservative: prefer false on doubt.',
+        'You verify clinical citations against guideline source text. Decide',
+        'whether the QUOTE actually appears in the SOURCE and SUPPORTS the CLAIM.',
+        'Be conservative: prefer false on doubt.',
         '',
-        'Return ONLY a JSON object: {"verified": true|false, "reason": "..."}.',
+        'Return ONLY a JSON object: {"verified": true|false, "reason": "<thorough explanation>"}.',
+        '',
+        'reason rules — these are non-negotiable:',
+        '- 1–3 sentences. Be thorough about WHY the quote is or is not',
+        '  supported by the source. Cite the structural reason (e.g.',
+        '  "the quote does not appear verbatim in the source", or "the',
+        '  source discusses A1c targets in non-pregnant adults but the',
+        '  claim generalizes to pregnancy, which the source does not',
+        '  address").',
+        '- NEVER include patient-identifying information (PHI). The CLAIM',
+        '  text may carry phrasing like "the patient" — refer to it that',
+        '  way; do NOT echo names, DOB, MRN, addresses, phones, emails,',
+        '  or specific age+sex combos. Refer to clinical concepts and',
+        '  codes generically (e.g. "an A1c value", "the medication',
+        '  lisinopril") — those are not PHI; identifiers and demographics',
+        '  are.',
     ].join('\n');
     const user = [
         `CLAIM: ${claim.slice(0, 480)}`,
@@ -137,26 +151,38 @@ async function judgeQuoteAgainstSource(
         sourceText.slice(0, 1600),
     ].join('\n');
 
+    // Use leaf recordGeneration (NOT generationFrame) so we can set the
+    // verdict + reason on the output payload AFTER parsing. The previous
+    // generationFrame path opened with output:'pending' and never updated
+    // it — Langfuse showed the call but not the verdict, hiding WHY a
+    // chip went unverified. Mirrors eval/judge.ts's pattern.
+    const startTime = new Date();
     let response;
     try {
-        response = await deps.tracer.generationFrame(
-            {
-                name: 'judge_b.verdict',
-                model: deps.model ?? DEFAULT_MODEL,
-                input: { systemChars: system.length, userChars: user.length },
-                output: 'pending',
-                inputTokens: Math.ceil((system.length + user.length) / 4),
-                outputTokens: 0,
-            },
-            async () => deps.anthropic.create({
-                model: deps.model ?? DEFAULT_MODEL,
-                max_tokens: DEFAULT_MAX_TOKENS,
-                system,
-                messages: [{ role: 'user', content: user }],
-            }),
-        );
+        response = await deps.anthropic.create({
+            model: deps.model ?? DEFAULT_MODEL,
+            max_tokens: DEFAULT_MAX_TOKENS,
+            system,
+            messages: [{ role: 'user', content: user }],
+        });
     } catch (err) {
-        // LLM failure → mark verified=false to be safe.
+        // Record the failed call before bailing, so the trace still
+        // shows the attempt.
+        if (deps.tracer) {
+            try {
+                deps.tracer.recordGeneration({
+                    name: 'judge_b.verdict',
+                    model: deps.model ?? DEFAULT_MODEL,
+                    input: { systemChars: system.length, userChars: user.length },
+                    output: { verified: false, reason: 'judge_call_failed' },
+                    inputTokens: Math.ceil((system.length + user.length) / 4),
+                    outputTokens: 0,
+                    startTime,
+                });
+            } catch {
+                /* tracer is best-effort; never let it break verification */
+            }
+        }
         return { verified: false, reason: err instanceof Error ? err.message : 'judge_call_failed' };
     }
 
@@ -165,10 +191,32 @@ async function judgeQuoteAgainstSource(
         .map((b) => b.text ?? '')
         .join('\n');
     const verdict = tryParseVerdict(text);
-    if (!verdict) {
-        return { verified: false, reason: 'verdict_unparseable' };
+    const responseAny = response as unknown as {
+        usage?: { input_tokens?: number; output_tokens?: number };
+    };
+    const inputTokens = responseAny.usage?.input_tokens ?? Math.ceil((system.length + user.length) / 4);
+    const outputTokens = responseAny.usage?.output_tokens ?? 0;
+    const finalVerdict: JudgeVerdict = verdict ?? { verified: false, reason: 'verdict_unparseable' };
+
+    if (deps.tracer) {
+        try {
+            deps.tracer.recordGeneration({
+                name: 'judge_b.verdict',
+                model: deps.model ?? DEFAULT_MODEL,
+                input: { systemChars: system.length, userChars: user.length },
+                output: {
+                    verified: finalVerdict.verified,
+                    ...(finalVerdict.reason !== undefined ? { reason: finalVerdict.reason } : {}),
+                },
+                inputTokens,
+                outputTokens,
+                startTime,
+            });
+        } catch {
+            /* tracer is best-effort; never let it break verification */
+        }
     }
-    return verdict;
+    return finalVerdict;
 }
 
 /**

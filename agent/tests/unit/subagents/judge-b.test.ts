@@ -18,6 +18,7 @@
  */
 
 import * as assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { buildJudgeB } from '../../../src/subagents/judge-b.ts';
@@ -333,6 +334,63 @@ test('judge_b: retriever=null on guideline citation → relabel', async () => {
     });
     assert.equal(out.citations[0]!.verified, false);
     assert.equal(out.citations[0]!.label, '<unverified>');
+});
+
+test('judge_b: judge_b.verdict generation carries verified + reason in output, not "pending"', async () => {
+    // Pre-fix: generationFrame opened with output:"pending" and never
+    // updated it, so Langfuse showed the call but no verdict. Now uses
+    // leaf recordGeneration with the parsed {verified, reason} after
+    // the Anthropic call returns.
+    const { MockTracer } = await import('../../../src/fixtures/mocks/mock-tracer.ts');
+    const tracer = new MockTracer();
+    const retriever = await buildRetrieverWithChunks([
+        { id: 'g1:s:0', text: 'A1c goal is below 7 percent.' },
+    ]);
+    const anth = new MockAnthropic([
+        textResponse(JSON.stringify({
+            verified: false,
+            reason: 'The source describes A1c goals in non-pregnant adults; the claim generalizes to pregnancy which the source does not address.',
+        })),
+    ]);
+    const judge = buildJudgeB({ retriever, tracer, anthropic: anth.messages });
+    const cite: Citation = {
+        resourceType: 'Guideline',
+        resourceId: 'g1',
+        claim: 'A1c goal in pregnant patients',
+        source_type: 'guideline',
+        field_or_chunk_id: 'g1:s:0',
+        quote_or_value: 'below 7 percent',
+    };
+
+    await tracer.trace('t', async () => judge.verify({
+        answer: { answer: 'x', citations: [cite], confidence: 'medium' },
+        ctx: stubCtx,
+        verifierFailures: [],
+    }));
+
+    const gen = tracer.generations.find((g) => g.name === 'judge_b.verdict');
+    assert.ok(gen, 'judge_b.verdict generation must be recorded');
+    const output = gen.output as { verified?: boolean; reason?: string };
+    assert.equal(output.verified, false,
+        'output.verified must reach Langfuse');
+    assert.match(output.reason ?? '', /pregnancy/,
+        'output.reason must carry the LLM-produced explanation, not "pending"');
+});
+
+test('judge_b: judge_b.verdict system prompt forbids PHI and requires thorough reason', () => {
+    // Static check: the prompt must require thorough reasoning AND
+    // forbid PHI in the reason text. Both rules are needed because the
+    // reason is forwarded verbatim to Langfuse.
+    const judgeBSrc = readFileSync(
+        new URL('../../../src/subagents/judge-b.ts', import.meta.url),
+        'utf8',
+    );
+    assert.match(judgeBSrc, /thorough/i,
+        'judge_b.verdict system prompt must require thorough reasoning');
+    assert.match(judgeBSrc, /PHI|patient-identifying/,
+        'judge_b.verdict system prompt must forbid PHI');
+    assert.match(judgeBSrc, /MRN/,
+        'judge_b.verdict system prompt must call out MRN exclusion');
 });
 
 test('judge_b: stub citation (resourceId="unsourced") passes through without LLM call (Q5 Part A)', async () => {
