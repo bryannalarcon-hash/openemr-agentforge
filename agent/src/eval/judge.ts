@@ -39,12 +39,38 @@ export interface JudgeLlmConfig {
   readonly tracer?: LlmTracer;
 }
 
+// The reasoning string is forwarded verbatim to Langfuse as part of the
+// generation's output payload (see HaikuJudgeLlm.recordGen). The PHI
+// scrubber only filters object KEYS, so any PHI inside this free-form
+// string would survive — hence the explicit, hard PHI rules in the
+// prompt. We accept some residual risk of LLM noncompliance, but the
+// alternative (collapsing every disagreement into a single
+// 'judge_disagreed' token) hides the WHY from anyone debugging
+// unverified chips and makes the trace useless for triage.
 const DEFAULT_SYSTEM_PROMPT = [
-  'You are an evaluation judge. Read the prompt and any supplied resources,',
-  'then output ONLY a JSON object of the form',
-  '{"verdict": true|false, "reasoning": "<one short sentence>"}.',
-  'Do not include any other text. The verdict must be a JSON boolean.',
-].join(' ');
+  'You are an evaluation judge for a clinical co-pilot. Read the prompt',
+  'and any supplied resources, then output ONLY a JSON object of the form',
+  '{"verdict": true|false, "reasoning": "<thorough explanation>"}.',
+  'Do not include any other text outside that JSON object.',
+  '',
+  'reasoning rules — these are non-negotiable:',
+  '- 1–3 sentences. Be thorough about WHY the verdict is true or false.',
+  '  Cite the structural reason (e.g. "the cited Observation\'s coded',
+  '  display does not match the claim", or "the resource\'s coded',
+  '  category is `vital-signs`, not `laboratory`, so the claim that this',
+  '  is a lab result is unsupported").',
+  '- NEVER include patient-identifying information (PHI). That means:',
+  '  no names, no dates of birth, no MRNs, no addresses, no phone',
+  '  numbers, no email addresses, no specific ages with sex (e.g. say',
+  '  "the patient", not "the 67-year-old woman"). Refer to the resource',
+  '  by type ("the Observation", "the MedicationRequest", "the cited',
+  '  AllergyIntolerance") rather than by id or by patient identifier.',
+  '- It IS fine — and useful — to name a clinical concept, code, or',
+  '  value generically (e.g. "an A1c value of 7.4%", "the medication',
+  '  lisinopril 10mg", "an allergy to penicillin"). Concepts and codes',
+  '  are not PHI; identifiers and demographics are.',
+  '- The verdict must be a JSON boolean.',
+].join('\n');
 
 interface JudgeResponseText {
   readonly type: 'text';
@@ -166,7 +192,18 @@ export class HaikuJudgeLlm implements JudgeLlm {
     const parsed = parseVerdict(text);
     const tokensUsed = response.usage.input_tokens + response.usage.output_tokens;
 
-    this.recordGen('judge', response.usage.input_tokens, response.usage.output_tokens, args.resources?.length ?? 0, startTime);
+    // Forward the verdict + reasoning to Langfuse so a debugger can see
+    // WHY a claim was rejected. The DEFAULT_SYSTEM_PROMPT forbids PHI
+    // in `reasoning`; that's the only PHI gate on this path, so keep
+    // the prompt strict if you change the output shape here.
+    this.recordGen({
+      name: 'judge',
+      inputTokens: response.usage.input_tokens,
+      outputTokens: response.usage.output_tokens,
+      items: args.resources?.length ?? 0,
+      startTime,
+      output: { kind: 'judge', verdict: parsed.verdict, reasoning: parsed.reasoning },
+    });
 
     const out: { verdict: boolean; reasoning?: string; tokensUsed: number } = {
       verdict: parsed.verdict,
@@ -213,14 +250,17 @@ export class HaikuJudgeLlm implements JudgeLlm {
     const userContent = [
       `Verify each of the ${args.items.length} clinical claims below against its cited FHIR resources.`,
       `Output ONLY a JSON array with exactly ${args.items.length} entries, in order:`,
-      `[{"verdict": true|false, "reasoning": "<one short sentence>"}, ...]`,
+      `[{"verdict": true|false, "reasoning": "<thorough 1-3 sentence explanation, NO PHI>"}, ...]`,
       '',
       sections.join('\n\n'),
     ].join('\n');
 
     // Scale the token budget with batch size — each verdict needs ~30 tokens
-    // of output, plus reasoning. Leave headroom: 80 tokens/item, floor 256.
-    const defaultBudget = Math.max(256, args.items.length * 80);
+    // of output, plus reasoning. Bumped to 160 tokens/item floor 384 so the
+    // 1-3 sentence "thorough reasoning" the system prompt now requires
+    // actually fits under the cap (the old 80 tokens/item floor 256 was
+    // sized for the prior "<one short sentence>" wording).
+    const defaultBudget = Math.max(384, args.items.length * 160);
     const startTime = new Date();
     let response: Awaited<ReturnType<typeof this.client.messages.create>>;
     try {
@@ -240,21 +280,46 @@ export class HaikuJudgeLlm implements JudgeLlm {
     const verdicts = parseVerdictArray(text, args.items.length);
     const tokensUsed = response.usage.input_tokens + response.usage.output_tokens;
 
-    this.recordGen('judge-batch', response.usage.input_tokens, response.usage.output_tokens, args.items.length, startTime);
+    // Forward the per-item verdict tally + reasoning array so a
+    // debugger can see, in Langfuse, which items the judge rejected
+    // and why. Reasoning text is a free-form string — DEFAULT_SYSTEM_PROMPT
+    // forbids PHI in it; that's the only PHI gate on this path.
+    this.recordGen({
+      name: 'judge-batch',
+      inputTokens: response.usage.input_tokens,
+      outputTokens: response.usage.output_tokens,
+      items: args.items.length,
+      startTime,
+      output: {
+        kind: 'judge-batch',
+        verdicts: verdicts.map((v) => ({
+          verdict: v.verdict,
+          ...(v.reasoning !== undefined ? { reasoning: v.reasoning } : {}),
+        })),
+      },
+    });
 
     return { verdicts, tokensUsed };
   }
 
-  private recordGen(name: string, inputTokens: number, outputTokens: number, items: number, startTime: Date): void {
+  private recordGen(args: {
+    name: string;
+    inputTokens: number;
+    outputTokens: number;
+    items: number;
+    startTime: Date;
+    output: Record<string, unknown>;
+  }): void {
     if (this.tracer === undefined) return;
     try {
       this.tracer.recordGeneration({
+        name: args.name,
         model: this.model,
-        input: { kind: name, items },
-        output: { kind: name },
-        inputTokens,
-        outputTokens,
-        startTime,
+        input: { kind: args.name, items: args.items },
+        output: args.output,
+        inputTokens: args.inputTokens,
+        outputTokens: args.outputTokens,
+        startTime: args.startTime,
       });
     } catch {
       /* tracing is best-effort; never let it break verification */
