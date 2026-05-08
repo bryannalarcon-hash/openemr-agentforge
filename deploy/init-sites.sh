@@ -100,15 +100,16 @@ echo "init-sites: wrote $ENV_FILE with $(wc -l < "$ENV_FILE") env vars (values r
 # no-op. Patch the menu JSONs directly at boot so the entries appear under
 # the Misc top-level menu regardless of dispatcher availability.
 #
-# Idempotent: skips files that already contain a `menu_id` of `ccp0`.
+# Idempotent: every boot strips any existing ccp0/lf0 entries from the
+# misimg children, then prepends a fresh single pair. The previous
+# `grep -q '"menu_id":"ccp0"' …` guard relied on compact JSON encoding,
+# but json_encode(JSON_PRETTY_PRINT) writes `"menu_id": "ccp0"` (with a
+# space), so the guard never matched and every restart prepended another
+# duplicate pair to the Misc menu.
 MENU_DIR=/var/www/localhost/htdocs/openemr/interface/main/tabs/menu/menus
 LANGFUSE_DOMAIN="${RAILWAY_SERVICE_LANGFUSE_URL:-langfuse-production-90be.up.railway.app}"
 for menu_file in "$MENU_DIR/standard.json" "$MENU_DIR/chart_review.json"; do
     [ -f "$menu_file" ] || continue
-    if grep -q '"menu_id":"ccp0"' "$menu_file"; then
-        echo "init-sites: $menu_file already has Co-Pilot entry; skipping"
-        continue
-    fi
     php -r "
         \$file = '$menu_file';
         \$json = json_decode(file_get_contents(\$file), false);
@@ -130,12 +131,18 @@ for menu_file in "$MENU_DIR/standard.json" "$MENU_DIR/chart_review.json"; do
         ];
         foreach (\$json as &\$top) {
             if (isset(\$top->menu_id) && \$top->menu_id === 'misimg') {
+                // Strip every existing ccp0/lf0 child first so repeat boots
+                // don't accumulate duplicates.
+                \$top->children = array_values(array_filter(
+                    \$top->children,
+                    fn(\$c) => !isset(\$c->menu_id) || !in_array(\$c->menu_id, ['ccp0', 'lf0'], true)
+                ));
                 array_unshift(\$top->children, \$copilot, \$langfuse);
                 break;
             }
         }
         file_put_contents(\$file, json_encode(\$json, JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES));
-    " && echo "init-sites: injected Co-Pilot + Langfuse entries into $menu_file"
+    " && echo "init-sites: refreshed Co-Pilot + Langfuse entries in $menu_file"
 done
 
 cd /var/www/localhost/htdocs/openemr

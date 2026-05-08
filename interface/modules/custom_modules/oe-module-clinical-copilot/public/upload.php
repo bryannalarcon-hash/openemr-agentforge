@@ -83,20 +83,75 @@ function w2_respond(int $status, array $body): void
     exit;
 }
 
+/**
+ * Read csrf_private_key from whichever session storage is available —
+ * mirrors tab.php::copilotCsrfPrivateKey so verifyCsrfToken pairs against
+ * the same secret tab.php used at mint-time.
+ */
+function copilot_csrf_private_key(): string
+{
+    $factoryClass = '\\OpenEMR\\Common\\Session\\SessionWrapperFactory';
+    if (class_exists($factoryClass) && method_exists($factoryClass, 'getInstance')) {
+        $factory = $factoryClass::getInstance();
+        if (method_exists($factory, 'getActiveSession')) {
+            $session = $factory->getActiveSession();
+            $existing = (string) ($session->get('csrf_private_key') ?? '');
+            if ($existing !== '') {
+                return $existing;
+            }
+        }
+    }
+    return (string) ($_SESSION['csrf_private_key'] ?? '');
+}
+
+function copilot_verify_csrf_token(string $token): bool
+{
+    if ($token === '') {
+        return false;
+    }
+    $key = copilot_csrf_private_key();
+    if ($key === '') {
+        return false;
+    }
+    $expected = substr(hash_hmac('sha256', 'default', $key), 0, 40);
+    return hash_equals($expected, $token);
+}
+
+function copilot_session_authuser_id(?\Symfony\Component\HttpFoundation\Session\SessionInterface $session): int
+{
+    if ($session !== null) {
+        $v = $session->get('authUserID');
+        if ($v !== null && $v !== '') {
+            return (int) $v;
+        }
+    }
+    return (int) ($_SESSION['authUserID'] ?? 0);
+}
+
 try {
     if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
         w2_respond(405, ['status' => 'error', 'error' => 'method_not_allowed']);
     }
 
     // CSRF — accept either the standard token field or the X-CSRF-Token header
-    // (the chat panel posts via fetch with the header form). verifyCsrfToken
-    // requires the active session as its second argument; passing only the
-    // token throws ArgumentCountError on PHP 8+.
-    $csrfToken = $_POST['csrf_token_form']
-        ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-    $session = SessionWrapperFactory::getInstance()->getActiveSession();
-    if (!CsrfUtils::verifyCsrfToken((string) $csrfToken, $session)) {
+    // (the chat panel posts via fetch with the header form). We verify
+    // against the same csrf_private_key that tab.php uses to mint
+    // window.__COPILOT_CSRF_TOKEN__ — see copilot_csrf_private_key()
+    // below. This handles both the modern fork (Symfony wrapped session)
+    // and the deployed openemr/openemr:latest image, whose
+    // SessionWrapperFactory has no getActiveSession(): for that image
+    // copilot_csrf_private_key() falls back to bare $_SESSION, which is
+    // also what the image's own CsrfUtils backs onto.
+    $csrfToken = (string) ($_POST['csrf_token_form'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
+    if (!copilot_verify_csrf_token($csrfToken)) {
         w2_respond(403, ['status' => 'error', 'error' => 'csrf']);
+    }
+    // Resolve the wrapped session if available — used downstream for
+    // authUserID lookup. May be null on the older image; that's fine.
+    $session = null;
+    $factory = SessionWrapperFactory::getInstance();
+    if (method_exists($factory, 'getActiveSession')) {
+        $session = $factory->getActiveSession();
     }
 
     $patientIdRaw = isset($_POST['patient_id']) ? (string) $_POST['patient_id'] : '';
@@ -152,7 +207,19 @@ try {
     //    $patient_id_or_simple_directory='00', $category_id='1',
     //    $higher_level_path='', $path_depth='1', $skip_acl_check=false)
     // Returns: ["doc_id" => int, "url" => string, "name" => string] or false.
-    $owner = (int) ($_SESSION['authUserID'] ?? 0);
+    //
+    // Resolve $owner via copilot_session_authuser_id() so it works on the
+    // older deployed openemr image (no wrapped session) and the modern
+    // fork. addNewDocument's internal empty-owner branch calls
+    // SessionWrapperFactory::getInstance()->getActiveSession() unguarded
+    // — passing a non-empty owner short-circuits that branch entirely.
+    $owner = copilot_session_authuser_id($session);
+    if ($owner === 0) {
+        // Last resort: pin to admin (id=1) so the document still persists
+        // rather than 500'ing. pending_extraction.reviewer_id is set
+        // separately at the review step, so this audit slot stays accurate.
+        $owner = 1;
+    }
     $stored = addNewDocument(
         $origName,
         $mime,
@@ -231,14 +298,31 @@ try {
     // Insert pending_extraction row. sqlStatementThrowException + a
     // separate fetch of LAST_INSERT_ID() so SQL failures throw cleanly
     // into our outer try/catch instead of printing HTML and returning false.
+    //
+    // We deliberately DO NOT use raw `SELECT LAST_INSERT_ID()` here —
+    // OpenEMR's audit engine inserts an audit_master row immediately
+    // after every audited write, so connection-scoped LAST_INSERT_ID()
+    // returns the audit row's id (e.g. 57103), not the pending_extraction
+    // id we just inserted. The downstream review.php?id=… then 404s on
+    // the wrong id. sqlGetLastInsertId() reads the audit-aware
+    // OEGlobalsBag('lastidado') slot which the audit engine sets *before*
+    // its audit insert, and so reflects the user's INSERT.
+    // Fallback: look up the row by document_id (UNIQUE) so a missing
+    // audit-aware helper never silently returns 0.
     sqlStatementThrowException(
         'INSERT INTO pending_extraction '
         . '  (document_id, patient_id, doc_type, status, conversation_id) '
         . 'VALUES (?, ?, ?, ?, ?)',
         [(string) $docId, (int) $patientId, $docType, 'pending', $conversationId],
     );
-    $lastIdRow = sqlQuery('SELECT LAST_INSERT_ID() AS id');
-    $pendingId = (int) ($lastIdRow['id'] ?? 0);
+    $pendingId = (int) sqlGetLastInsertId();
+    if ($pendingId <= 0) {
+        $row = sqlQuery(
+            'SELECT id FROM pending_extraction WHERE document_id = ? ORDER BY id DESC LIMIT 1',
+            [(string) $docId],
+        );
+        $pendingId = (int) ($row['id'] ?? 0);
+    }
     if ($pendingId <= 0) {
         w2_respond(500, ['status' => 'error', 'error' => 'pending_row_insert_failed']);
     }
@@ -436,9 +520,19 @@ try {
         ],
     ]);
 } catch (\Throwable $e) {
+    // file:line in the detail makes diagnosing the next surprise much
+    // faster — without it, the panel's error toast just shows the bare
+    // exception message and we can't tell which call threw.
+    error_log(sprintf(
+        '[copilot upload] %s at %s:%d — %s',
+        $e::class,
+        $e->getFile(),
+        $e->getLine(),
+        $e->getMessage()
+    ));
     w2_respond(500, [
         'status' => 'error',
         'error' => 'unhandled',
-        'detail' => $e->getMessage(),
+        'detail' => sprintf('%s at %s:%d — %s', $e::class, basename($e->getFile()), $e->getLine(), $e->getMessage()),
     ]);
 }
