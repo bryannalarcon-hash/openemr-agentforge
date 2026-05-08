@@ -36,6 +36,7 @@ import {
     MockTokenSource,
     MockToolRegistry,
     MockVerifier,
+    textResponse,
     toolUseResponse,
 } from '../../../src/fixtures/mocks/index.ts';
 import {
@@ -434,4 +435,61 @@ test('supervisor: yields no final when LLM produces no claims (falls back to dra
     // Final event yielded with the empty-citation draft.
     const finalEvent = events.find((e) => e.type === 'final');
     assert.ok(finalEvent);
+});
+
+test('supervisor: [claim:N] markers are substituted with readable labels in the final event (Q5 Part B)', async () => {
+    // End-to-end pin: the substitution helper is wired into the final
+    // event the supervisor yields. Test harness uses retriever=null,
+    // so citation_finder short-circuits and the FHIR cite from
+    // submit_draft is the only entry — marker [claim:1] is therefore
+    // substituted with `*(MedicationRequest/med-1)*` (fhir labelling).
+    // The point of the test is that the wiring runs at all and the
+    // citations[] array is preserved verbatim on the wire; per-label
+    // semantics are pinned by the marker-substitution unit tests.
+    const h = buildHarness();
+    h.anthropic.messages.setScript([
+        toolUseResponse('submit_draft', {
+            answer: 'Patient is on metformin. Recommended A1c goal is below 7% [claim:1].',
+            confidence: 'high',
+            citations: [
+                {
+                    resource_type: 'MedicationRequest',
+                    resource_id: 'med-1',
+                    claim: 'patient is on metformin',
+                    source_type: 'fhir',
+                },
+            ],
+        }),
+    ]);
+    void textResponse; // imported for the broader script utilities; not used here.
+
+    const events: OrchestratorEvent[] = [];
+    for await (const ev of h.supervisor.chat({
+        conversationId: conversationId('conv-supervisor-q5b'),
+        userId: userId('user-A'),
+        userToken: 'tok',
+        patientId: patientId('patient-elena-rivera'),
+        siteId: siteId('default'),
+        userMessage: 'A1c goal?',
+    })) {
+        events.push(ev);
+    }
+
+    const finalEvent = events.find((e) => e.type === 'final');
+    assert.ok(finalEvent);
+    if (finalEvent && finalEvent.type === 'final') {
+        const text = finalEvent.answer.answer;
+        assert.ok(!text.includes('[claim:1]'),
+            `[claim:1] token must be replaced; got=${text}`);
+        // Wiring assertion: the substitution emits ` *(...)*` markdown
+        // for the marker. Specific label depends on which citation
+        // resolves — pinned in marker-substitution.test.ts.
+        assert.match(text, /\*\([^)]+\)\*/,
+            'final answer should contain at least one *(...)* substituted label');
+        // citations[] is preserved on the wire — substitution is a
+        // pure prose transform, never a citations mutation.
+        assert.equal(finalEvent.answer.citations.length, 1,
+            'citations[] must remain populated for chip rendering');
+        assert.equal(finalEvent.answer.citations[0]!.resourceId, 'med-1');
+    }
 });

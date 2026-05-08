@@ -60,6 +60,7 @@ import type { CitationFinder } from '../subagents/citation-finder.ts';
 import type { JudgeB } from '../subagents/judge-b.ts';
 import type { ExtractionSessionStore } from '../extraction/types.ts';
 import { buildIntakeExtractor } from '../tools/intake-extractor.ts';
+import { replaceClaimMarkersWithLabels } from './marker-substitution.ts';
 
 const DEFAULT_TTL_SECONDS = 30 * 60;
 const MAX_ACCEPTED_DOC_IDS = 10;
@@ -492,9 +493,15 @@ export class SupervisorOrchestrator implements Orchestrator {
 
         // submit_final_answer requires citations.minItems=1; if the draft
         // produced no claims, skip SFA + judge_b and just yield the draft
-        // text as-is (no verification possible without claims).
+        // text as-is (no verification possible without claims). The
+        // marker-substitution still runs — but on a citation-less draft
+        // it's a no-op apart from stripping any orphan [claim:N] tokens.
         if (sfaInput.citations.length === 0) {
-            events.push({ type: 'final', answer: cited });
+            const substituted: FinalAnswer = {
+                ...cited,
+                answer: replaceClaimMarkersWithLabels(cited.answer, cited.citations),
+            };
+            events.push({ type: 'final', answer: substituted });
             return events;
         }
 
@@ -529,7 +536,17 @@ export class SupervisorOrchestrator implements Orchestrator {
             { toolName: 'submit_final_answer' },
         );
 
-        events.push({ type: 'final', answer: verifiedAnswer });
+        // Q5 Part B — substitute every [claim:N] marker with a short
+        // readable label drawn from the corresponding citation. Done at
+        // the supervisor boundary (after citation_finder + judge_b have
+        // populated the array) so the prose reaching SSE matches the
+        // chip row beneath the answer. citations[] stays unchanged on
+        // the wire — only the answer text changes.
+        const substituted: FinalAnswer = {
+            ...verifiedAnswer,
+            answer: replaceClaimMarkersWithLabels(verifiedAnswer.answer, verifiedAnswer.citations),
+        };
+        events.push({ type: 'final', answer: substituted });
         return events;
     }
 
