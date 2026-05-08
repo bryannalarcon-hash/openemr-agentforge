@@ -436,6 +436,8 @@ test('POST /extraction/session: 200 + persisted to Redis on valid input', async 
                 test_name: 'A1c',
                 value: 7.4,
                 unit: '%',
+                reference_range_low: 4.0,
+                reference_range_high: 5.6,
                 abnormal_flag: 'high',
                 collection_date: '2026-04-22',
                 citation: {

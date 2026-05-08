@@ -30,6 +30,8 @@ const validLabPdf = {
             test_name: 'Hemoglobin A1c',
             value: 7.4,
             unit: '%',
+            reference_range_low: 4.0,
+            reference_range_high: 5.6,
             abnormal_flag: 'high',
             collection_date: '2026-04-22',
             citation: {

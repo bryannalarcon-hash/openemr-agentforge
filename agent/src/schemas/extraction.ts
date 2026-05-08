@@ -68,7 +68,13 @@ const labFieldSchema: JSONSchema = {
         citation: citationSchema,
         extraction_confidence: { type: 'number', minimum: 0, maximum: 1 },
     },
-    required: ['test_name', 'value', 'unit', 'abnormal_flag', 'collection_date', 'citation', 'extraction_confidence'],
+    // W2 spec §2 lists "reference range" as a required lab field — modeled
+    // here as the (low, high) tuple. Both keys MUST be present in every
+    // emitted field; their VALUE may be `null` when the lab is qualitative
+    // (urine appearance, "negative" antibody result) so the VLM doesn't
+    // have to fabricate a numeric range. See memory-bank/spec_audit.md
+    // Req 2 — Gap #1.
+    required: ['test_name', 'value', 'unit', 'reference_range_low', 'reference_range_high', 'abnormal_flag', 'collection_date', 'citation', 'extraction_confidence'],
     additionalProperties: false,
 };
 
@@ -143,7 +149,11 @@ export const intakeFormSchema: JSONSchema = {
         patient_name_on_document: { type: 'string' },
         validation_errors: { type: 'array', items: { type: 'string' } },
     },
-    required: ['schema_version', 'demographics', 'chief_concern', 'current_medications', 'allergies', 'citation', 'extraction_confidence', 'validation_errors'],
+    // W2 spec §2 lists "family history" as a required intake field. Modeled
+    // as a free-text string; empty string ("") is the explicit "no relatives
+    // listed" / "patient declined" signal so the VLM doesn't have to invent
+    // history. See memory-bank/spec_audit.md Req 2 — Gap #2.
+    required: ['schema_version', 'demographics', 'chief_concern', 'current_medications', 'allergies', 'family_history', 'citation', 'extraction_confidence', 'validation_errors'],
     additionalProperties: false,
 };
 
