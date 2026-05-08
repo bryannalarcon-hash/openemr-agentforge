@@ -281,6 +281,12 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     anthropic,
     model: 'claude-haiku-4-5-20251001',
   });
+  // W2 session-scoped extraction store. Built early (before the
+  // orchestrator) so `intake_extractor` can be wired into the
+  // supervisor's tool surface from the moment the orchestrator is
+  // alive. Also reused below as `sessionStore` in the HTTP wiring.
+  const sessionStore = buildExtractionSessionStore({ redis: cache.redis });
+
   const orchestrator = config.supervisorGraph.enabled
     ? buildSupervisorOrchestrator(
         {
@@ -296,6 +302,7 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
           knowledge,
           citationFinder,
           judgeB,
+          extractionStore: sessionStore,
         },
         loopRunnerOrchestrator, // fallback for briefing + supervisor failures
         {
@@ -378,10 +385,9 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
     ? corsOriginsEnv.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
     : undefined;
 
-  // W2 session-scoped extraction store — backs the Accept-for-Conversation
-  // path. Wired into the chat handler so it can summarize attachments
-  // into the LLM context (Bug #10).
-  const sessionStore = buildExtractionSessionStore({ redis: cache.redis });
+  // sessionStore is built earlier (above) so the supervisor can capture
+  // it for `intake_extractor`. It is reused here as the chat handler's
+  // attachment-context source.
 
   // W2 upload-time PDF extractor — used by /extract when the OpenEMR
   // upload.php posts a fresh document. Default is the real Anthropic

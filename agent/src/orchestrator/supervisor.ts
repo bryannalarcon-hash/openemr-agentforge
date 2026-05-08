@@ -58,6 +58,8 @@ import { buildSubmitDraft } from '../tools/submit-draft.ts';
 import { buildSubmitFinalAnswer } from '../tools/submit-final-answer.ts';
 import type { CitationFinder } from '../subagents/citation-finder.ts';
 import type { JudgeB } from '../subagents/judge-b.ts';
+import type { ExtractionSessionStore } from '../extraction/types.ts';
+import { buildIntakeExtractor } from '../tools/intake-extractor.ts';
 
 const DEFAULT_TTL_SECONDS = 30 * 60;
 const MAX_ACCEPTED_DOC_IDS = 10;
@@ -75,6 +77,13 @@ export interface SupervisorOrchestratorDeps {
     readonly knowledge: KnowledgeAssets;
     readonly citationFinder: CitationFinder;
     readonly judgeB: JudgeB;
+    /** Optional — when wired, the supervisor exposes the
+     *  `intake_extractor` tool for chat-time document reads. Without
+     *  this, the supervisor still works but loses the ability to read
+     *  attached-document content beyond what the user message preamble
+     *  carries. Mirrors the "optional cap" pattern used elsewhere in
+     *  this dep-set for retriever and bundle. */
+    readonly extractionStore?: ExtractionSessionStore;
 }
 
 export interface SupervisorOrchestratorOptions {
@@ -189,26 +198,38 @@ function emptyState(
  * the original handlers for every other tool. Used so the supervisor's
  * LLM has exactly the same FHIR/chart toolset as the production path
  * but terminates via submit_draft.
+ *
+ * `extras` is a list of additional handlers visible only to the
+ * supervisor — currently `intake_extractor`, which is per-conversation
+ * (it captures conversationId + attachedDocs in its closure) so it
+ * cannot live in the shared base registry.
  */
 function buildSupervisorRegistry(
     base: ToolRegistry,
     submitDraft: ToolHandler,
+    extras: ReadonlyArray<ToolHandler> = [],
 ): ToolRegistry {
     const draftDef: ToolDefinition = submitDraft.definition;
+    const extraByName = new Map<string, ToolHandler>();
+    for (const h of extras) extraByName.set(h.definition.name, h);
     return {
         list(): ToolDefinition[] {
             return base.list()
                 .filter((d) => d.name !== 'submit_final_answer')
+                .concat(extras.map((h) => h.definition))
                 .concat(draftDef);
         },
         get(name: string): ToolHandler | undefined {
             if (name === 'submit_draft') return submitDraft;
+            const extra = extraByName.get(name);
+            if (extra) return extra;
             // `submit_final_answer` is reachable only via the supervisor
             // controller's post-process step; the LLM doesn't see it.
             return base.get(name);
         },
         has(name: string): boolean {
             if (name === 'submit_draft') return true;
+            if (extraByName.has(name)) return true;
             if (name === 'submit_final_answer') return false;
             return base.has(name);
         },
@@ -361,9 +382,23 @@ export class SupervisorOrchestrator implements Orchestrator {
         };
 
         // 6. Build the supervisor's tool registry — submit_draft replaces
-        // submit_final_answer in the LLM's view.
+        // submit_final_answer in the LLM's view. When the deployment
+        // wired an extraction store, also expose `intake_extractor` so
+        // the LLM can read attached-document content mid-conversation.
+        // The handler is per-conversation (captures conversationId +
+        // attachedDocs in its closure) so it must be built fresh each
+        // turn rather than shared at the base-registry layer.
         const submitDraft = buildSubmitDraft();
-        const supervisorRegistry = buildSupervisorRegistry(this.deps.tools, submitDraft);
+        const extras: ToolHandler[] = [];
+        if (this.deps.extractionStore !== undefined) {
+            extras.push(buildIntakeExtractor({
+                extractionStore: this.deps.extractionStore,
+                conversationId: String(args.conversationId),
+                ...(args.attachedDocs ? { attachedDocs: args.attachedDocs } : {}),
+                tracer: this.deps.tracer,
+            }));
+        }
+        const supervisorRegistry = buildSupervisorRegistry(this.deps.tools, submitDraft, extras);
 
         // 7. Drive the loop runner with terminalToolName='submit_draft'.
         const loopOptions: LoopRunnerOptions = {

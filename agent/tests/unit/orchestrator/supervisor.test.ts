@@ -277,6 +277,124 @@ test('supervisor: trace shape — supervisor → tool.submit_draft, citation_fin
     }
 });
 
+test('supervisor: exposes intake_extractor when extractionStore is wired', async () => {
+    // The supervisor builds its tool registry per-turn, then the loop runner
+    // calls Anthropic with `tools=registry.list()`. Inspect the `tools`
+    // arg of the first LLM call to confirm intake_extractor is on the
+    // surface.
+    const tracer = new StackTracer();
+    const fhir = new MockFhirClient();
+    const knowledge = new MockKnowledgeAssets();
+    const verifier = new MockVerifier();
+    const judge = new MockJudgeLlm();
+    const submit = buildSubmitFinalAnswer({ verifier, judgeLlm: judge });
+    const registry = new MockToolRegistry();
+    registry.register(submit);
+    const conversations = new MockConversationStore();
+    const tokens = new MockTokenSource();
+    const anthropic = new MockAnthropic();
+    const contextLoader = new MockPatientContextLoader(fhir);
+
+    const fallback = buildOrchestrator({
+        anthropic: anthropic.messages,
+        contextLoader,
+        tools: registry,
+        verifier,
+        conversations,
+        tracer,
+        tokens,
+        judgeLlm: judge,
+        fhir,
+        knowledge,
+    });
+
+    // Inline ExtractionSessionStore — same shape the production wiring
+    // uses (Redis-backed); empty here is fine, the test only checks
+    // surface-area, not behavior.
+    const extractionStore = {
+        async get() { return null; },
+        async put() {},
+        async clearConversation() {},
+    };
+
+    const supervisor = buildSupervisorOrchestrator(
+        {
+            anthropic: anthropic.messages,
+            contextLoader,
+            tools: registry,
+            verifier,
+            conversations,
+            tracer,
+            tokens,
+            judgeLlm: judge,
+            fhir,
+            knowledge,
+            citationFinder: buildCitationFinder({ retriever: null, tracer, anthropic: anthropic.messages }) as CitationFinder,
+            judgeB: buildJudgeB({ retriever: null, tracer, anthropic: anthropic.messages }) as JudgeB,
+            extractionStore,
+        },
+        fallback,
+    );
+
+    anthropic.messages.setScript([
+        toolUseResponse('submit_draft', {
+            answer: 'placeholder', confidence: 'low',
+        }),
+    ]);
+
+    const events: OrchestratorEvent[] = [];
+    for await (const ev of supervisor.chat({
+        conversationId: conversationId('conv-intake-1'),
+        userId: userId('user-A'),
+        userToken: 'tok',
+        patientId: patientId('patient-elena-rivera'),
+        siteId: siteId('default'),
+        userMessage: 'check the lab pdf',
+        attachedDocs: [{ documentId: 'doc-X', name: 'cmp.pdf', docType: 'lab_pdf' }],
+    })) {
+        events.push(ev);
+    }
+
+    const firstCall = anthropic.messages.calls[0];
+    assert.ok(firstCall, 'orchestrator should have made at least one Anthropic call');
+    const tools = firstCall.tools as Array<{ name: string }> | undefined;
+    assert.ok(tools, 'tools[] should be passed to Anthropic');
+    const names = tools.map((t) => t.name);
+    assert.ok(names.includes('intake_extractor'),
+        `expected intake_extractor in tools surface; got=${names.join(',')}`);
+    assert.ok(names.includes('submit_draft'),
+        'submit_draft should still be present');
+    assert.ok(!names.includes('submit_final_answer'),
+        'submit_final_answer should NOT be visible to the LLM');
+});
+
+test('supervisor: omits intake_extractor when no extractionStore is wired', async () => {
+    // Keeping the dep optional matters — deployments without an
+    // extraction store (older configs, fully hermetic test stacks)
+    // should still get a working supervisor surface.
+    const h = buildHarness();
+    h.anthropic.messages.setScript([
+        toolUseResponse('submit_draft', { answer: 'placeholder', confidence: 'low' }),
+    ]);
+    const events: OrchestratorEvent[] = [];
+    for await (const ev of h.supervisor.chat({
+        conversationId: conversationId('conv-intake-2'),
+        userId: userId('user-A'),
+        userToken: 'tok',
+        patientId: patientId('patient-elena-rivera'),
+        siteId: siteId('default'),
+        userMessage: 'noop',
+    })) {
+        events.push(ev);
+    }
+    const firstCall = h.anthropic.messages.calls[0];
+    assert.ok(firstCall);
+    const tools = (firstCall.tools as Array<{ name: string }> | undefined) ?? [];
+    const names = tools.map((t) => t.name);
+    assert.ok(!names.includes('intake_extractor'),
+        `intake_extractor should be absent when extractionStore is unwired; got=${names.join(',')}`);
+});
+
 test('supervisor: yields no final when LLM produces no claims (falls back to draft)', async () => {
     const h = buildHarness();
     h.anthropic.messages.setScript([
