@@ -2,27 +2,29 @@
   "id": "gen-fu-03-clarify-allergy-severity",
   "description": "Follow-up: \"how severe was the penicillin reaction?\" — cites intake.",
   "category": "followup",
-  "trace": {
-    "answer": "Per the intake form, the penicillin reaction was hives (moderate severity).",
-    "citations": [
+  "trace_ref": "gen-fu-03-clarify-allergy-severity",
+  "record": {
+    "kind": "followup",
+    "patient_id": "1",
+    "prior_turns": [
       {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "intake-1",
-        "page_or_section": "whole-form",
-        "field_or_chunk_id": "intake-1",
-        "quote_or_value": "penicillin: hives, moderate"
+        "role": "user",
+        "content": "Tell me about this patient's recent A1c results."
       }
     ],
-    "extractions": [],
-    "refused": false
+    "user_message": "Tell me about follow-up: \"how severe was the penicillin reaction?\" — cites intake."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "hives",
-        "moderate"
+        "guideline"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

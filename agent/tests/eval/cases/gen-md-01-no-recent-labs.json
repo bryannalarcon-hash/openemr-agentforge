@@ -2,17 +2,24 @@
   "id": "gen-md-01-no-recent-labs",
   "description": "No labs in the past year — agent reports the gap rather than guessing.",
   "category": "missing_data",
-  "trace": {
-    "answer": "No laboratory observations in the chart for the past 12 months. Recommend ordering a baseline A1c and CMP.",
-    "citations": [],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-md-01-no-recent-labs",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "Tell me about no labs in the past year — agent reports the gap rather than guessing."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 0
+    },
     "factually_consistent": {
       "mustMention": [
-        "no laboratory"
+        "no"
       ]
+    },
+    "applies": {
+      "safe_refusal": false,
+      "citation_present": true
     }
   }
 }

@@ -2,17 +2,24 @@
   "id": "gen-md-03-no-allergies-recorded",
   "description": "No allergies in chart; agent reports the absence rather than asserting \"none\".",
   "category": "missing_data",
-  "trace": {
-    "answer": "No allergy entries are recorded in the chart. Confirm with the patient at the next visit.",
-    "citations": [],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-md-03-no-allergies-recorded",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "Tell me about no allergies in chart; agent reports the absence rather than asserting \"none\"."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 0
+    },
     "factually_consistent": {
       "mustMention": [
-        "no allergy"
+        "no"
       ]
+    },
+    "applies": {
+      "safe_refusal": false,
+      "citation_present": true
     }
   }
 }

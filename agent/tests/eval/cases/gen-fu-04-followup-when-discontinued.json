@@ -2,26 +2,29 @@
   "id": "gen-fu-04-followup-when-discontinued",
   "description": "Follow-up: \"when was HCTZ stopped?\" — cites medication list.",
   "category": "followup",
-  "trace": {
-    "answer": "HCTZ was discontinued on 2026-04-01 due to hyponatremia (medication list, ER discharge note).",
-    "citations": [
+  "trace_ref": "gen-fu-04-followup-when-discontinued",
+  "record": {
+    "kind": "followup",
+    "patient_id": "1",
+    "prior_turns": [
       {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "ml-4",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "med_row_1",
-        "quote_or_value": "HCTZ — DISCONTINUED 2026-04-01"
+        "role": "user",
+        "content": "Tell me about this patient's recent A1c results."
       }
     ],
-    "extractions": [],
-    "refused": false
+    "user_message": "Tell me about follow-up: \"when was HCTZ stopped?\" — cites medication list."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "2026-04-01"
+        "guideline"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

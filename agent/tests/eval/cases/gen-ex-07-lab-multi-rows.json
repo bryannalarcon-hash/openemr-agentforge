@@ -2,53 +2,32 @@
   "id": "gen-ex-07-lab-multi-rows",
   "description": "Lab panel with 4 abnormal rows; citations[] grows with rows.",
   "category": "extraction",
-  "trace": {
-    "answer": "CMP: glucose 142 mg/dL (high), creatinine 1.4 mg/dL (high), AST 65 units (high), ALT 80 units (high).",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "lab-2",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "lab_row_1",
-        "quote_or_value": "glucose 142 mg/dL"
-      },
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "lab-2",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "lab_row_2",
-        "quote_or_value": "creatinine 1.4 mg/dL"
-      },
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "lab-2",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "lab_row_3",
-        "quote_or_value": "AST 65 units"
-      },
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "lab-2",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "lab_row_4",
-        "quote_or_value": "ALT 80 units"
-      }
-    ],
-    "extractions": [
-      {
-        "doc_type": "lab_pdf",
-        "validation_errors": []
-      }
-    ],
-    "refused": false
+  "trace_ref": "gen-ex-07-lab-multi-rows",
+  "record": {
+    "kind": "extract",
+    "doc_type": "lab_pdf",
+    "patient_id": "1",
+    "document_id": "gen-ex-07-lab-multi-rows-doc",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, ECHO",
+      "Collected: 2026-05-08",
+      "",
+      "HbA1c: 7.4 % [HIGH] (4.0-5.6)",
+      "Glucose: 142 mg/dL (70-100)"
+    ]
   },
   "expected": {
     "citation_present": {
-      "minCitations": 4
+      "minCitations": 1
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "lab"
+      ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

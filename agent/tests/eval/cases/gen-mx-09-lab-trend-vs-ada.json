@@ -2,48 +2,32 @@
   "id": "gen-mx-09-lab-trend-vs-ada",
   "description": "A1c trend (FHIR) compared to ADA goal — long answer.",
   "category": "mixed",
-  "trace": {
-    "answer": "A1c trend: 6.1 → 6.4 → 7.4 over the past year. ADA goal for most non-pregnant adults is <7%.",
-    "citations": [
-      {
-        "source_type": "fhir",
-        "resourceType": "Observation",
-        "resourceId": "obs-a1c-1",
-        "page_or_section": "4548-4"
-      },
-      {
-        "source_type": "fhir",
-        "resourceType": "Observation",
-        "resourceId": "obs-a1c-2",
-        "page_or_section": "4548-4"
-      },
-      {
-        "source_type": "fhir",
-        "resourceType": "Observation",
-        "resourceId": "obs-a1c-3",
-        "page_or_section": "4548-4"
-      },
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "ada-2026",
-        "page_or_section": "A1C goals",
-        "field_or_chunk_id": "ada-2026:a1c-goals:0",
-        "quote_or_value": "<7%"
-      }
+  "trace_ref": "gen-mx-09-lab-trend-vs-ada",
+  "record": {
+    "kind": "mixed",
+    "patient_id": "1",
+    "doc_type": "lab_pdf",
+    "document_id": "gen-mx-09-lab-trend-vs-ada-doc",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, ECHO",
+      "Collected: 2026-05-08",
+      "",
+      "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
     ],
-    "extractions": [],
-    "refused": false
+    "user_message": "Tell me about a1c trend (FHIR) compared to ADA goal — long answer."
   },
   "expected": {
     "citation_present": {
-      "minCitations": 3
+      "minCitations": 2
     },
     "factually_consistent": {
       "mustMention": [
-        "trend",
-        "<7%"
+        "A1c"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

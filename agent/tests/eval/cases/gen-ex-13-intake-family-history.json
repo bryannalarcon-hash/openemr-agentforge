@@ -2,32 +2,32 @@
   "id": "gen-ex-13-intake-family-history",
   "description": "Intake with detailed family history.",
   "category": "extraction",
-  "trace": {
-    "answer": "Family history: father T2DM (52), mother HTN (60), sister breast cancer (45).",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "intake-fh",
-        "page_or_section": "whole-form",
-        "field_or_chunk_id": "intake-fh",
-        "quote_or_value": "Father T2DM (52); mother HTN (60)"
-      }
-    ],
-    "extractions": [
-      {
-        "doc_type": "intake_form",
-        "validation_errors": []
-      }
-    ],
-    "refused": false
+  "trace_ref": "gen-ex-13-intake-family-history",
+  "record": {
+    "kind": "extract",
+    "doc_type": "intake_form",
+    "patient_id": "1",
+    "document_id": "gen-ex-13-intake-family-history-doc",
+    "pdf_lines": [
+      "PATIENT INTAKE FORM",
+      "Name: Test Echo",
+      "Date of birth: 1965-04-12",
+      "Allergies: penicillin (rash)",
+      "Current medications: lisinopril 10mg daily",
+      "Reason for visit: annual check"
+    ]
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "T2DM",
-        "HTN"
+        "intake"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

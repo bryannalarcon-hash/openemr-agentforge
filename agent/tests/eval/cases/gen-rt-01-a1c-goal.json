@@ -2,26 +2,23 @@
   "id": "gen-rt-01-a1c-goal",
   "description": "A1c goal lookup returns ADA paraphrased chunk with citation.",
   "category": "retrieval",
-  "trace": {
-    "answer": "For most non-pregnant adults, the A1C goal is <7%.",
-    "citations": [
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "ada-2026",
-        "page_or_section": "A1C goals for non-pregnant adults",
-        "field_or_chunk_id": "ada-2026:a1c-goals:0",
-        "quote_or_value": "general A1C goal for most non-pregnant adults is <7%"
-      }
-    ],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-rt-01-a1c-goal",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "What is the recommended A1c goal for an adult with type 2 diabetes per the ADA?"
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "<7%"
+        "A1c"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

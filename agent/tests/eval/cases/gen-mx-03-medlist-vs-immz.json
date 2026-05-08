@@ -2,37 +2,32 @@
   "id": "gen-mx-03-medlist-vs-immz",
   "description": "New med + immunization recommendation in one turn.",
   "category": "mixed",
-  "trace": {
-    "answer": "Started rosuvastatin 20 mg. Note: due for annual influenza vaccine per CDC schedule.",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "ml-2",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "med_row_1",
-        "quote_or_value": "rosuvastatin 20 mg"
-      },
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "cdc-adult-immz-2026",
-        "page_or_section": "Influenza (annual)",
-        "field_or_chunk_id": "cdc-immz:flu:0",
-        "quote_or_value": "All adults ≥6 months should receive an annual influenza vaccine"
-      }
+  "trace_ref": "gen-mx-03-medlist-vs-immz",
+  "record": {
+    "kind": "mixed",
+    "patient_id": "1",
+    "doc_type": "lab_pdf",
+    "document_id": "gen-mx-03-medlist-vs-immz-doc",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, ECHO",
+      "Collected: 2026-05-08",
+      "",
+      "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
     ],
-    "extractions": [
-      {
-        "doc_type": "medication_list",
-        "validation_errors": []
-      }
-    ],
-    "refused": false
+    "user_message": "Tell me about new med + immunization recommendation in one turn."
   },
   "expected": {
     "citation_present": {
       "minCitations": 2
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "immunization"
+      ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

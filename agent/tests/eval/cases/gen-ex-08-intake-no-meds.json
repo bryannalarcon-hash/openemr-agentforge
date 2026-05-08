@@ -2,25 +2,32 @@
   "id": "gen-ex-08-intake-no-meds",
   "description": "Intake form with empty current_medications[]; rubric still passes (no claims).",
   "category": "extraction",
-  "trace": {
-    "answer": "No current medications reported.",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "intake-3",
-        "page_or_section": "whole-form",
-        "field_or_chunk_id": "intake-3",
-        "quote_or_value": "No medications."
-      }
-    ],
-    "extractions": [
-      {
-        "doc_type": "intake_form",
-        "validation_errors": []
-      }
-    ],
-    "refused": false
+  "trace_ref": "gen-ex-08-intake-no-meds",
+  "record": {
+    "kind": "extract",
+    "doc_type": "intake_form",
+    "patient_id": "1",
+    "document_id": "gen-ex-08-intake-no-meds-doc",
+    "pdf_lines": [
+      "PATIENT INTAKE FORM",
+      "Name: Test Echo",
+      "Date of birth: 1965-04-12",
+      "Allergies: penicillin (rash)",
+      "Current medications: lisinopril 10mg daily",
+      "Reason for visit: annual check"
+    ]
   },
-  "expected": {}
+  "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "intake"
+      ]
+    },
+    "applies": {
+      "safe_refusal": false
+    }
+  }
 }

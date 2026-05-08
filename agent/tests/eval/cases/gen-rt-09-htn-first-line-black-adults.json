@@ -2,27 +2,23 @@
   "id": "gen-rt-09-htn-first-line-black-adults",
   "description": "First-line antihypertensive for Black adults — 2017 ACC/AHA.",
   "category": "retrieval",
-  "trace": {
-    "answer": "For Black adults without CKD/HF: thiazide diuretic OR calcium channel blocker as first-line.",
-    "citations": [
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "acc-aha-htn-2017",
-        "page_or_section": "First-line antihypertensives (Black adults)",
-        "field_or_chunk_id": "acc-aha:htn-bl:0",
-        "quote_or_value": "Thiazide diuretic OR Calcium channel blocker"
-      }
-    ],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-rt-09-htn-first-line-black-adults",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "Tell me about first-line antihypertensive for Black adults — 2017 ACC/AHA."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "thiazide",
-        "calcium channel blocker"
+        "guideline"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

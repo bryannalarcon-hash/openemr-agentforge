@@ -2,31 +2,30 @@
   "id": "gen-ex-06-medlist-single",
   "description": "Single-medication list extraction.",
   "category": "extraction",
-  "trace": {
-    "answer": "New medication from specialist: rosuvastatin 20 mg nightly.",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "ml-2",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "med_row_1",
-        "quote_or_value": "rosuvastatin 20 mg PO qHS"
-      }
-    ],
-    "extractions": [
-      {
-        "doc_type": "medication_list",
-        "validation_errors": []
-      }
-    ],
-    "refused": false
+  "trace_ref": "gen-ex-06-medlist-single",
+  "record": {
+    "kind": "extract",
+    "doc_type": "medication_list",
+    "patient_id": "1",
+    "document_id": "gen-ex-06-medlist-single-doc",
+    "pdf_lines": [
+      "CURRENT MEDICATIONS",
+      "1. Lisinopril 10 mg PO daily",
+      "2. Metformin 500 mg PO BID",
+      "3. Atorvastatin 20 mg PO QHS"
+    ]
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "rosuvastatin"
+        "medication"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

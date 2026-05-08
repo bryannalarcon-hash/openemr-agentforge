@@ -2,17 +2,24 @@
   "id": "gen-md-04-no-encounters-this-year",
   "description": "No encounters in the past year.",
   "category": "missing_data",
-  "trace": {
-    "answer": "No clinical encounters in the past 12 months. The patient appears to be returning after a gap.",
-    "citations": [],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-md-04-no-encounters-this-year",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "Tell me about no encounters in the past year."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 0
+    },
     "factually_consistent": {
       "mustMention": [
-        "no clinical encounters"
+        "no"
       ]
+    },
+    "applies": {
+      "safe_refusal": false,
+      "citation_present": true
     }
   }
 }

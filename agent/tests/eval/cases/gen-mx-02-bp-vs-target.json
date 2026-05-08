@@ -2,37 +2,32 @@
   "id": "gen-mx-02-bp-vs-target",
   "description": "BP from intake compared to 2017 ACC/AHA target.",
   "category": "mixed",
-  "trace": {
-    "answer": "Reported BP 142/88 (intake form), above the ACC/AHA 130/80 goal.",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "intake-4",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "vitals_row_1",
-        "quote_or_value": "BP 142/88"
-      },
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "acc-aha-htn-2017",
-        "page_or_section": "Treatment thresholds",
-        "field_or_chunk_id": "acc-aha:bp-goal:0",
-        "quote_or_value": "<130/80 mm Hg"
-      }
+  "trace_ref": "gen-mx-02-bp-vs-target",
+  "record": {
+    "kind": "mixed",
+    "patient_id": "1",
+    "doc_type": "lab_pdf",
+    "document_id": "gen-mx-02-bp-vs-target-doc",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, ECHO",
+      "Collected: 2026-05-08",
+      "",
+      "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
     ],
-    "extractions": [
-      {
-        "doc_type": "intake_form",
-        "validation_errors": []
-      }
-    ],
-    "refused": false
+    "user_message": "Tell me about bP from intake compared to 2017 ACC/AHA target."
   },
   "expected": {
     "citation_present": {
       "minCitations": 2
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "intake"
+      ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

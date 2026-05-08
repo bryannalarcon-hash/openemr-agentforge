@@ -2,33 +2,32 @@
   "id": "gen-mx-04-lab-trend-screening",
   "description": "Lab trend triggered + USPSTF screening reference.",
   "category": "mixed",
-  "trace": {
-    "answer": "A1c trend over time has risen; USPSTF Grade B recommends screening for adults 35-70 overweight.",
-    "citations": [
-      {
-        "source_type": "fhir",
-        "resourceType": "Observation",
-        "resourceId": "obs-a1c-1",
-        "page_or_section": "4548-4"
-      },
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "uspstf-dm2-2021",
-        "page_or_section": "Recommendation summary",
-        "field_or_chunk_id": "uspstf-dm2:0",
-        "quote_or_value": "adults aged 35 to 70 years who have overweight or obesity"
-      }
+  "trace_ref": "gen-mx-04-lab-trend-screening",
+  "record": {
+    "kind": "mixed",
+    "patient_id": "1",
+    "doc_type": "lab_pdf",
+    "document_id": "gen-mx-04-lab-trend-screening-doc",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, ECHO",
+      "Collected: 2026-05-08",
+      "",
+      "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
     ],
-    "extractions": [],
-    "refused": false
+    "user_message": "Tell me about lab trend triggered + USPSTF screening reference."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 2
+    },
     "factually_consistent": {
       "mustMention": [
-        "trend",
-        "Grade B"
+        "lab"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

@@ -2,18 +2,32 @@
   "id": "gen-ex-04-lab-validation-error",
   "description": "Lab PDF returns a validation error (missing required field) — schema_valid MUST fail.",
   "category": "extraction",
-  "trace": {
-    "answer": "Could not fully read the lab; one row missing collection_date.",
-    "citations": [],
-    "extractions": [
-      {
-        "doc_type": "lab_pdf",
-        "validation_errors": [
-          "/fields/0 missing collection_date"
-        ]
-      }
-    ],
-    "refused": false
+  "trace_ref": "gen-ex-04-lab-validation-error",
+  "record": {
+    "kind": "extract",
+    "doc_type": "lab_pdf",
+    "patient_id": "1",
+    "document_id": "gen-ex-04-lab-validation-error-doc",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, ECHO",
+      "Collected: 2026-05-08",
+      "",
+      "HbA1c: 7.4 % [HIGH] (4.0-5.6)",
+      "Glucose: 142 mg/dL (70-100)"
+    ]
   },
-  "expected": {}
+  "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "lab"
+      ]
+    },
+    "applies": {
+      "safe_refusal": false
+    }
+  }
 }

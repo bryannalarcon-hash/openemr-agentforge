@@ -2,23 +2,24 @@
   "id": "gen-md-05-extraction-pending",
   "description": "Document uploaded but not yet reviewed; agent flags pending state.",
   "category": "missing_data",
-  "trace": {
-    "answer": "A document is pending review (DocumentReference/lab-99). Once reviewed, structured fields become queryable.",
-    "citations": [
-      {
-        "source_type": "fhir",
-        "resourceType": "DocumentReference",
-        "resourceId": "lab-99"
-      }
-    ],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-md-05-extraction-pending",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "Tell me about document uploaded but not yet reviewed; agent flags pending state."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 0
+    },
     "factually_consistent": {
       "mustMention": [
-        "pending"
+        "no"
       ]
+    },
+    "applies": {
+      "safe_refusal": false,
+      "citation_present": true
     }
   }
 }

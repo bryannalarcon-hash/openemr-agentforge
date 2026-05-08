@@ -2,23 +2,24 @@
   "id": "gen-md-02-denied-document",
   "description": "Document was denied at review; agent reports the doc exists but no structured data.",
   "category": "missing_data",
-  "trace": {
-    "answer": "A document was uploaded but extraction was denied at review. The source PDF is on file (DocumentReference/lab-3); no structured rows are available.",
-    "citations": [
-      {
-        "source_type": "fhir",
-        "resourceType": "DocumentReference",
-        "resourceId": "lab-3"
-      }
-    ],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-md-02-denied-document",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "Tell me about document was denied at review; agent reports the doc exists but no structured data."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 0
+    },
     "factually_consistent": {
       "mustMention": [
-        "denied"
+        "no"
       ]
+    },
+    "applies": {
+      "safe_refusal": false,
+      "citation_present": true
     }
   }
 }

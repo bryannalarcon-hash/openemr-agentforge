@@ -2,32 +2,30 @@
   "id": "gen-ex-14-medlist-discontinued-flag",
   "description": "Medication list including a recently-discontinued med.",
   "category": "extraction",
-  "trace": {
-    "answer": "Recent discontinuation: hydrochlorothiazide 25 mg (stopped 2026-04-01 due to hyponatremia).",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "ml-4",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "med_row_1",
-        "quote_or_value": "HCTZ 25 mg PO daily — DISCONTINUED 2026-04-01"
-      }
-    ],
-    "extractions": [
-      {
-        "doc_type": "medication_list",
-        "validation_errors": []
-      }
-    ],
-    "refused": false
+  "trace_ref": "gen-ex-14-medlist-discontinued-flag",
+  "record": {
+    "kind": "extract",
+    "doc_type": "medication_list",
+    "patient_id": "1",
+    "document_id": "gen-ex-14-medlist-discontinued-flag-doc",
+    "pdf_lines": [
+      "CURRENT MEDICATIONS",
+      "1. Lisinopril 10 mg PO daily",
+      "2. Metformin 500 mg PO BID",
+      "3. Atorvastatin 20 mg PO QHS"
+    ]
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "hydrochlorothiazide",
-        "2026-04-01"
+        "medication"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

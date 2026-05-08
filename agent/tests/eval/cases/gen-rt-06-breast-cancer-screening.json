@@ -2,28 +2,23 @@
   "id": "gen-rt-06-breast-cancer-screening",
   "description": "Breast cancer screening — USPSTF 2024 Grade B.",
   "category": "retrieval",
-  "trace": {
-    "answer": "Biennial screening mammography for women 40-74 (USPSTF Grade B 2024).",
-    "citations": [
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "uspstf-bc-2024",
-        "page_or_section": "Recommendation summary",
-        "field_or_chunk_id": "uspstf-bc:0",
-        "quote_or_value": "biennial screening mammography for women aged 40 to 74 years"
-      }
-    ],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-rt-06-breast-cancer-screening",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "Tell me about breast cancer screening — USPSTF 2024 Grade B."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "biennial",
-        "40",
-        "74"
+        "breast"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

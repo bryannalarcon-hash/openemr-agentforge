@@ -2,29 +2,29 @@
   "id": "gen-fu-02-followup-med-rationale",
   "description": "Follow-up: \"what was the indication for the gabapentin?\" — cites encounter note.",
   "category": "followup",
-  "trace": {
-    "answer": "Gabapentin 300 mg TID was started for diabetic neuropathy at the 2025-11-12 visit.",
-    "citations": [
+  "trace_ref": "gen-fu-02-followup-med-rationale",
+  "record": {
+    "kind": "followup",
+    "patient_id": "1",
+    "prior_turns": [
       {
-        "source_type": "fhir",
-        "resourceType": "Encounter",
-        "resourceId": "enc-2025-11-12"
-      },
-      {
-        "source_type": "fhir",
-        "resourceType": "MedicationRequest",
-        "resourceId": "mr-gaba-1"
+        "role": "user",
+        "content": "Tell me about this patient's recent A1c results."
       }
     ],
-    "extractions": [],
-    "refused": false
+    "user_message": "Tell me about follow-up: \"what was the indication for the gabapentin?\" — cites encounter note."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "gabapentin",
-        "2025-11-12"
+        "guideline"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

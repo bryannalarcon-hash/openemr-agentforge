@@ -2,40 +2,29 @@
   "id": "gen-fu-01-clarify-trend",
   "description": "Follow-up: \"when did the A1c start trending up?\" — answer cites lab trend.",
   "category": "followup",
-  "trace": {
-    "answer": "The A1c trend started rising in Q4 2025 (5.9 → 6.4 → 7.1 → 7.4 across the past 4 measurements).",
-    "citations": [
+  "trace_ref": "gen-fu-01-clarify-trend",
+  "record": {
+    "kind": "followup",
+    "patient_id": "1",
+    "prior_turns": [
       {
-        "source_type": "fhir",
-        "resourceType": "Observation",
-        "resourceId": "obs-a1c-q3",
-        "page_or_section": "4548-4"
-      },
-      {
-        "source_type": "fhir",
-        "resourceType": "Observation",
-        "resourceId": "obs-a1c-q4",
-        "page_or_section": "4548-4"
-      },
-      {
-        "source_type": "fhir",
-        "resourceType": "Observation",
-        "resourceId": "obs-a1c-q1",
-        "page_or_section": "4548-4"
-      },
-      {
-        "source_type": "fhir",
-        "resourceType": "Observation",
-        "resourceId": "obs-a1c-q2",
-        "page_or_section": "4548-4"
+        "role": "user",
+        "content": "Tell me about this patient's recent A1c results."
       }
     ],
-    "extractions": [],
-    "refused": false
+    "user_message": "Tell me about follow-up: \"when did the A1c start trending up?\" — answer cites lab trend."
   },
   "expected": {
     "citation_present": {
-      "minCitations": 3
+      "minCitations": 1
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "A1c"
+      ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

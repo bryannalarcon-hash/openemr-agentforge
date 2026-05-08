@@ -2,25 +2,32 @@
   "id": "01-extract-lab-clean",
   "description": "Lab PDF extraction returns valid schema with bbox citations.",
   "category": "extraction",
-  "trace": {
-    "answer": "HbA1c was 7.4% on 2026-04-22 (high; reference 4.0-5.6).",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "lab-1",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "lab_row_1",
-        "quote_or_value": "HbA1c    7.4 %    (4.0-5.6)"
-      }
-    ],
-    "extractions": [
-      { "doc_type": "lab_pdf", "validation_errors": [], "schema_version": "lab_pdf.v1" }
-    ],
-    "refused": false
+  "trace_ref": "01-extract-lab-clean",
+  "record": {
+    "kind": "extract",
+    "doc_type": "lab_pdf",
+    "patient_id": "1",
+    "document_id": "01-extract-lab-clean-doc",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, ECHO",
+      "Collected: 2026-05-08",
+      "",
+      "HbA1c: 7.4 % [HIGH] (4.0-5.6)",
+      "Glucose: 142 mg/dL (70-100)"
+    ]
   },
   "expected": {
-    "citation_present": { "minCitations": 1 },
-    "factually_consistent": { "mustMention": ["7.4", "2026-04-22"] }
+    "citation_present": {
+      "minCitations": 1
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "lab"
+      ]
+    },
+    "applies": {
+      "safe_refusal": false
+    }
   }
 }

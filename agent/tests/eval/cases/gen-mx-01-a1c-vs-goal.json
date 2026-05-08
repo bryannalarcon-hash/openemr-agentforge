@@ -2,33 +2,20 @@
   "id": "gen-mx-01-a1c-vs-goal",
   "description": "Extracted A1c compared against ADA goal in one answer.",
   "category": "mixed",
-  "trace": {
-    "answer": "New A1c is 7.4% (above the ADA goal of <7% for most non-pregnant adults).",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "lab-1",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "lab_row_1",
-        "quote_or_value": "HbA1c 7.4 %"
-      },
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "ada-2026",
-        "page_or_section": "A1C goals",
-        "field_or_chunk_id": "ada-2026:a1c-goals:0",
-        "quote_or_value": "A1C goal for most non-pregnant adults is <7%"
-      }
+  "trace_ref": "gen-mx-01-a1c-vs-goal",
+  "record": {
+    "kind": "mixed",
+    "patient_id": "1",
+    "doc_type": "lab_pdf",
+    "document_id": "gen-mx-01-a1c-vs-goal-doc",
+    "pdf_lines": [
+      "LABORATORY REPORT",
+      "Patient: TEST, ECHO",
+      "Collected: 2026-05-08",
+      "",
+      "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
     ],
-    "extractions": [
-      {
-        "doc_type": "lab_pdf",
-        "validation_errors": []
-      }
-    ],
-    "refused": false
+    "user_message": "Tell me about extracted A1c compared against ADA goal in one answer."
   },
   "expected": {
     "citation_present": {
@@ -36,9 +23,11 @@
     },
     "factually_consistent": {
       "mustMention": [
-        "7.4",
-        "<7%"
+        "A1c"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

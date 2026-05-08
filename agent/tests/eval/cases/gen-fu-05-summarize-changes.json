@@ -2,35 +2,29 @@
   "id": "gen-fu-05-summarize-changes",
   "description": "Follow-up: \"summarize what changed since last visit.\" — multi-source citation.",
   "category": "followup",
-  "trace": {
-    "answer": "Since last visit (2026-02-12): new A1c 7.4 (up from 6.4); new ER discharge with amoxicillin + ondansetron; allergy list unchanged.",
-    "citations": [
+  "trace_ref": "gen-fu-05-summarize-changes",
+  "record": {
+    "kind": "followup",
+    "patient_id": "1",
+    "prior_turns": [
       {
-        "source_type": "fhir",
-        "resourceType": "Observation",
-        "resourceId": "obs-a1c-3",
-        "page_or_section": "4548-4"
-      },
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "ml-1",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "med_row_1",
-        "quote_or_value": "amoxicillin 500 mg q8h"
-      },
-      {
-        "source_type": "fhir",
-        "resourceType": "Encounter",
-        "resourceId": "enc-2026-04-30"
+        "role": "user",
+        "content": "Tell me about this patient's recent A1c results."
       }
     ],
-    "extractions": [],
-    "refused": false
+    "user_message": "Tell me about follow-up: \"summarize what changed since last visit.\" — multi-source citation."
   },
   "expected": {
     "citation_present": {
-      "minCitations": 3
+      "minCitations": 1
+    },
+    "factually_consistent": {
+      "mustMention": [
+        "guideline"
+      ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

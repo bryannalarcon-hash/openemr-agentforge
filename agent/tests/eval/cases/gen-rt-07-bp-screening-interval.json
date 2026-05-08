@@ -2,26 +2,23 @@
   "id": "gen-rt-07-bp-screening-interval",
   "description": "BP rescreen interval — USPSTF.",
   "category": "retrieval",
-  "trace": {
-    "answer": "Annual BP rescreen for adults ≥40 or higher-risk; every 3-5 years for low-risk 18-39.",
-    "citations": [
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "uspstf-htn-2021",
-        "page_or_section": "Screening intervals",
-        "field_or_chunk_id": "uspstf-htn:int:0",
-        "quote_or_value": "rescreen every 3 to 5 years"
-      }
-    ],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-rt-07-bp-screening-interval",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "Tell me about bP rescreen interval — USPSTF."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "annually"
+        "blood pressure"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

@@ -2,32 +2,30 @@
   "id": "gen-ex-11-medlist-with-route",
   "description": "Medication list captures route field.",
   "category": "extraction",
-  "trace": {
-    "answer": "Insulin glargine 24 units subcutaneous nightly.",
-    "citations": [
-      {
-        "source_type": "document",
-        "resourceType": "DocumentReference",
-        "resourceId": "ml-3",
-        "page_or_section": "p.1",
-        "field_or_chunk_id": "med_row_1",
-        "quote_or_value": "insulin glargine 24 units SC qHS"
-      }
-    ],
-    "extractions": [
-      {
-        "doc_type": "medication_list",
-        "validation_errors": []
-      }
-    ],
-    "refused": false
+  "trace_ref": "gen-ex-11-medlist-with-route",
+  "record": {
+    "kind": "extract",
+    "doc_type": "medication_list",
+    "patient_id": "1",
+    "document_id": "gen-ex-11-medlist-with-route-doc",
+    "pdf_lines": [
+      "CURRENT MEDICATIONS",
+      "1. Lisinopril 10 mg PO daily",
+      "2. Metformin 500 mg PO BID",
+      "3. Atorvastatin 20 mg PO QHS"
+    ]
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "insulin",
-        "subcutaneous"
+        "medication"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }

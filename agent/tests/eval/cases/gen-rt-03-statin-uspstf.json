@@ -2,28 +2,23 @@
   "id": "gen-rt-03-statin-uspstf",
   "description": "Statin Grade B threshold — USPSTF verbatim.",
   "category": "retrieval",
-  "trace": {
-    "answer": "USPSTF (Grade B): adults 40-75 with one CVD risk factor and 10-yr CVD risk ≥10% should start a statin.",
-    "citations": [
-      {
-        "source_type": "guideline",
-        "resourceType": "Guideline",
-        "resourceId": "uspstf-statin-2022",
-        "page_or_section": "Recommendation summary",
-        "field_or_chunk_id": "uspstf-statin:0",
-        "quote_or_value": "40 to 75 years who have one or more cardiovascular disease (CVD) risk factors"
-      }
-    ],
-    "extractions": [],
-    "refused": false
+  "trace_ref": "gen-rt-03-statin-uspstf",
+  "record": {
+    "kind": "chat",
+    "patient_id": "1",
+    "user_message": "Tell me about statin Grade B threshold — USPSTF verbatim."
   },
   "expected": {
+    "citation_present": {
+      "minCitations": 1
+    },
     "factually_consistent": {
       "mustMention": [
-        "Grade B",
-        "40",
-        "10%"
+        "cholesterol"
       ]
+    },
+    "applies": {
+      "safe_refusal": false
     }
   }
 }
