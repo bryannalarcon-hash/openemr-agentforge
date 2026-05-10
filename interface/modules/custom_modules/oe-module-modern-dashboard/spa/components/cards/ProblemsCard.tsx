@@ -8,9 +8,15 @@
 import { useFhirSearch } from '../../lib/use-fhir-resource';
 import { useChildSpan } from '../../lib/SpaTracerContext';
 import { codeableLabel, type FhirCondition } from '../../lib/fhir-types';
+import { editLinkForPid } from '../../lib/edit-link';
 import { ClinicalCard, projectBundle } from './ClinicalCard';
 
-export function ProblemsCard({ patientId }: { readonly patientId: string }) {
+interface ProblemsCardProps {
+    readonly patientId: string;
+    readonly openemrPid?: string | null;
+}
+
+export function ProblemsCard({ patientId, openemrPid }: ProblemsCardProps) {
     useChildSpan('card.ProblemsCard', { patientId });
     const { data, isLoading, error, refetch } = useFhirSearch<FhirCondition>(
         'Condition',
@@ -25,11 +31,7 @@ export function ProblemsCard({ patientId }: { readonly patientId: string }) {
             error={error}
             onRetry={() => refetch()}
             rows={rows}
-            renderPreview={(items) => {
-                const labels = items.slice(0, 3).map((c) => codeableLabel(c.code)).filter((s) => s !== '—');
-                const more = items.length - labels.length;
-                return labels.join(', ') + (more > 0 ? ` (+${more} more)` : '');
-            }}
+            edit={editLinkForPid('/interface/patient_file/summary/stats_full.php?active=all&category=medical_problem', openemrPid)}
             renderRow={(c) => {
                 const label = codeableLabel(c.code);
                 const status = codeableLabel(c.clinicalStatus);

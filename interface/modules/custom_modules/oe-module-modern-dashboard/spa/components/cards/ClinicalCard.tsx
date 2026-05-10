@@ -92,14 +92,22 @@ const errorStyle: React.CSSProperties = {
     fontSize: 13,
 };
 
-const previewStyle: React.CSSProperties = {
-    color: '#495057',
-    fontSize: 13,
-    margin: '8px 0 0',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-};
+/**
+ * How many rows are visible by default on a card. Rows beyond the
+ * collapsed limit are hidden until the user clicks "Show all". A
+ * card with ≤ COLLAPSED_LIMIT rows shows everything immediately and
+ * hides the toggle entirely.
+ */
+const COLLAPSED_LIMIT = 5;
+
+interface EditLink {
+    readonly href: string;
+    /** Tab-strip target name OpenEMR uses (`pat` for patient frame,
+     *  `enc` for encounter, etc.). Defaults to `pat`. */
+    readonly tab?: string;
+    /** Optional label override. Defaults to "Edit". */
+    readonly label?: string;
+}
 
 interface ClinicalCardProps<T> {
     /** Card title (e.g. "Allergies", "Problems"). */
@@ -118,21 +126,20 @@ interface ClinicalCardProps<T> {
     readonly renderRow: (row: T, index: number) => ReactNode;
     /** Optional message override for the empty state. */
     readonly emptyMessage?: string;
-    /** Optional callback that produces a one-line preview string for
-     *  the collapsed state. Defaults to "N items". When supplied, the
-     *  preview is shown under the header even while collapsed. */
-    readonly renderPreview?: (rows: ReadonlyArray<T>) => string;
-    /** Force expand/collapse default. Defaults to collapsed. */
-    readonly defaultExpanded?: boolean;
+    /** Edit anchor — when provided, renders a link in the card
+     *  header that hands the user off to the classic-dashboard edit
+     *  page via OpenEMR's tab strip (top.navigateTab). Without this,
+     *  the card has no Edit button. */
+    readonly edit?: EditLink;
 }
 
 export function ClinicalCard<T>(props: ClinicalCardProps<T>) {
-    const [expanded, setExpanded] = useState(props.defaultExpanded ?? false);
-    const hasRows = props.rows.length > 0;
-    const showList = expanded && hasRows;
-    const previewText = hasRows
-        ? (props.renderPreview ? props.renderPreview(props.rows) : `${props.rows.length} item${props.rows.length === 1 ? '' : 's'} — click expand to see details`)
-        : '';
+    const [expanded, setExpanded] = useState(false);
+    const total = props.rows.length;
+    const hasRows = total > 0;
+    const overflow = total > COLLAPSED_LIMIT;
+    const visible = expanded || !overflow ? props.rows : props.rows.slice(0, COLLAPSED_LIMIT);
+    const editTab = props.edit?.tab ?? 'pat';
     return (
         <section
             data-testid={`${props.testId}-card`}
@@ -145,22 +152,57 @@ export function ClinicalCard<T>(props: ClinicalCardProps<T>) {
                     <span>{props.title}</span>
                     {hasRows && (
                         <span data-testid={`${props.testId}-count`} style={countBadgeStyle}>
-                            {props.rows.length}
+                            {total}
                         </span>
                     )}
                 </h3>
-                {hasRows && (
-                    <button
-                        type="button"
-                        data-testid={`${props.testId}-toggle`}
-                        aria-expanded={expanded}
-                        aria-controls={`${props.testId}-list`}
-                        onClick={() => setExpanded((e) => !e)}
-                        style={expandButtonStyle}
-                    >
-                        {expanded ? 'Collapse' : 'Expand'}
-                    </button>
-                )}
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    {props.edit && (
+                        <a
+                            data-testid={`${props.testId}-edit`}
+                            href={props.edit.href}
+                            target={editTab}
+                            onClick={(e) => {
+                                // Prefer OpenEMR's tab strip when the SPA is
+                                // loaded inside the EHR frame; fall back to
+                                // the default anchor behavior otherwise.
+                                const top = (e.currentTarget.ownerDocument?.defaultView?.top ?? null) as
+                                    | (Window & { navigateTab?: (url: string, tab: string) => void })
+                                    | null;
+                                try {
+                                    if (top && typeof top.navigateTab === 'function') {
+                                        top.navigateTab(props.edit!.href, editTab);
+                                        e.preventDefault();
+                                    }
+                                } catch {
+                                    /* graceful fallback to anchor default */
+                                }
+                            }}
+                            rel="noopener"
+                            style={{
+                                ...expandButtonStyle,
+                                textDecoration: 'none',
+                                color: '#1a6dbf',
+                                borderColor: '#bcdcff',
+                                background: '#f0f7ff',
+                            }}
+                        >
+                            {props.edit.label ?? 'Edit'}
+                        </a>
+                    )}
+                    {hasRows && overflow && (
+                        <button
+                            type="button"
+                            data-testid={`${props.testId}-toggle`}
+                            aria-expanded={expanded}
+                            aria-controls={`${props.testId}-list`}
+                            onClick={() => setExpanded((e) => !e)}
+                            style={expandButtonStyle}
+                        >
+                            {expanded ? 'Show less' : `Show all (${total})`}
+                        </button>
+                    )}
+                </div>
             </div>
             {props.isLoading && (
                 <div data-testid={`${props.testId}-loading`} aria-busy="true">
@@ -193,24 +235,19 @@ export function ClinicalCard<T>(props: ClinicalCardProps<T>) {
                     {props.emptyMessage ?? `No ${props.title.toLowerCase()} on record.`}
                 </p>
             )}
-            {!props.isLoading && (props.error === null || props.error === undefined) && hasRows && !expanded && (
-                <p data-testid={`${props.testId}-preview`} style={previewStyle}>
-                    {previewText}
-                </p>
-            )}
-            {showList && (
+            {hasRows && (
                 <ul
                     id={`${props.testId}-list`}
                     data-testid={`${props.testId}-list`}
                     style={{ listStyle: 'none', padding: 0, margin: '12px 0 0' }}
                 >
-                    {props.rows.map((row, index) => (
+                    {visible.map((row, index) => (
                         <li
                             key={index}
                             data-testid={`${props.testId}-item`}
                             style={{
                                 padding: '8px 0',
-                                borderBottom: index < props.rows.length - 1 ? '1px solid #f1f3f5' : 'none',
+                                borderBottom: index < visible.length - 1 ? '1px solid #f1f3f5' : 'none',
                                 fontSize: 14,
                             }}
                         >

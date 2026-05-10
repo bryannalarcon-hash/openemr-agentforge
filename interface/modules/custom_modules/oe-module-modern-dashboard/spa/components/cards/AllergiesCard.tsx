@@ -8,9 +8,15 @@
 import { useFhirSearch } from '../../lib/use-fhir-resource';
 import { useChildSpan } from '../../lib/SpaTracerContext';
 import { codeableLabel, type FhirAllergyIntolerance } from '../../lib/fhir-types';
+import { editLinkForPid } from '../../lib/edit-link';
 import { ClinicalCard, projectBundle } from './ClinicalCard';
 
-export function AllergiesCard({ patientId }: { readonly patientId: string }) {
+interface AllergiesCardProps {
+    readonly patientId: string;
+    readonly openemrPid?: string | null;
+}
+
+export function AllergiesCard({ patientId, openemrPid }: AllergiesCardProps) {
     useChildSpan('card.AllergiesCard', { patientId });
     const { data, isLoading, error, refetch } = useFhirSearch<FhirAllergyIntolerance>(
         'AllergyIntolerance',
@@ -25,11 +31,7 @@ export function AllergiesCard({ patientId }: { readonly patientId: string }) {
             error={error}
             onRetry={() => refetch()}
             rows={rows}
-            renderPreview={(items) => {
-                const labels = items.slice(0, 3).map((a) => codeableLabel(a.code)).filter((s) => s !== '—');
-                const more = items.length - labels.length;
-                return labels.join(', ') + (more > 0 ? ` (+${more} more)` : '');
-            }}
+            edit={editLinkForPid('/interface/patient_file/summary/stats_full.php?active=all&category=allergy', openemrPid)}
             renderRow={(a) => {
                 const label = codeableLabel(a.code);
                 const severity = (a.reaction ?? [])[0]?.severity;

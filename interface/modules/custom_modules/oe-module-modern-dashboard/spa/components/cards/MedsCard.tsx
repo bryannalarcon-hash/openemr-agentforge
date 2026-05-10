@@ -19,9 +19,15 @@
 import { useFhirSearch } from '../../lib/use-fhir-resource';
 import { useChildSpan } from '../../lib/SpaTracerContext';
 import { codeableLabel, type FhirMedicationRequest } from '../../lib/fhir-types';
+import { editLinkForPid } from '../../lib/edit-link';
 import { ClinicalCard, projectBundle } from './ClinicalCard';
 
-export function MedsCard({ patientId }: { readonly patientId: string }) {
+interface MedsCardProps {
+    readonly patientId: string;
+    readonly openemrPid?: string | null;
+}
+
+export function MedsCard({ patientId, openemrPid }: MedsCardProps) {
     useChildSpan('card.MedsCard', { patientId });
     const { data, isLoading, error, refetch } = useFhirSearch<FhirMedicationRequest>(
         'MedicationRequest',
@@ -37,14 +43,7 @@ export function MedsCard({ patientId }: { readonly patientId: string }) {
             onRetry={() => refetch()}
             rows={rows}
             emptyMessage="No active medications on record."
-            renderPreview={(items) => {
-                const labels = items.slice(0, 3).map((rx) => {
-                    const lbl = codeableLabel(rx.medicationCodeableConcept);
-                    return lbl !== '—' ? lbl : (rx.medicationReference?.display ?? '—');
-                }).filter((s) => s !== '—');
-                const more = items.length - labels.length;
-                return labels.join(', ') + (more > 0 ? ` (+${more} more)` : '');
-            }}
+            edit={editLinkForPid('/interface/patient_file/summary/stats_full.php?active=all&category=medication', openemrPid)}
             renderRow={(rx) => {
                 const label = codeableLabel(rx.medicationCodeableConcept) !== '—'
                     ? codeableLabel(rx.medicationCodeableConcept)

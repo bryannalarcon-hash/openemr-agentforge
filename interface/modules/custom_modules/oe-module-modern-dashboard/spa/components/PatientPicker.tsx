@@ -19,6 +19,7 @@ import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
 import { useFhirSearch } from '../lib/use-fhir-resource';
+import { useCurrentPatient } from '../lib/use-current-patient';
 import type { FhirPatient } from '../lib/fhir-client';
 import type { FhirBundle } from '../lib/fhir-types';
 
@@ -83,6 +84,9 @@ export function PatientPicker({ openemrPid }: PatientPickerProps) {
     const router = useRouter();
     const [query, setQuery] = useState('');
     const { data, isLoading, error, refetch } = useFhirSearch<FhirPatient>('Patient', { _count: '50' });
+    const { data: active } = useCurrentPatient();
+    const activeFhirId = active?.fhirPatientId ?? null;
+    const activeOpenemrPid = active?.pid !== undefined && active.pid > 0 ? String(active.pid) : null;
 
     const rows = useMemo(() => {
         const bundle = data as FhirBundle<FhirPatient> | undefined;
@@ -93,18 +97,40 @@ export function PatientPicker({ openemrPid }: PatientPickerProps) {
                 patients.push(entry.resource);
             }
         }
-        if (query.trim().length === 0) return patients;
-        const q = query.trim().toLowerCase();
-        return patients.filter((p) => {
-            const name = patientName(p).toLowerCase();
-            const mrn = patientMrn(p).toLowerCase();
-            return name.includes(q) || mrn.includes(q);
-        });
-    }, [data, query]);
+        const filtered = query.trim().length === 0
+            ? patients
+            : (() => {
+                const q = query.trim().toLowerCase();
+                return patients.filter((p) => {
+                    const name = patientName(p).toLowerCase();
+                    const mrn = patientMrn(p).toLowerCase();
+                    return name.includes(q) || mrn.includes(q);
+                });
+            })();
+        // If the OpenEMR session has an active patient, hoist that
+        // row to the top so the clinician sees their current chart
+        // first. Falls through cleanly when activeFhirId is null
+        // (no session pid) or the active patient is not in the
+        // search-filtered result set.
+        if (activeFhirId === null) return filtered;
+        const activeIdx = filtered.findIndex((p) => p.id === activeFhirId);
+        if (activeIdx <= 0) return filtered;
+        const reordered = filtered.slice();
+        const [pinned] = reordered.splice(activeIdx, 1);
+        if (pinned !== undefined) reordered.unshift(pinned);
+        return reordered;
+    }, [data, query, activeFhirId]);
 
     function open(id: string) {
         const params = new URLSearchParams({ id });
-        if (openemrPid !== null && openemrPid !== '') params.set('openemr_pid', openemrPid);
+        // Prefer the URL-supplied pid (from the demographics-button
+        // handoff), fall back to the session-resolved pid for the
+        // active patient. Either way the patient page receives a pid
+        // for the Ask-Co-Pilot button + the per-card edit links.
+        const effectivePid = openemrPid !== null && openemrPid !== ''
+            ? openemrPid
+            : (id === activeFhirId ? activeOpenemrPid : null);
+        if (effectivePid !== null && effectivePid !== '') params.set('openemr_pid', effectivePid);
         router.push(`/patient/?${params.toString()}`);
     }
 
@@ -165,22 +191,45 @@ export function PatientPicker({ openemrPid }: PatientPickerProps) {
                         </tr>
                     </thead>
                     <tbody>
-                        {rows.map((p) => (
-                            <tr
-                                key={p.id}
-                                onClick={() => open(p.id)}
-                                style={{ cursor: 'pointer' }}
-                                data-testid="picker-row"
-                                data-patient-id={p.id}
-                                onMouseEnter={(e) => (e.currentTarget.style.background = '#f8f9fa')}
-                                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                            >
-                                <td style={cellStyle}>{patientName(p)}</td>
-                                <td style={cellStyle}>{p.birthDate ?? '—'}</td>
-                                <td style={cellStyle}>{p.gender ?? '—'}</td>
-                                <td style={cellStyle}>{patientMrn(p)}</td>
-                            </tr>
-                        ))}
+                        {rows.map((p) => {
+                            const isActive = activeFhirId !== null && p.id === activeFhirId;
+                            return (
+                                <tr
+                                    key={p.id}
+                                    onClick={() => open(p.id)}
+                                    style={{
+                                        cursor: 'pointer',
+                                        background: isActive ? '#fff8e1' : 'transparent',
+                                        borderLeft: isActive ? '3px solid #f59f00' : '3px solid transparent',
+                                    }}
+                                    data-testid="picker-row"
+                                    data-patient-id={p.id}
+                                    data-active-patient={isActive ? 'true' : 'false'}
+                                    onMouseEnter={(e) => {
+                                        if (!isActive) e.currentTarget.style.background = '#f8f9fa';
+                                    }}
+                                    onMouseLeave={(e) => {
+                                        e.currentTarget.style.background = isActive ? '#fff8e1' : 'transparent';
+                                    }}
+                                >
+                                    <td style={cellStyle}>
+                                        {isActive && (
+                                            <span
+                                                aria-label="Active patient"
+                                                title="Currently open in OpenEMR"
+                                                style={{ marginRight: 8, color: '#f59f00', fontSize: 12 }}
+                                            >
+                                                ●
+                                            </span>
+                                        )}
+                                        {patientName(p)}
+                                    </td>
+                                    <td style={cellStyle}>{p.birthDate ?? '—'}</td>
+                                    <td style={cellStyle}>{p.gender ?? '—'}</td>
+                                    <td style={cellStyle}>{patientMrn(p)}</td>
+                                </tr>
+                            );
+                        })}
                     </tbody>
                 </table>
             )}

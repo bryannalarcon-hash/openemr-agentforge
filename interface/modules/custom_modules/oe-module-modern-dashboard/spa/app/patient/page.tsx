@@ -75,12 +75,12 @@ function Inner() {
                         marginTop: 16,
                     }}
                 >
-                    <AllergiesCard patientId={id} />
-                    <ProblemsCard patientId={id} />
-                    <MedsCard patientId={id} />
-                    <PrescriptionsCard patientId={id} />
-                    <CareTeamCard patientId={id} />
-                    <EncountersCard patientId={id} />
+                    <AllergiesCard patientId={id} openemrPid={openemrPid} />
+                    <ProblemsCard patientId={id} openemrPid={openemrPid} />
+                    <MedsCard patientId={id} openemrPid={openemrPid} />
+                    <PrescriptionsCard patientId={id} openemrPid={openemrPid} />
+                    <CareTeamCard patientId={id} openemrPid={openemrPid} />
+                    <EncountersCard patientId={id} openemrPid={openemrPid} />
                 </div>
             </main>
         </SpaTracerProvider>

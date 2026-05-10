@@ -8,9 +8,15 @@
 import { useFhirSearch } from '../../lib/use-fhir-resource';
 import { useChildSpan } from '../../lib/SpaTracerContext';
 import { codeableLabel, type FhirCareTeam } from '../../lib/fhir-types';
+import { editLinkForPid } from '../../lib/edit-link';
 import { ClinicalCard, projectBundle } from './ClinicalCard';
 
-export function CareTeamCard({ patientId }: { readonly patientId: string }) {
+interface CareTeamCardProps {
+    readonly patientId: string;
+    readonly openemrPid?: string | null;
+}
+
+export function CareTeamCard({ patientId, openemrPid }: CareTeamCardProps) {
     useChildSpan('card.CareTeamCard', { patientId });
     const { data, isLoading, error, refetch } = useFhirSearch<FhirCareTeam>(
         'CareTeam',
@@ -26,11 +32,9 @@ export function CareTeamCard({ patientId }: { readonly patientId: string }) {
             onRetry={() => refetch()}
             rows={rows}
             emptyMessage="No care-team members on record."
-            renderPreview={(items) => {
-                const names = items.slice(0, 3).map((t) => t.name ?? '(unnamed)');
-                const more = items.length - names.length;
-                return names.join(', ') + (more > 0 ? ` (+${more} more)` : '');
-            }}
+            // OpenEMR's CareTeam is the patient's primary provider —
+            // edited via the demographics page's provider field.
+            edit={editLinkForPid('/interface/patient_file/summary/demographics.php', openemrPid)}
             renderRow={(team) => {
                 const name = team.name ?? '(unnamed care team)';
                 const status = team.status ?? '';

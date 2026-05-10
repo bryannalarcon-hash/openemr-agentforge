@@ -11,9 +11,15 @@
 import { useFhirSearch } from '../../lib/use-fhir-resource';
 import { useChildSpan } from '../../lib/SpaTracerContext';
 import { codeableLabel, type FhirEncounter } from '../../lib/fhir-types';
+import { editLinkForPid } from '../../lib/edit-link';
 import { ClinicalCard, projectBundle } from './ClinicalCard';
 
-export function EncountersCard({ patientId }: { readonly patientId: string }) {
+interface EncountersCardProps {
+    readonly patientId: string;
+    readonly openemrPid?: string | null;
+}
+
+export function EncountersCard({ patientId, openemrPid }: EncountersCardProps) {
     useChildSpan('card.EncountersCard', { patientId });
     const { data, isLoading, error, refetch } = useFhirSearch<FhirEncounter>(
         'Encounter',
@@ -28,11 +34,7 @@ export function EncountersCard({ patientId }: { readonly patientId: string }) {
             error={error}
             onRetry={() => refetch()}
             rows={rows}
-            renderPreview={(items) => {
-                const dates = items.slice(0, 3).map((e) => e.period?.start?.slice(0, 10)).filter((s): s is string => !!s);
-                const more = items.length - dates.length;
-                return `Most recent: ${dates.join(', ')}${more > 0 ? ` (+${more} more)` : ''}`;
-            }}
+            edit={editLinkForPid('/interface/patient_file/history/encounters.php', openemrPid, 'enc')}
             renderRow={(e) => {
                 const start = e.period?.start;
                 const klass = e.class?.display ?? e.class?.code ?? '';

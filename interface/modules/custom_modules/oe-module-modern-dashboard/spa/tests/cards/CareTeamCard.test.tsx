@@ -1,26 +1,20 @@
 /**
- * CareTeamCard — covers data, empty, error.
+ * CareTeamCard — data, empty, error, edit link.
  *
  * @package   ModernDashboard
  */
 import { describe, expect, test } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 
 import { CareTeamCard } from '../../components/cards/CareTeamCard';
 import { renderWithQuery } from '../helpers/render-with-query';
 import { careTeamBundle, emptyBundle, PATIENT_ID } from '../fixtures/bundles';
 
 describe('CareTeamCard', () => {
-    test('collapsed by default; expand reveals participants', async () => {
+    test('renders care-team rows + participants immediately', async () => {
         renderWithQuery(<CareTeamCard patientId={PATIENT_ID} />, {
             fixtures: [{ contains: '/CareTeam', json: careTeamBundle }],
         });
-        await waitFor(() => {
-            expect(screen.getByTestId('careteam-count')).toHaveTextContent('1');
-        });
-        expect(screen.getByTestId('careteam-preview')).toHaveTextContent('Primary Care Team');
-        await userEvent.click(screen.getByTestId('careteam-toggle'));
         await waitFor(() => {
             expect(screen.getByText('Primary Care Team')).toBeInTheDocument();
         });
@@ -43,5 +37,15 @@ describe('CareTeamCard', () => {
         await waitFor(() => {
             expect(screen.getByTestId('careteam-error')).toBeInTheDocument();
         });
+    });
+
+    test('Edit anchor points at demographics (CareTeam = primary provider)', async () => {
+        renderWithQuery(<CareTeamCard patientId={PATIENT_ID} openemrPid="11" />, {
+            fixtures: [{ contains: '/CareTeam', json: careTeamBundle }],
+        });
+        await waitFor(() => expect(screen.getByTestId('careteam-edit')).toBeInTheDocument());
+        const href = screen.getByTestId('careteam-edit').getAttribute('href');
+        expect(href).toContain('/interface/patient_file/summary/demographics.php');
+        expect(href).toContain('set_pid=11');
     });
 });
