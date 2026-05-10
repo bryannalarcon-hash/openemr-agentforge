@@ -2,7 +2,23 @@
 
 > **Status:** Implementation + deploy complete (Railway, 2026-05-03). Living document.
 > **Owner:** bryannalarcon@gmail.com
-> **Date started:** 2026-04-27 · **Last updated:** 2026-05-03 (post-deploy reconciliation)
+> **Date started:** 2026-04-27 · **Last updated:** 2026-05-03 (post-deploy reconciliation).
+> **Last verified against dev:** `cafb6a5fb`. The audit was originally
+> anchored on master `281a74a09`; the section deltas below now describe
+> `dev` reality, with explicit `(on master)` / `(on dev)` callouts where
+> the two diverge. `master` itself promoted to `cafb6a5fb` on 2026-05-10
+> (MR !5 + MR !7), so the two branches converge for this trailer.
+>
+> **Cross-refs:** [`EVAL.md`](./EVAL.md) §6 sabotage rehearsal (Q11
+> `207ca1184` — HARD GATE proven blocking via MR !6 in this session);
+> [`PATIENT_DASHBOARD_MIGRATION.md`](./PATIENT_DASHBOARD_MIGRATION.md)
+> (Q12 surprise-challenge dashboard, OAuth/SPA security covered in §5.10
+> below).
+>
+> Findings here remain accurate
+> against this sha; the un-merged `chore/t5-deploy-readiness` branch will
+> change the deploy story (compose stack + `/health/live` + `/health/ready`).
+> When that branch lands, §4 deploy notes need a refresh.
 
 Status icons used throughout: ✅ fixed · ⚠️ open · ➖ N/A for our deployment · ➡️ deferred.
 
@@ -245,6 +261,24 @@ The dominant performance constraint is OpenEMR's MariaDB on first reads (especia
 
 **Implications for the agent (Performance pillar):** the planning-stage strategy is the deployed strategy. The single biggest *remaining* lever is **prompt caching** (Anthropic 5-min TTL flag) — not yet enabled (`COSTS.md` §"Cost levers" #1) — projected -60–90% on input cost.
 
+### 2.8 Three-tier extraction cache (live on `dev`)
+
+Specced in W2 as Redis-session → `accepted_db` rows → VLM cold-path
+fallback. Wired on `dev` (Q7, 2026-05-09):
+
+| Tier | Source | Span attribute (`tier=`) | Cost |
+|---|---|---|---|
+| Tier 1 | Redis `extraction:conv:{cid}:{did}` (TTL 24h) | `session` | ~0 (cache hit) |
+| Tier 2 | `pending_extraction.extraction_json` for the same conversation+document where `status='accepted_db'` | `db` | ~0 (one indexed read) |
+| Tier 3 | Anthropic VLM (Haiku 4.5 vision) — GET `DocumentReference/{id}` for attachment URL, GET that Binary URL for the bytes, send to VLM, populate Redis tier-1 | `vlm` | per-call cost (see `W2_COSTS.md`) |
+
+The cold-path span on `intake_extractor` carries `tier`, `cold_path`,
+`cold_path_outcome`, `cold_path_reason` so a grader inspecting
+Langfuse can confirm which branch fired without re-running the call.
+The recorded chat-time smoke at
+`agent/tests/smoke/w2-real-extraction.smoke.ts` exercises the full
+cold path against a fresh Redis flush.
+
 ### 2.7 Scalability ceilings imposed by the OpenEMR stack
 
 Performance findings above measure *what we get today*. This subsection captures *what no amount of agent-side optimization can change*, because the constraint is structural to OpenEMR's stack. Knowing these ceilings shapes which scaling moves are viable (additive — read replicas, sharded Redis, multi-region) versus which would require forking OpenEMR (not viable for MVP, possibly never).
@@ -300,7 +334,7 @@ See `ARCHITECTURE.md` §1 (System Topology) for the agent-internal architecture 
 - **OpenEMR ACL groups** (Physicians/Clinicians/Front Office/Accounting/Administrators/Emergency Login) are inherited via OAuth scopes — the agent does not reimplement RBAC. Module-side ACL via `AclMain::aclCheckCore`.
 
 ### 3.4 Divergences between planning architecture and deployed shape
-| Topic | Planning (ARCHITECTURE.md) | Deployed | Notes |
+| Topic | Planning (ARCHITECTURE.md) | Deployed (on `dev` `cafb6a5fb`) | Notes |
 |---|---|---|---|
 | Default LLM | Sonnet | **Haiku 4.5** | 3-5× cost cut; quality gated by S16 eval. See `COSTS.md` §"Cost levers" #3. |
 | Service-to-service auth | OAuth password grant for tab.php→agent | **HMAC-asserted identity JWT bridge** | Avoids proxying user passwords. Commit `52d2b59cb`. |
@@ -308,6 +342,11 @@ See `ARCHITECTURE.md` §1 (System Topology) for the agent-internal architecture 
 | Verifier judge | Per-citation | **Batched per-class** | -50–70% on judge cost. Commit `44a208fbb`. |
 | Observability | Langfuse SaaS | **Self-hosted Langfuse v3 on Railway** (5 services) | Keeps PHI-bearing traces inside the trust boundary. 30-day retention via `RETENTION_DAYS=30`. |
 | Prompt caching | "Future optimization" | **Not yet enabled** | Highest-ROI remaining lever. ⚠️ open. |
+| Supervisor + 2 workers (W2 spec topology) | scaffold-only on master `281a74a09` | **production hot path** on `dev` | `SUPERVISOR_GRAPH_ENABLED=1` (default ON). Every `/chat` opens a `supervisor` span, runs the loop runner with `submit_draft`, then `subagent.citation_finder` (+ `rag.search`) and `subagent.judge_b` per guideline citation. The earlier W1 loop runner stays as fail-open fallback. |
+| RAG retriever | scaffold-only on master | **wired into citation_finder** on `dev` | `agent/src/rag/subsystem.ts` composes Voyage `voyage-3-lite` + pgvector hybrid + Cohere rerank with identity fallback. |
+| Critic / per-citation judge | absent | **`judge_b` per guideline citation** | Stricter than spec critic — re-fetches each guideline source and votes pass/fail. Failures relabel the citation `<unverified>` rather than dropping. |
+| Three-tier extraction cache | spec-only | **live: Redis → DB cache → VLM cold path** | Q7, 2026-05-09 — `35a2070a3` tier-2 + `3c5b4a203` tier-3. See §2.8 below. |
+| Modern Patient Dashboard SPA | absent | **shipped Q12** (2026-05-10) | Coexisting Next.js SPA at `interface/modules/custom_modules/oe-module-modern-dashboard/`; OAuth PKCE, 6 FHIR cards, per-call Langfuse spans. See §5.10 + `PATIENT_DASHBOARD_MIGRATION.md`. |
 
 ---
 
@@ -502,6 +541,54 @@ The Redis context cache (§Performance) holds PHI. It is therefore subject to th
 
 ### 5.8 Patient Tracker as registration / flow signal
 OpenEMR ships `interface/patient_tracker/` with `patient_tracker` and `patient_tracker_element` tables — analog of Epic ED Tracker / Cerner LaunchPoint. Status transitions and `pc_apptstatus = '@'` (Arrived) on `openemr_postcalendar_events` are observable signals our agent can poll for the multi-trigger fan-in (`ARCHITECTURE.md` §4.8). No new infrastructure required.
+
+### 5.10 Modern Patient Dashboard — OAuth + SPA security (Q12)
+
+The Q12 modern dashboard ships as a Next.js SPA at
+`interface/modules/custom_modules/oe-module-modern-dashboard/`. Its
+security posture:
+
+- **ACL gate.** The menu link and the demographics-page launcher are
+  both rendered behind `acl_req: ['patients', 'demo']` (see
+  `oe-module-modern-dashboard/src/Bootstrap.php:98`). Users without
+  the patient demographics ACL never see the entry point.
+- **OAuth2 PKCE (S256) public client.** Registered at OpenEMR's
+  `/oauth2/default/registration` with `application_type: "private"`
+  + `token_endpoint_auth_method: "client_secret_post"` (OpenEMR
+  rejects `none`). The SPA holds the `code_verifier` in
+  `sessionStorage`, refresh token in `sessionStorage`, **access token
+  in memory only**. The "client_secret" baked into the SPA bundle is
+  treated as a public client identifier — PKCE is the real protection.
+- **Single-origin loopback OAuth.** OpenEMR's shipped
+  `globals.site_addr_oath = https://localhost:9300` (HTTPS, self-
+  signed) caused a self-signed cert warning on every browser-based
+  OAuth round-trip. `deploy/install-local.sh` Step 6c patches this
+  to match the SPA's HTTP serving origin so the entire flow stays on
+  one trusted host. **Production behind a real TLS cert should leave
+  the global at the HTTPS public URL.**
+- **Scopes.** `openid fhirUser offline_access user/Patient.read +
+  user/{AllergyIntolerance,Condition,MedicationRequest,CareTeam,
+  Encounter,Observation}.read`. `user/*` (NOT `patient/*`) is the
+  correct shape for a clinician-facing dashboard so the picker can
+  list across the panel.
+- **No second login bypass yet.** Clinicians already logged into
+  OpenEMR see the OAuth provider login form ONCE per browser session
+  (after which the OAuth provider session persists). Q21 tracks
+  bridging the OpenEMR `core` session cookie to the `oauth` session
+  cookie — see `memory-bank/queue.md` §"TODO". Two production-clean
+  fixes: SMART App Launch flow OR `AuthorizationController` patch.
+- **Spans.** Every FHIR call from the SPA emits a `spa.fhir.*.read |
+  search` Langfuse span with `http_status`, `duration_ms`,
+  `outcome`, `bundle_entries`, `path`, `http_method`. Every auth-token
+  mint or refresh emits `spa.auth.token.oauth` with `mode` and
+  `outcome`. Both surfaces flow through the same PHI scrubber
+  (`agent/src/observability/scrubber.ts`) — see §5.4 for the trust
+  boundary. All keys are on the `SAFE_KEYS` allowlist; no PHI
+  leaks via path or bundle counts.
+
+See [`PATIENT_DASHBOARD_MIGRATION.md`](../PATIENT_DASHBOARD_MIGRATION.md)
+for the full architectural defense (framework choice, coexistence,
+gains over PHP, tradeoffs).
 
 ### 5.9 Patient portal still HTTPS-only — ✅ inherited
 OpenEMR's patient portal session realm is separate from the staff session and the portal endpoints require HTTPS in production (Apache `RewriteCond` checks `HTTPS=on`). Railway terminates TLS at the edge so the deployed instance is HTTPS-only by construction. The agent does not touch the portal; clinician-only by design (`ARCHITECTURE.md` §4.7.1).
