@@ -1,0 +1,15 @@
+# Slice-1 SPA scaffold — only the source under spa/ is checked in.
+# The build OUTPUT (../public/) IS committed (so OpenEMR Apache can
+# serve it without a Node runtime); spa/.next, spa/out, and node_modules
+# are ignored.
+
+node_modules/
+.next/
+out/
+.DS_Store
+*.log
+
+# Local env (FHIR token for Slice 2 etc.). Never commit credentials.
+.env
+.env.local
+.env.*.local

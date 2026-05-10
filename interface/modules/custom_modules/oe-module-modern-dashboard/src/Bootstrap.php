@@ -1,0 +1,156 @@
+<?php
+
+/**
+ * Modern Dashboard Module Bootstrap class.
+ *
+ * Subscribes two event listeners:
+ *
+ *   1. `MenuEvent::MENU_UPDATE` — injects "Modern Dashboard" under the
+ *      Miscellaneous top-level menu. The link uses a `javascript:` URL
+ *      that calls `navigateTab('modern-dashboard', <spa-url>)` so the
+ *      SPA opens in OpenEMR's bottom-tab strip just like the Co-Pilot.
+ *
+ *   2. `RenderEvent::EVENT_SECTION_LIST_RENDER_TOP` — injects an
+ *      "Open in Modern Dashboard" anchor at the top of the demographics
+ *      section list. The href points at the SPA's patient route
+ *      (`/patient/<fhir-uuid>`); we don't have the FHIR uuid at PHP-
+ *      render time, so the link opens the SPA root with `?openemr_pid=<pid>`
+ *      and the SPA resolves the FHIR id client-side via `Patient?_id=<...>`
+ *      lookup once it boots.
+ *
+ * Pattern source: `oe-module-clinical-copilot/src/Bootstrap.php`. The
+ * version-tolerant getWebRoot() handling is mirrored verbatim — same
+ * compatibility window between the fork's master and the deployed
+ * openemr/openemr:latest base image.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    AgentForge Contributors
+ * @copyright Copyright (c) 2026 AgentForge Contributors
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\Modules\ModernDashboard;
+
+use OpenEMR\Core\OEGlobalsBag;
+use OpenEMR\Events\PatientDemographics\RenderEvent;
+use OpenEMR\Menu\MenuEvent;
+use Symfony\Component\EventDispatcher\EventDispatcherInterface;
+
+class Bootstrap
+{
+    public const MODULE_INSTALLATION_PATH = '/interface/modules/custom_modules/oe-module-modern-dashboard';
+    public const MODULE_NAME = 'oe-module-modern-dashboard';
+
+    /** Tab name (target frame name) used by navigateTab(). Unique across modules. */
+    public const TAB_NAME = 'modern-dashboard';
+
+    /** Menu id used to dedupe re-runs of MenuEvent::MENU_UPDATE. */
+    public const MENU_ID = 'mdash0';
+
+    private readonly string $moduleWebPath;
+
+    public function __construct(
+        private readonly EventDispatcherInterface $eventDispatcher,
+    ) {
+        // Same getWebRoot() compatibility shim as the Co-Pilot bootstrap.
+        $bag = OEGlobalsBag::getInstance();
+        $webRoot = method_exists($bag, 'getWebRoot')
+            ? $bag->getWebRoot()
+            : (string) ($GLOBALS['webroot'] ?? '');
+        $this->moduleWebPath = $webRoot . self::MODULE_INSTALLATION_PATH;
+    }
+
+    /** Wire all event listeners. Idempotent. */
+    public function subscribeToEvents(): void
+    {
+        $this->eventDispatcher->addListener(
+            MenuEvent::MENU_UPDATE,
+            $this->addModernDashboardMenuItem(...),
+        );
+        $this->eventDispatcher->addListener(
+            RenderEvent::EVENT_SECTION_LIST_RENDER_TOP,
+            $this->renderDemographicsButton(...),
+        );
+    }
+
+    /**
+     * Listener: inject "Modern Dashboard" under Miscellaneous.
+     */
+    public function addModernDashboardMenuItem(MenuEvent $event): MenuEvent
+    {
+        $menu = $event->getMenu();
+
+        // SPA root URL. The trailing slash matters — Next.js export with
+        // trailingSlash:true serves index.html only at the slashed path.
+        $spaUrl = $this->moduleWebPath . '/public/';
+
+        $item = (object) [
+            'label'       => xl('Modern Dashboard'),
+            'menu_id'     => self::MENU_ID,
+            'target'      => self::TAB_NAME,
+            'url'         => $spaUrl,
+            'children'    => [],
+            'requirement' => 0,
+            'acl_req'     => ['patients', 'demo'],
+        ];
+
+        // Walk top-level menu to find Miscellaneous; idempotent if our
+        // menu_id is already there (defensive against double registration
+        // on fork-master where the kernel may dispatch MenuEvent twice).
+        foreach ($menu as $topItem) {
+            if (isset($topItem->label) && $topItem->label === 'Miscellaneous') {
+                foreach ($topItem->children ?? [] as $existing) {
+                    if (isset($existing->menu_id) && $existing->menu_id === self::MENU_ID) {
+                        $event->setMenu($menu);
+                        return $event;
+                    }
+                }
+                $topItem->children[] = $item;
+                break;
+            }
+        }
+
+        $event->setMenu($menu);
+        return $event;
+    }
+
+    /**
+     * Listener: inject the "Open in Modern Dashboard" button at the top
+     * of the patient demographics section list. Renders straight to
+     * stdout — this is the contract the EVENT_SECTION_LIST_RENDER_TOP
+     * dispatch site expects (echo HTML inline at the dispatch point).
+     */
+    public function renderDemographicsButton(RenderEvent $event): RenderEvent
+    {
+        $pid = (int) $event->getPid();
+        if ($pid <= 0) {
+            return $event;
+        }
+        // Open SPA root with the OpenEMR pid threaded as a query param.
+        // The SPA resolves pid → FHIR Patient.id at boot before navigating
+        // to its own /patient/<uuid> route. Keeping the pid in the URL
+        // (vs. session) lets the user bookmark / share the link.
+        $href = $this->moduleWebPath . '/public/?openemr_pid=' . urlencode((string) $pid);
+        $hrefAttr = htmlspecialchars($href, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        // Inline-styled so the button shows up regardless of whether
+        // the demographics page's stylesheets are present yet (the
+        // RenderEvent dispatch fires before the section list's CSS may
+        // be fully loaded). Co-Pilot uses the same self-contained
+        // styling pattern for its in-page injections.
+        echo '<div class="oe-modern-dashboard-launcher" '
+            . 'style="margin: 8px 0; display: flex; gap: 8px; align-items: center;">'
+            . '<a href="' . $hrefAttr . '" '
+            . 'class="btn btn-outline-primary btn-sm" '
+            . 'target="' . self::TAB_NAME . '" '
+            . 'rel="noopener" '
+            . 'style="font-weight: 500;">'
+            . xlt('Open in Modern Dashboard')
+            . '</a>'
+            . '<small style="color: #6c757d;">' . xlt('Next-generation patient view (beta).') . '</small>'
+            . '</div>';
+        return $event;
+    }
+}

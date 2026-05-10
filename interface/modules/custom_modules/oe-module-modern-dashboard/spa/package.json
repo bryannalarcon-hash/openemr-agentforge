@@ -1,0 +1,24 @@
+{
+  "name": "oe-modern-dashboard-spa",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Next.js SPA reimplementation of OpenEMR's patient dashboard. Q12 Slice 1.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "export-to-public": "next build && rm -rf ../public && mv out ../public"
+  },
+  "dependencies": {
+    "next": "^16.2.6",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "20.14.0",
+    "@types/react": "19.0.0",
+    "@types/react-dom": "19.0.0",
+    "typescript": "5.6.3"
+  }
+}
