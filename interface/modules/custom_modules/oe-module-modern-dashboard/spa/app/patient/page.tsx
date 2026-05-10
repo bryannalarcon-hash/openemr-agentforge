@@ -24,6 +24,7 @@ import { ProblemsCard } from '../../components/cards/ProblemsCard';
 import { MedsCard } from '../../components/cards/MedsCard';
 import { PrescriptionsCard } from '../../components/cards/PrescriptionsCard';
 import { CareTeamCard } from '../../components/cards/CareTeamCard';
+import { EncountersCard } from '../../components/cards/EncountersCard';
 import { QueryProvider } from '../../lib/query-provider';
 
 function Inner() {
@@ -79,6 +80,7 @@ function Inner() {
                 <MedsCard patientId={id} />
                 <PrescriptionsCard patientId={id} />
                 <CareTeamCard patientId={id} />
+                <EncountersCard patientId={id} />
             </div>
         </main>
     );
