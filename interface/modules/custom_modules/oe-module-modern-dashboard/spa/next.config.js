@@ -26,9 +26,6 @@ const nextConfig = {
   assetPrefix: BASE_PATH,
   trailingSlash: true,
   images: { unoptimized: true },
-  // The SPA owns every route under basePath; tell Next that
-  // `useTrailingSlashRewrite` is on so route handlers and the
-  // catch-all 404 work consistently with Apache's static serving.
   reactStrictMode: true,
 };
 
