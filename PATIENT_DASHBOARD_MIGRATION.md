@@ -1,5 +1,8 @@
 # Patient Dashboard Migration — defense doc
 
+> **Last verified against dev:** `cafb6a5fb` (master converged on
+> 2026-05-10 via MR !5 + MR !7).
+
 This document defends the architectural choices behind the Modern
 Patient Dashboard (Q12) — a Next.js SPA that coexists with OpenEMR's
 existing PHP-rendered dashboard rather than replacing it. The
@@ -200,21 +203,38 @@ For grader convenience:
 - **SPA build output:** `public/` (committed)
 - **Telemetry endpoint:** `agent/src/http/routes/spa-trace.ts`
 - **Telemetry collector (browser):** `spa/lib/spa-trace.ts`,
-  `spa/lib/use-spa-tracer.ts`
+  `spa/lib/use-spa-tracer.ts`, `spa/lib/SpaTracerContext.tsx` (the
+  per-page-mount provider that auto-instruments every FHIR call +
+  auth-token mint and flushes to `/spa-trace` on unmount)
 - **OAuth flow:** `spa/lib/oauth.ts`,
   `spa/app/auth/callback/page.tsx`
-- **OAuth client registration (manual):**
+- **OAuth client registration (manual; automated by
+  `deploy/install-local.sh` Step 6d):**
   ```bash
-  curl -k -X POST https://localhost:9300/oauth2/default/registration \
+  curl -X POST http://localhost:8300/oauth2/default/registration \
        -H 'Content-Type: application/json' \
        -d '{
-             "application_type": "public",
-             "redirect_uris": ["https://localhost:9300/interface/modules/custom_modules/oe-module-modern-dashboard/public/auth/callback/"],
-             "token_endpoint_auth_method": "none",
+             "application_type": "private",
+             "redirect_uris": ["http://localhost:8300/interface/modules/custom_modules/oe-module-modern-dashboard/public/auth/callback/"],
+             "token_endpoint_auth_method": "client_secret_post",
              "client_name": "Modern Patient Dashboard",
-             "scope": "openid fhirUser offline_access patient/Patient.rs patient/AllergyIntolerance.rs patient/Condition.rs patient/MedicationStatement.rs patient/MedicationRequest.rs patient/CareTeam.rs patient/Encounter.rs patient/Observation.rs"
+             "contacts": ["admin@localhost"],
+             "scope": "openid fhirUser offline_access user/Patient.read user/AllergyIntolerance.read user/Condition.read user/MedicationRequest.read user/CareTeam.read user/Encounter.read user/Observation.read",
+             "grant_types": ["authorization_code", "refresh_token"]
            }'
   ```
-  Then enable at `/interface/smart/register-app.php` and set
-  `NEXT_PUBLIC_OAUTH_CLIENT_ID=<returned-client-id>` in the SPA build
-  env.
+  Then admin-enable via `UPDATE oauth_clients SET is_enabled=1 WHERE
+  client_id='<returned>'`. Set both
+  `NEXT_PUBLIC_OAUTH_CLIENT_ID=<returned-client-id>` and
+  `NEXT_PUBLIC_OAUTH_CLIENT_SECRET=<returned-client-secret>` in the
+  SPA build env (per the §4 tradeoff: OpenEMR's dynamic
+  registration rejects `token_endpoint_auth_method: none`, so the
+  SPA ships with a "client_secret" baked in — PKCE/S256 is the
+  actual security boundary, the secret is treated as a public
+  client identifier).
+  Single-origin loopback OAuth requires
+  `UPDATE globals SET gl_value='http://localhost:8300' WHERE
+  gl_name='site_addr_oath'` (also in install-local.sh Step 6c).
+  `system/CareTeam.read` must be appended to the existing system
+  OAuth client's scope column for the modern-dashboard CareTeamCard
+  to load (also in install-local.sh Step 6c).
