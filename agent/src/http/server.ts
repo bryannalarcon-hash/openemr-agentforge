@@ -25,6 +25,7 @@ import { buildChatRoutes } from './routes/chat.ts';
 import { buildExtractRoutes } from './routes/extract.ts';
 import { buildExtractionSessionRoutes } from './routes/extraction-session.ts';
 import { buildDevFhirTokenRoutes } from './routes/dev-fhir-token.ts';
+import { buildSpaTraceRoutes } from './routes/spa-trace.ts';
 import { buildHealthRoutes, type RedisProbe } from './routes/health.ts';
 import { buildInvalidateRoutes } from './routes/invalidate.ts';
 import { buildJwksRoutes } from './routes/jwks.ts';
@@ -152,6 +153,16 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
   // surface (no auth middleware) because the SPA hasn't bootstrapped a
   // user session yet — the gate is the env flag, not a JWT.
   app.use(buildDevFhirTokenRoutes({ tokens: deps.tokenSource }));
+
+  // Q12 Slice 3 — SPA telemetry collector. Mounted on the public
+  // surface intentionally for now; the SPA does not yet hold an HMAC
+  // JWT (Slice 4 brings OAuth + the agent-JWT mint). The route's
+  // body validator (depth ≤ 16, node count ≤ 256, JSON size capped by
+  // express.json limit) is the load-bearing input control. After
+  // Slice 4 lands, this MUST move under protectedRouter and the SPA
+  // collector should pass the agent JWT in Authorization. Tracked in
+  // the Slice-4 done-when criteria.
+  app.use(buildSpaTraceRoutes({ tracer }));
 
   // Protected routes share a common middleware stack. Tracing runs FIRST
   // so the AsyncLocalStorage trace context is established before auth runs;

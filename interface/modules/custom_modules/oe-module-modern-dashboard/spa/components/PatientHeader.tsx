@@ -12,7 +12,10 @@
  */
 'use client';
 
+import { useEffect } from 'react';
+
 import { usePatient } from '../lib/use-fhir-resource';
+import { useSpaTracer } from '../lib/use-spa-tracer';
 import type { FhirPatient } from '../lib/fhir-client';
 
 function formatName(p: FhirPatient): string {
@@ -86,7 +89,30 @@ const labelStyle: React.CSSProperties = {
 };
 
 export function PatientHeader({ patientId }: { readonly patientId: string }) {
+    // Slice-3 telemetry: open a `fhir.Patient` child span around the
+    // load. The root `page-mount` span and its flush are owned by the
+    // page-level layout (Slice 6 will hoist this up); for now we
+    // create a per-component tracer so the trace lands even when the
+    // header is mounted standalone.
+    const tracer = useSpaTracer('patient-header.mount', { patientId });
     const { data, isLoading, error, refetch } = usePatient(patientId);
+    // Capture fetch lifecycle as a child span. We use a ref-style
+    // closure so the span ends exactly once, regardless of re-renders.
+    useEffect(() => {
+        const span = tracer.start('fhir.Patient', {
+            resourceType: 'Patient',
+            patientId,
+        });
+        return () => {
+            span.end();
+        };
+    }, [patientId, tracer]);
+    useEffect(() => {
+        if (data) {
+            // Mark fetch success in the root span attrs.
+            tracer.start('render.PatientHeader', { gender: data.gender ?? 'unknown' }).end();
+        }
+    }, [data, tracer]);
 
     if (isLoading) {
         return (
