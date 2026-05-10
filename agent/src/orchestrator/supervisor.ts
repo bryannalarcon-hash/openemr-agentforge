@@ -58,7 +58,11 @@ import { buildSubmitDraft } from '../tools/submit-draft.ts';
 import { buildSubmitFinalAnswer } from '../tools/submit-final-answer.ts';
 import type { CitationFinder } from '../subagents/citation-finder.ts';
 import type { JudgeB } from '../subagents/judge-b.ts';
-import type { DocumentBytesResolver, ExtractionSessionStore } from '../extraction/types.ts';
+import type {
+    DocumentBytesResolver,
+    ExtractionDbStore,
+    ExtractionSessionStore,
+} from '../extraction/types.ts';
 import type { PdfExtractor } from '../extraction/pdf-extractor.ts';
 import { buildIntakeExtractor } from '../tools/intake-extractor.ts';
 import { replaceClaimMarkersWithLabels } from './marker-substitution.ts';
@@ -86,6 +90,10 @@ export interface SupervisorOrchestratorDeps {
      *  carries. Mirrors the "optional cap" pattern used elsewhere in
      *  this dep-set for retriever and bundle. */
     readonly extractionStore?: ExtractionSessionStore;
+    /** Optional tier-2 DB cache. When wired, intake_extractor consults
+     *  `pending_extraction.extraction_json` (status='accepted_db' only)
+     *  between the Redis miss and the VLM cold path. */
+    readonly extractionDbStore?: ExtractionDbStore;
     /** Optional — when both are wired alongside `extractionStore`, the
      *  supervisor enables intake_extractor's tier-3 VLM cold path: on a
      *  Redis miss the tool re-fetches document bytes via FHIR and re-runs
@@ -407,6 +415,9 @@ export class SupervisorOrchestrator implements Orchestrator {
                 conversationId: String(args.conversationId),
                 ...(args.attachedDocs ? { attachedDocs: args.attachedDocs } : {}),
                 tracer: this.deps.tracer,
+                ...(this.deps.extractionDbStore !== undefined
+                    ? { extractionDbStore: this.deps.extractionDbStore }
+                    : {}),
                 ...(this.deps.documentBytesResolver !== undefined
                     ? { documentBytesResolver: this.deps.documentBytesResolver }
                     : {}),

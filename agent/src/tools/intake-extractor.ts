@@ -30,7 +30,11 @@ import type {
     ToolResult,
 } from '../types/tools.ts';
 import type { LlmTracer } from '../types/observability.ts';
-import type { DocumentBytesResolver, ExtractionSessionStore } from '../extraction/types.ts';
+import type {
+    DocumentBytesResolver,
+    ExtractionDbStore,
+    ExtractionSessionStore,
+} from '../extraction/types.ts';
 import type { PdfExtractor } from '../extraction/pdf-extractor.ts';
 import type { ExtractionDocType } from '../schemas/extraction.ts';
 import { EXTRACTION_DOC_TYPES } from '../schemas/extraction.ts';
@@ -99,6 +103,14 @@ export interface BuildIntakeExtractorDeps {
      *  supervisor actually pulled. */
     readonly tracer?: LlmTracer;
     /**
+     * Tier-2 DB cache lookup (Q7). When wired alongside `extractionStore`,
+     * the tool consults `pending_extraction.extraction_json` (status=
+     * 'accepted_db' only) BEFORE falling through to the VLM cold path.
+     * Optional — without this dep the tool jumps straight from tier 1 to
+     * tier 3 (and chats burn a fresh VLM run for any cache-miss read).
+     */
+    readonly extractionDbStore?: ExtractionDbStore;
+    /**
      * Tier-3 cold path (Q7). Together these let the tool re-run the VLM
      * against an OpenEMR document when the Redis snapshot has expired or
      * was never written (e.g., user clicked Deny in the review modal,
@@ -160,6 +172,7 @@ export function buildIntakeExtractor(deps: BuildIntakeExtractorDeps): ToolHandle
         extractionStore,
         conversationId,
         attachedDocs = [],
+        extractionDbStore,
         documentBytesResolver,
         coldPathExtractor,
         tokens,
@@ -210,11 +223,33 @@ export function buildIntakeExtractor(deps: BuildIntakeExtractorDeps): ToolHandle
                 };
             }
 
-            // Tier 3: VLM cold path. Tier 2 (DB cache lookup against
-            // pending_extraction.extraction_json) is a follow-up — the
-            // smoke-pinning Q7 scenario (Deny + FLUSHALL) bypasses tier 2
-            // anyway because no accepted_db row was ever written. When
-            // tier 2 lands, it slots in here before the VLM call.
+            // Tier 2: DB cache lookup. Returns rows whose status='accepted_db'
+            // only; denied / pending rows are silently skipped so the
+            // clinician's explicit decision is not bypassed (the cold path
+            // gets re-extraction on those). Cache the hit back into Redis
+            // so subsequent turns hit tier 1.
+            if (extractionDbStore !== undefined) {
+                const tier2 = await extractionDbStore.get({ documentId: docId });
+                if (tier2 !== null) {
+                    try {
+                        await extractionStore.put({
+                            conversationId,
+                            documentId: docId,
+                            result: tier2,
+                        });
+                    } catch {
+                        /* swallow — write-back is best-effort */
+                    }
+                    const attached = attachedDocs.find((d) => d.documentId === docId);
+                    return {
+                        status: 'ok',
+                        data: projectExtraction(docId, tier2, attached?.name),
+                        spanAttrs: { tier: 'db', cold_path: false, document_id: docId },
+                    };
+                }
+            }
+
+            // Tier 3: VLM cold path.
             const attached = attachedDocs.find((d) => d.documentId === docId);
             const canColdPath =
                 documentBytesResolver !== undefined

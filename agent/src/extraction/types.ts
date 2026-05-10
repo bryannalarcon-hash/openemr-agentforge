@@ -67,3 +67,19 @@ export interface DocumentBytesResolver {
         mimeType?: string;
     }>;
 }
+
+/** Tier-2 extraction cache — `pending_extraction.extraction_json` rows
+ *  whose status is `accepted_db`. The chat-time intake_extractor consults
+ *  this between the Redis miss (tier 1) and the VLM cold path (tier 3).
+ *
+ *  Returns `null` on any of:
+ *    - no row matches the document id
+ *    - row exists but status != 'accepted_db' (denied / pending — those
+ *      MUST fall through to the VLM cold path; surfacing them would
+ *      bypass the clinician's explicit decision)
+ *    - infra error talking to the OpenEMR endpoint (caller should still
+ *      try tier 3)
+ */
+export interface ExtractionDbStore {
+    get(args: { documentId: string }): Promise<ExtractionResult | null>;
+}

@@ -294,6 +294,107 @@ test('intake_extractor: cold path skipped when attached doc has no docType', asy
     assert.equal((out.spanAttrs ?? {})['cold_path_reason'], 'no_doc_type');
 });
 
+test('intake_extractor: tier-2 DB hit → tier=db, writes back to Redis, no VLM call', async () => {
+    // Tier 2 (Q7): when Redis is empty but the OpenEMR pending_extraction
+    // table has an accepted_db row, intake_extractor returns it without
+    // touching the VLM cold path. The result is also cached back into
+    // Redis so the next chat turn hits tier 1.
+    const store = new InMemoryExtractionStore();
+    let coldExtractCalls = 0;
+    let dbGetCalls = 0;
+    const tool = buildIntakeExtractor({
+        extractionStore: store,
+        conversationId: 'conv-1',
+        attachedDocs: [{ documentId: 'doc-DBHIT', name: 'cmp.pdf', docType: 'lab_pdf' }],
+        extractionDbStore: {
+            async get({ documentId }) {
+                dbGetCalls += 1;
+                assert.equal(documentId, 'doc-DBHIT');
+                return {
+                    documentId: 'doc-DBHIT',
+                    docType: 'lab_pdf',
+                    humanReviewed: true,
+                    tier: 'db',
+                    data: { fields: [{ test_name: 'Glucose', value: 110 }] },
+                };
+            },
+        },
+        documentBytesResolver: {
+            async resolve() { throw new Error('cold path must NOT fire on tier-2 hit'); },
+        },
+        coldPathExtractor: {
+            async extract() {
+                coldExtractCalls += 1;
+                throw new Error('cold path must NOT fire on tier-2 hit');
+            },
+        },
+        tokens: {
+            getSystemToken: async () => ({ access_token: 't', expires_at: Date.now() + 60_000, token_type: 'Bearer' }),
+        } as never,
+    });
+
+    const out = await tool.execute({ document_id: 'doc-DBHIT' }, stubCtx);
+    assert.equal(out.status, 'ok');
+    assert.equal(dbGetCalls, 1);
+    assert.equal(coldExtractCalls, 0, 'tier-2 hit must short-circuit the VLM cold path');
+
+    const data = out.data as Record<string, unknown>;
+    assert.equal(data['tier'], 'db');
+    assert.equal((out.spanAttrs ?? {})['tier'], 'db');
+    assert.equal((out.spanAttrs ?? {})['cold_path'], false);
+
+    // Write-back: subsequent reads hit tier 1.
+    const cached = await store.get({ conversationId: 'conv-1', documentId: 'doc-DBHIT' });
+    assert.ok(cached, 'tier-2 result must be cached back to Redis for tier-1 hits next turn');
+    assert.equal(cached!.tier, 'db');
+});
+
+test('intake_extractor: tier-2 miss → falls through to tier-3 cold path', async () => {
+    // When the DB store returns null (denied/pending row, or no row),
+    // the chain proceeds to the VLM cold path so chat answers stay
+    // available even when no accepted_db row exists for the document.
+    const store = new InMemoryExtractionStore();
+    let dbGetCalls = 0;
+    let coldExtractCalls = 0;
+    const tool = buildIntakeExtractor({
+        extractionStore: store,
+        conversationId: 'conv-1',
+        attachedDocs: [{ documentId: 'doc-COLD', name: 'denied.pdf', docType: 'lab_pdf' }],
+        extractionDbStore: {
+            async get() {
+                dbGetCalls += 1;
+                return null; // deny / pending / not-in-db
+            },
+        },
+        documentBytesResolver: {
+            async resolve() {
+                return { bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), mimeType: 'application/pdf' };
+            },
+        },
+        coldPathExtractor: {
+            async extract() {
+                coldExtractCalls += 1;
+                return {
+                    data: { fields: [{ test_name: 'LDL', value: 142 }] },
+                    validationErrors: [],
+                    tokensIn: 100,
+                    tokensOut: 50,
+                };
+            },
+        },
+        tokens: {
+            getSystemToken: async () => ({ access_token: 't', expires_at: Date.now() + 60_000, token_type: 'Bearer' }),
+        } as never,
+    });
+
+    const out = await tool.execute({ document_id: 'doc-COLD' }, stubCtx);
+    assert.equal(out.status, 'ok');
+    assert.equal(dbGetCalls, 1, 'tier-2 must be attempted before tier-3');
+    assert.equal(coldExtractCalls, 1, 'tier-2 miss must fall through to tier-3');
+    assert.equal((out.spanAttrs ?? {})['tier'], 'vlm');
+    assert.equal((out.spanAttrs ?? {})['cold_path'], true);
+});
+
 test('intake_extractor: cold-path extractor failure → not_found with diagnostic spanAttrs', async () => {
     const tool = buildIntakeExtractor({
         extractionStore: new InMemoryExtractionStore(),

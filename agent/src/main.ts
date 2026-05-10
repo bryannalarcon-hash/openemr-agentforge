@@ -34,6 +34,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { buildCacheLayer } from './cache/index.ts';
 import { buildExtractionSessionStore } from './extraction/session-store.ts';
 import { buildFhirDocumentBytesResolver } from './extraction/fhir-document-bytes.ts';
+import { buildHttpExtractionDbStore } from './extraction/db-store.ts';
 import {
   buildAnthropicPdfExtractor,
   buildStubPdfExtractor,
@@ -307,6 +308,22 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   const pdfExtractor: PdfExtractor = forceStubExtractor ? stubExtractor : realExtractor;
   const documentBytesResolver = buildFhirDocumentBytesResolver({ fhir });
 
+  // Q7 tier-2 — DB cache lookup against pending_extraction. Endpoint URL
+  // is derived from OPENEMR_BASE_URL (the FHIR root, e.g.
+  // `https://localhost:9300/apis/default/fhir`) by stripping the FHIR
+  // suffix and appending the OEM module path. Wires only when the HMAC
+  // secret is configured — the PHP endpoint validates JWTs minted with
+  // the same secret. Without the secret, intake_extractor's tier-2 step
+  // is silently skipped (chats fall through to tier 3).
+  const fhirRoot = config.openemr.baseUrl.replace(/\/apis\/default\/fhir\/?$/, '');
+  const agentHmacSecret = process.env['AGENT_HMAC_SECRET'];
+  const extractionDbStore = (agentHmacSecret !== undefined && agentHmacSecret.length > 0)
+    ? buildHttpExtractionDbStore({
+        endpointBaseUrl: `${fhirRoot}/interface/modules/custom_modules/oe-module-clinical-copilot/public`,
+        hmacSecret: agentHmacSecret,
+    })
+    : undefined;
+
   const orchestrator = config.supervisorGraph.enabled
     ? buildSupervisorOrchestrator(
         {
@@ -323,6 +340,7 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
           citationFinder,
           judgeB,
           extractionStore: sessionStore,
+          ...(extractionDbStore !== undefined ? { extractionDbStore } : {}),
           documentBytesResolver,
           coldPathExtractor: pdfExtractor,
         },
