@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:dev-relay": "NEXT_PUBLIC_DASHBOARD_AUTH_MODE=dev next build",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
