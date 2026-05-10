@@ -494,6 +494,69 @@ run_db_sql "UPDATE globals SET gl_value = '${OPENEMR_PUBLIC_URL}'
               WHERE gl_name = 'site_addr_oath';" 2>/dev/null \
     || warn "Could not refresh site_addr_oath — OAuth aud may mismatch."
 
+# Backfill missing scopes on the SMART Backend Services system client.
+# OpenEMR's OAuth provider strips any scope from a token mint that
+# isn't on the registered client's scope list — so a SAFE_SCOPES update
+# in agent/src/fhir/oauth.ts isn't enough by itself, the DB row also
+# needs the full list. (Idempotent: NOT LIKE guard keeps repeated
+# install runs from doubling the scope string.)
+if [[ -n "${OAUTH_SYSTEM_CLIENT_ID:-}" ]]; then
+    info "Backfilling system/CareTeam.read on system client ${OAUTH_SYSTEM_CLIENT_ID}..."
+    run_db_sql "UPDATE oauth_clients
+                  SET scope = CONCAT(scope, ' system/CareTeam.read')
+                WHERE client_id = '${OAUTH_SYSTEM_CLIENT_ID}'
+                  AND scope NOT LIKE '%system/CareTeam.read%';" 2>/dev/null \
+        || warn "Could not backfill CareTeam scope — modern-dashboard CareTeamCard may 401."
+fi
+
+# ---------------------------------------------------------------------------
+# Step 6d — Provision OAuth client for the Modern Dashboard SPA
+# ---------------------------------------------------------------------------
+# The SPA is a browser-side public client. OpenEMR's dynamic registration
+# endpoint does not currently accept `token_endpoint_auth_method: none`,
+# so we register with `client_secret_post` and ship the secret in the
+# SPA bundle. PKCE (S256) is what proves redemption rights — the
+# secret is a public-client identifier the auth server happens to
+# require. See `interface/modules/custom_modules/oe-module-modern-dashboard/spa/lib/oauth.ts`.
+info "=== Step 6d: Provisioning Modern Dashboard SPA OAuth client ==="
+MDASH_REDIRECT_URI="${OPENEMR_PUBLIC_URL}/interface/modules/custom_modules/oe-module-modern-dashboard/public/auth/callback/"
+# user/*.read so the cross-patient picker works for clinicians; .read
+# (not .rs) because OpenEMR 7.0.x rejects some `.rs` variants. See the
+# `SCOPES` constant in spa/lib/oauth.ts for the matching SPA-side list.
+MDASH_SCOPE="openid fhirUser offline_access user/Patient.read user/AllergyIntolerance.read user/Condition.read user/MedicationRequest.read user/CareTeam.read user/Encounter.read user/Observation.read"
+if [[ -z "${MDASH_OAUTH_CLIENT_ID:-}" ]]; then
+    info "Registering new Modern Dashboard OAuth client..."
+    MDASH_REG_RESP=$(curl -fsSL -k \
+        -H "Content-Type: application/json" \
+        -d "{
+            \"application_type\": \"private\",
+            \"client_name\": \"Modern Patient Dashboard\",
+            \"redirect_uris\": [\"${MDASH_REDIRECT_URI}\"],
+            \"token_endpoint_auth_method\": \"client_secret_post\",
+            \"scope\": \"${MDASH_SCOPE}\",
+            \"grant_types\": [\"authorization_code\", \"refresh_token\"],
+            \"contacts\": [\"admin@localhost\"]
+        }" \
+        "${OPENEMR_PUBLIC_URL}/oauth2/default/registration" 2>/dev/null) || true
+    MDASH_OAUTH_CLIENT_ID=$(echo "${MDASH_REG_RESP}" | python3 -c \
+        "import sys,json; print(json.load(sys.stdin).get('client_id',''))" 2>/dev/null || echo "")
+    MDASH_OAUTH_CLIENT_SECRET=$(echo "${MDASH_REG_RESP}" | python3 -c \
+        "import sys,json; print(json.load(sys.stdin).get('client_secret',''))" 2>/dev/null || echo "")
+fi
+
+# Admin-enable the client (public registrations are pending by default
+# per `oauth_app_manual_approval=0` — the global is honored, but the
+# `is_enabled=1` flag still needs to be set for the client to issue
+# tokens).
+if [[ -n "${MDASH_OAUTH_CLIENT_ID}" ]]; then
+    run_db_sql "UPDATE oauth_clients SET is_enabled = 1
+                WHERE client_id = '${MDASH_OAUTH_CLIENT_ID}';" 2>/dev/null \
+        || warn "Could not enable Modern Dashboard OAuth client — check oauth_clients DB row."
+    info "Modern Dashboard OAuth client: ${MDASH_OAUTH_CLIENT_ID}"
+else
+    warn "Failed to register Modern Dashboard OAuth client — SPA OAuth flow will fail until manually registered."
+fi
+
 # Generate the agent ↔ OpenEMR shared HMAC secret on first install,
 # reuse on re-runs. tab.php signs identity JWTs with this; the agent
 # verifies. Replaces the previous brittle password-grant token mint
@@ -509,6 +572,8 @@ cat > "${OAUTH_CLIENT_FILE}" <<EOF
 OAUTH_CLIENT_ID=${OAUTH_CLIENT_ID}
 OAUTH_CLIENT_SECRET=${OAUTH_CLIENT_SECRET}
 OAUTH_SYSTEM_CLIENT_ID=${OAUTH_SYSTEM_CLIENT_ID:-}
+MDASH_OAUTH_CLIENT_ID=${MDASH_OAUTH_CLIENT_ID:-}
+MDASH_OAUTH_CLIENT_SECRET=${MDASH_OAUTH_CLIENT_SECRET:-}
 AGENT_HMAC_SECRET=${AGENT_HMAC_SECRET}
 EOF
 chmod 600 "${OAUTH_CLIENT_FILE}"
@@ -648,6 +713,35 @@ info "Starting agent service in background..."
     disown
 )
 info "Agent started (PID written to /tmp/agent.pid). Logs → /tmp/agent.log"
+
+# ---------------------------------------------------------------------------
+# Step 8b — Build the Modern Dashboard SPA with the OAuth client baked in
+# ---------------------------------------------------------------------------
+# The SPA is a static export. The OAuth client_id + client_secret +
+# OAuth issuer origin are inlined at build time via NEXT_PUBLIC_*
+# env vars (Next.js's standard for client-visible config). Re-running
+# this step is a no-op when client_id matches what's already inlined,
+# but cheap to repeat (~25s).
+info "=== Step 8b: Building Modern Dashboard SPA ==="
+MDASH_DIR="${REPO_ROOT}/interface/modules/custom_modules/oe-module-modern-dashboard"
+if [[ -d "${MDASH_DIR}/spa" ]] && [[ -n "${MDASH_OAUTH_CLIENT_ID:-}" ]]; then
+    npm --prefix "${MDASH_DIR}/spa" install --no-audit --no-fund \
+        || warn "Modern Dashboard SPA: npm install failed."
+    (
+        cd "${MDASH_DIR}/spa"
+        NEXT_PUBLIC_OAUTH_CLIENT_ID="${MDASH_OAUTH_CLIENT_ID}" \
+        NEXT_PUBLIC_OAUTH_CLIENT_SECRET="${MDASH_OAUTH_CLIENT_SECRET}" \
+        NEXT_PUBLIC_AGENT_BASE_URL="${AGENT_URL}" \
+        npm run build
+    ) || warn "Modern Dashboard SPA: build failed."
+    if [[ -d "${MDASH_DIR}/spa/out" ]]; then
+        rm -rf "${MDASH_DIR}/public"
+        mv "${MDASH_DIR}/spa/out" "${MDASH_DIR}/public"
+        info "Modern Dashboard SPA built and deployed to ${MDASH_DIR}/public/"
+    fi
+else
+    warn "Modern Dashboard SPA: skipped (missing dir or client_id)."
+fi
 
 # ---------------------------------------------------------------------------
 # Step 9 — Health-check the agent
