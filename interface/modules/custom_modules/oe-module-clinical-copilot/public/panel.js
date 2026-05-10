@@ -1740,11 +1740,62 @@ function openCitationInDocModal(citation) {
     }
     const pageMatch = /p\.?\s*(\d+)/i.exec(citation.page_or_section || '');
     if (pageMatch) url += `#page=${pageMatch[1]}`;
+    // Q9 — bbox overlay on the chip's PDF preview when the citation
+    // carries one. Mirrors review.js's audit-modal layer (review.css):
+    // wrapper establishes its own stacking context (isolation:isolate),
+    // embed sits at z-index:0, the .bbox-overlay-layer at z-index:2.
+    // No VLM call here — bbox is reused from the wire payload, which
+    // either came from the LLM directly or was backfilled by the
+    // supervisor from the cached extraction (extractionStore lookup).
     body.innerHTML = `
       <div class="w2-cite-meta">${verdictBadge}<strong>Document</strong> · ${escapeHtml(citation.page_or_section || '')} · <em>${escapeHtml(citation.field_or_chunk_id || '')}</em></div>
       <blockquote class="w2-cite-quote">${escapeHtml(citation.quote_or_value || '')}</blockquote>
-      <embed type="application/pdf" src="${url}" style="flex:1 1 auto;width:100%;min-height:60vh;" />
+      <div class="w2-cite-pdf-wrap" style="position:relative; isolation:isolate; flex:1 1 auto; width:100%; min-height:60vh;">
+        <embed type="application/pdf" src="${url}" class="w2-cite-pdf-frame" style="position:relative; z-index:0; width:100%; height:100%; border:0;" />
+      </div>
     `;
+    // Render bbox AFTER the wrapper is in the DOM so we can append the
+    // overlay layer as a sibling of the embed inside .w2-cite-pdf-wrap.
+    if (Array.isArray(citation.bbox) && citation.bbox.length === 4) {
+      const wrap = body.querySelector('.w2-cite-pdf-wrap');
+      if (wrap) {
+        // Letter-size PDF coordinates (612x792 pt). Same approximation
+        // review.js uses on the audit-side. NOT pdf.js-accurate — it's
+        // close enough for a clinician to see "the value came from this
+        // region" without burning the dependency budget.
+        const PAGE_W = 612, PAGE_H = 792;
+        const [x0, y0, x1, y1] = citation.bbox;
+        const w = Math.max(1, x1 - x0), h = Math.max(1, y1 - y0);
+        // Skip the "covers the whole page" anti-pattern (matches
+        // review.js's same guard) — would visually blanket the embed
+        // and add no information.
+        if (!(w / PAGE_W > 0.9 && h / PAGE_H > 0.9)) {
+          const layer = document.createElement('div');
+          layer.className = 'w2-cite-bbox-layer';
+          layer.setAttribute('aria-hidden', 'true');
+          Object.assign(layer.style, {
+            position: 'absolute', inset: '0',
+            pointerEvents: 'none', zIndex: '2',
+          });
+          const rect = document.createElement('div');
+          rect.className = 'w2-cite-bbox-overlay';
+          Object.assign(rect.style, {
+            position: 'absolute',
+            left: `${(x0 / PAGE_W) * 100}%`,
+            top: `${(y0 / PAGE_H) * 100}%`,
+            width: `${(w / PAGE_W) * 100}%`,
+            height: `${(h / PAGE_H) * 100}%`,
+            border: '2px solid rgba(26, 109, 191, 0.85)',
+            background: 'rgba(26, 109, 191, 0.10)',
+            borderRadius: '2px',
+            boxShadow: 'inset 0 0 0 1px rgba(255, 255, 255, 0.6)',
+          });
+          rect.title = String(citation.field_or_chunk_id || citation.quote_or_value || 'cited region');
+          layer.appendChild(rect);
+          wrap.appendChild(layer);
+        }
+      }
+    }
   } else if (st === 'guideline') {
     body.innerHTML = `
       <div class="w2-cite-meta">${verdictBadge}<strong>Guideline</strong> · ${escapeHtml(citation.resourceId || '')} · §${escapeHtml(citation.page_or_section || '')}</div>

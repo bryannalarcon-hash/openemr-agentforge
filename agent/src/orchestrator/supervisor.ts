@@ -24,7 +24,7 @@
  * @package   AgentForge
  */
 
-import type { FinalAnswer } from '../types/citations.ts';
+import type { Citation, FinalAnswer } from '../types/citations.ts';
 import type { ConversationState, ChatMessage } from '../types/conversation.ts';
 import type { ConversationStore, PatientContextLoader } from '../types/cache.ts';
 import { ForbiddenError } from '../types/errors.ts';
@@ -484,6 +484,22 @@ export class SupervisorOrchestrator implements Orchestrator {
             ...(args.attachedDocs ? { attachedDocs: args.attachedDocs } : {}),
         });
 
+        // Q9 — Defense-in-depth bbox backfill on document citations. The
+        // supervisor system prompt asks the LLM to copy `bbox` when citing
+        // an attached document, but compliance varies across runs. Look up
+        // the cached extraction (already in Redis from upload-time
+        // /extract OR Q7 cold-path write-back) and copy the matching
+        // field's bbox onto any document citation that's missing it.
+        // Best-effort: any failure silently leaves bbox absent (chip falls
+        // back to page-only highlight).
+        if (this.deps.extractionStore !== undefined) {
+            await backfillDocumentBboxFromStore({
+                store: this.deps.extractionStore,
+                conversationId: String(args.conversationId),
+                citations: cited.citations,
+            });
+        }
+
         // 9. submit_final_answer — runs judge_b sub-agent inside.
         const submitFinalAnswer = buildSubmitFinalAnswer({
             verifier: this.deps.verifier,
@@ -580,6 +596,67 @@ function extractVerifierFailures(result: ToolResult): unknown[] {
     if (typeof result.data !== 'object' || result.data === null) return [];
     const failures = (result.data as { failures?: unknown }).failures;
     return Array.isArray(failures) ? failures : [];
+}
+
+/** Q9 — Best-effort bbox backfill for `source_type='document'` citations.
+ *  Mutates each citation in place. Looks up the cached extraction by
+ *  (conversationId, documentId) and finds the matching field by
+ *  `field_or_chunk_id`; copies that field's `citation.bbox` onto the
+ *  Citation if it's not already set. Any extractionStore error / cache
+ *  miss is swallowed — the chat-side modal degrades gracefully to the
+ *  page-only highlight when bbox is absent.
+ *
+ *  Exported for unit testing (Q9). Production callers go through the
+ *  supervisor's chat path, which invokes this once per turn. */
+export async function backfillDocumentBboxFromStore(args: {
+    store: ExtractionSessionStore;
+    conversationId: string;
+    citations: Citation[];
+}): Promise<void> {
+    // De-duplicate the lookups: one extraction per document_id, even
+    // when the LLM cited multiple fields from the same document.
+    const docIdsNeeded = new Set<string>();
+    for (const c of args.citations) {
+        if (c.source_type === 'document' && c.bbox === undefined && c.resourceId.length > 0) {
+            docIdsNeeded.add(c.resourceId);
+        }
+    }
+    if (docIdsNeeded.size === 0) return;
+
+    const cache = new Map<string, unknown>();
+    for (const docId of docIdsNeeded) {
+        try {
+            const result = await args.store.get({ conversationId: args.conversationId, documentId: docId });
+            if (result !== null) cache.set(docId, result.data);
+        } catch {
+            /* swallow — backfill is non-load-bearing */
+        }
+    }
+
+    for (const c of args.citations) {
+        if (c.source_type !== 'document' || c.bbox !== undefined) continue;
+        const data = cache.get(c.resourceId);
+        if (typeof data !== 'object' || data === null) continue;
+        const root = data as Record<string, unknown>;
+        const candidates: ReadonlyArray<unknown> = Array.isArray(root['fields'])
+            ? (root['fields'] as ReadonlyArray<unknown>)
+            : Array.isArray(root['medications'])
+                ? (root['medications'] as ReadonlyArray<unknown>)
+                : [];
+        const wantedKey = c.field_or_chunk_id ?? '';
+        for (const f of candidates) {
+            if (typeof f !== 'object' || f === null) continue;
+            const cit = (f as Record<string, unknown>)['citation'];
+            if (typeof cit !== 'object' || cit === null) continue;
+            const fieldId = (cit as Record<string, unknown>)['field_or_chunk_id'];
+            if (typeof fieldId !== 'string' || fieldId !== wantedKey) continue;
+            const bbox = (cit as Record<string, unknown>)['bbox'];
+            if (Array.isArray(bbox) && bbox.length === 4 && bbox.every((n) => typeof n === 'number')) {
+                c.bbox = bbox as [number, number, number, number];
+            }
+            break;
+        }
+    }
 }
 
 /** Factory mirroring `buildOrchestrator()` from agent.ts — `fallback` is
