@@ -12,8 +12,9 @@
 > `agent` and `openemr` services from current `master`. Full
 > revival procedure in
 > [`memory-bank/deployment.md`](./memory-bank/deployment.md)
-> §"Recovery from de-deployed services" (and §8 for the Q12-era
-> agent re-onboarding runbook). Phrase: "currently stopped" — the
+> §"Recovery from de-deployed services" (and §8 — "Picking this up
+> on Railway today" — for the post-Q12 fresh-setup runbook a new
+> agent walks through). Phrase: "currently stopped" — the
 > stack may revive any time the user re-runs the redeploy.
 
 Walkthrough for getting this OpenEMR fork onto a public Railway URL.
