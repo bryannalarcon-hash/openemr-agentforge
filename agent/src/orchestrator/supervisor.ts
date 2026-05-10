@@ -58,7 +58,8 @@ import { buildSubmitDraft } from '../tools/submit-draft.ts';
 import { buildSubmitFinalAnswer } from '../tools/submit-final-answer.ts';
 import type { CitationFinder } from '../subagents/citation-finder.ts';
 import type { JudgeB } from '../subagents/judge-b.ts';
-import type { ExtractionSessionStore } from '../extraction/types.ts';
+import type { DocumentBytesResolver, ExtractionSessionStore } from '../extraction/types.ts';
+import type { PdfExtractor } from '../extraction/pdf-extractor.ts';
 import { buildIntakeExtractor } from '../tools/intake-extractor.ts';
 import { replaceClaimMarkersWithLabels } from './marker-substitution.ts';
 
@@ -85,6 +86,15 @@ export interface SupervisorOrchestratorDeps {
      *  carries. Mirrors the "optional cap" pattern used elsewhere in
      *  this dep-set for retriever and bundle. */
     readonly extractionStore?: ExtractionSessionStore;
+    /** Optional — when both are wired alongside `extractionStore`, the
+     *  supervisor enables intake_extractor's tier-3 VLM cold path: on a
+     *  Redis miss the tool re-fetches document bytes via FHIR and re-runs
+     *  the VLM. Without these, intake_extractor reverts to its legacy
+     *  "return not_found on Redis miss" behavior. The deps mirror what
+     *  the /extract HTTP route uses, so production wires the same
+     *  PdfExtractor + token source from main.ts. */
+    readonly documentBytesResolver?: DocumentBytesResolver;
+    readonly coldPathExtractor?: PdfExtractor;
 }
 
 export interface SupervisorOrchestratorOptions {
@@ -397,6 +407,13 @@ export class SupervisorOrchestrator implements Orchestrator {
                 conversationId: String(args.conversationId),
                 ...(args.attachedDocs ? { attachedDocs: args.attachedDocs } : {}),
                 tracer: this.deps.tracer,
+                ...(this.deps.documentBytesResolver !== undefined
+                    ? { documentBytesResolver: this.deps.documentBytesResolver }
+                    : {}),
+                ...(this.deps.coldPathExtractor !== undefined
+                    ? { coldPathExtractor: this.deps.coldPathExtractor }
+                    : {}),
+                tokens: this.deps.tokens,
             }));
         }
         const supervisorRegistry = buildSupervisorRegistry(this.deps.tools, submitDraft, extras);

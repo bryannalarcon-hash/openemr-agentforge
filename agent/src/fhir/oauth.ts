@@ -147,6 +147,12 @@ export class OAuthTokenSource implements TokenSource {
       'system/Practitioner.read',
       'system/Appointment.read',
       'system/DocumentReference.read',
+      // intake_extractor cold path (Q7): chat-time read of an attached
+      // document when Redis has no snapshot. We GET DocumentReference/{id}
+      // for content[].attachment.url, then GET that Binary URL for the
+      // raw bytes the VLM ingests. Without this scope the agent would
+      // need a side-channel endpoint to get document bytes.
+      'system/Binary.read',
     ];
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.now = options.now ?? (() => Date.now());

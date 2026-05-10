@@ -30,8 +30,12 @@ import type {
     ToolResult,
 } from '../types/tools.ts';
 import type { LlmTracer } from '../types/observability.ts';
-import type { ExtractionSessionStore } from '../extraction/types.ts';
+import type { DocumentBytesResolver, ExtractionSessionStore } from '../extraction/types.ts';
+import type { PdfExtractor } from '../extraction/pdf-extractor.ts';
+import type { ExtractionDocType } from '../schemas/extraction.ts';
+import { EXTRACTION_DOC_TYPES } from '../schemas/extraction.ts';
 import type { AttachedDocRef } from '../types/orchestrator.ts';
+import type { TokenSource } from '../types/oauth.ts';
 
 import { compile, invalidInput } from './internal/validate.ts';
 
@@ -94,6 +98,25 @@ export interface BuildIntakeExtractorDeps {
      *  attributes (mode, hit/miss) so a grader can see in Langfuse what the
      *  supervisor actually pulled. */
     readonly tracer?: LlmTracer;
+    /**
+     * Tier-3 cold path (Q7). Together these let the tool re-run the VLM
+     * against an OpenEMR document when the Redis snapshot has expired or
+     * was never written (e.g., user clicked Deny in the review modal,
+     * then asked about the doc later). Both must be present to enable
+     * the cold path; either missing reverts to the legacy
+     * "return not_found on Redis miss" behavior.
+     *
+     *   - documentBytesResolver  — fetches raw bytes via FHIR
+     *                              DocumentReference + Binary.
+     *   - coldPathExtractor      — re-runs the VLM on those bytes
+     *                              (the same PdfExtractor /extract uses).
+     *   - tokens                 — system token for the FHIR fetch; the
+     *                              chat-time token is user-scoped and may
+     *                              not have admin/users ACL for Binary.
+     */
+    readonly documentBytesResolver?: DocumentBytesResolver;
+    readonly coldPathExtractor?: PdfExtractor;
+    readonly tokens?: TokenSource;
 }
 
 interface IntakeInput {
@@ -128,8 +151,19 @@ function projectExtraction(
     return result;
 }
 
+function isExtractionDocType(value: string): value is ExtractionDocType {
+    return (EXTRACTION_DOC_TYPES as readonly string[]).includes(value);
+}
+
 export function buildIntakeExtractor(deps: BuildIntakeExtractorDeps): ToolHandler {
-    const { extractionStore, conversationId, attachedDocs = [] } = deps;
+    const {
+        extractionStore,
+        conversationId,
+        attachedDocs = [],
+        documentBytesResolver,
+        coldPathExtractor,
+        tokens,
+    } = deps;
     return {
         definition,
         async execute(input: unknown, _ctx: ToolContext): Promise<ToolResult> {
@@ -154,32 +188,146 @@ export function buildIntakeExtractor(deps: BuildIntakeExtractorDeps): ToolHandle
                 return {
                     status: 'ok',
                     data: { documents, count: documents.length },
+                    spanAttrs: { mode: 'list', documents_count: documents.length },
                 };
             }
 
             // Mode 2 — fetch one document.
             const docId = obj.document_id as string;
-            const extraction = await extractionStore.get({
+
+            // Tier 1: Redis session snapshot. Hits on Accept-for-Conversation
+            // doc + on the upload-time /extract mirror.
+            const tier1 = await extractionStore.get({
                 conversationId,
                 documentId: docId,
             });
-            if (extraction === null) {
-                // Distinguish "not in this conversation" (the typical
-                // case) from "store error" — the session-store layer
-                // returns null on miss and throws on infra error, so
-                // null here is always a clean miss.
+            if (tier1 !== null) {
+                const attached = attachedDocs.find((d) => d.documentId === docId);
+                return {
+                    status: 'ok',
+                    data: projectExtraction(docId, tier1, attached?.name),
+                    spanAttrs: { tier: tier1.tier, cold_path: false, document_id: docId },
+                };
+            }
+
+            // Tier 3: VLM cold path. Tier 2 (DB cache lookup against
+            // pending_extraction.extraction_json) is a follow-up — the
+            // smoke-pinning Q7 scenario (Deny + FLUSHALL) bypasses tier 2
+            // anyway because no accepted_db row was ever written. When
+            // tier 2 lands, it slots in here before the VLM call.
+            const attached = attachedDocs.find((d) => d.documentId === docId);
+            const canColdPath =
+                documentBytesResolver !== undefined
+                && coldPathExtractor !== undefined
+                && tokens !== undefined
+                && attached?.docType !== undefined
+                && isExtractionDocType(attached.docType);
+
+            if (!canColdPath) {
+                // Old behavior preserved when the cold-path deps are not
+                // wired (e.g., test harnesses, deployments without VLM).
                 return {
                     status: 'not_found',
                     error:
                         `No extraction found for document "${docId}" in this conversation. `
                         + 'Documents uploaded in another conversation are not reachable. '
                         + 'Use list_documents=true to see what IS available.',
+                    spanAttrs: {
+                        tier: 'miss',
+                        cold_path: false,
+                        cold_path_reason:
+                            attached === undefined ? 'doc_not_attached'
+                            : attached.docType === undefined ? 'no_doc_type'
+                            : !isExtractionDocType(attached.docType) ? 'unsupported_doc_type'
+                            : 'cold_path_deps_missing',
+                        document_id: docId,
+                    },
                 };
             }
 
-            const attached = attachedDocs.find((d) => d.documentId === docId);
-            const data = projectExtraction(docId, extraction, attached?.name);
-            return { status: 'ok', data };
+            // Narrow types after the canColdPath gate. TS doesn't propagate
+            // the conjunction so we re-assert presence.
+            const docType = attached!.docType! as ExtractionDocType;
+            try {
+                const sysToken = await tokens!.getSystemToken();
+                const fetched = await documentBytesResolver!.resolve({
+                    documentId: docId,
+                    token: sysToken.access_token,
+                });
+                const extracted = await coldPathExtractor!.extract({
+                    pdfBytes: fetched.bytes,
+                    documentId: docId,
+                    docType,
+                    ...(fetched.mimeType !== undefined ? { mimeType: fetched.mimeType } : {}),
+                });
+                if (extracted.error !== undefined || extracted.data === null) {
+                    return {
+                        status: 'not_found',
+                        error:
+                            `Cold-path extraction failed for document "${docId}": `
+                            + (extracted.validationErrors[0] ?? 'unknown error') + '.',
+                        spanAttrs: {
+                            tier: 'vlm',
+                            cold_path: true,
+                            cold_path_outcome: 'extract_failed',
+                            ...(extracted.error !== undefined ? { extract_error: extracted.error } : {}),
+                            document_id: docId,
+                        },
+                    };
+                }
+
+                // Cache the cold-path result back to Redis so the next chat
+                // turn (within the 24h TTL) hits tier='vlm' under tier 1
+                // instead of paying for VLM again. Best-effort — the
+                // session store layer throws on infra errors, but a write
+                // failure here doesn't invalidate the data we just
+                // produced.
+                const result = {
+                    docType,
+                    documentId: docId,
+                    data: extracted.data,
+                    humanReviewed: false,
+                    tier: 'vlm' as const,
+                };
+                try {
+                    await extractionStore.put({
+                        conversationId,
+                        documentId: docId,
+                        result,
+                    });
+                } catch {
+                    /* swallow — write-back is best-effort */
+                }
+
+                return {
+                    status: 'ok',
+                    data: projectExtraction(docId, result, attached!.name),
+                    spanAttrs: {
+                        tier: 'vlm',
+                        cold_path: true,
+                        cold_path_outcome: 'ok',
+                        inputTokens: extracted.tokensIn,
+                        outputTokens: extracted.tokensOut,
+                        validationErrorCount: extracted.validationErrors.length,
+                        document_id: docId,
+                    },
+                };
+            } catch (err) {
+                const message = err instanceof Error ? err.message : 'cold path failed';
+                return {
+                    status: 'error',
+                    error:
+                        `Cold-path lookup failed for document "${docId}". `
+                        + 'See agent logs for the underlying cause.',
+                    spanAttrs: {
+                        tier: 'vlm',
+                        cold_path: true,
+                        cold_path_outcome: 'error',
+                        cold_path_error: message.slice(0, 200),
+                        document_id: docId,
+                    },
+                };
+            }
         },
     };
 }

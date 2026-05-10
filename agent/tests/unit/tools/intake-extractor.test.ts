@@ -166,3 +166,165 @@ test('intake_extractor: tool definition has the canonical name + schema shape', 
     assert.ok('document_id' in schema.properties);
     assert.ok('list_documents' in schema.properties);
 });
+
+// ─── Q7: tier-3 VLM cold path on Redis miss ─────────────────────────────────
+// These tests pin the chat-time "the document IS attached but Redis has no
+// snapshot" recovery path. Lockstep with the smoke test
+// `agent/tests/smoke/w2-vlm-cold-path.smoke.ts`.
+
+test('intake_extractor: tier-1 hit emits spanAttrs.tier with the cached tier', async () => {
+    const store = new InMemoryExtractionStore();
+    await store.put({
+        conversationId: 'conv-1',
+        documentId: 'doc-A',
+        result: {
+            documentId: 'doc-A',
+            docType: 'lab_pdf',
+            humanReviewed: false,
+            tier: 'session',
+            data: { fields: [] },
+        },
+    });
+    const tool = buildIntakeExtractor({
+        extractionStore: store,
+        conversationId: 'conv-1',
+        attachedDocs: [{ documentId: 'doc-A', name: 'a.pdf', docType: 'lab_pdf' }],
+    });
+    const out = await tool.execute({ document_id: 'doc-A' }, stubCtx);
+    assert.equal(out.status, 'ok');
+    assert.equal((out.spanAttrs ?? {})['tier'], 'session');
+    assert.equal((out.spanAttrs ?? {})['cold_path'], false);
+});
+
+test('intake_extractor: Redis miss + cold-path deps wired → runs VLM, writes back, tier=vlm', async () => {
+    const store = new InMemoryExtractionStore();
+    let resolveCalls = 0;
+    let extractCalls = 0;
+    const tool = buildIntakeExtractor({
+        extractionStore: store,
+        conversationId: 'conv-1',
+        attachedDocs: [{ documentId: 'doc-COLD', name: 'lipid.pdf', docType: 'lab_pdf' }],
+        documentBytesResolver: {
+            async resolve({ documentId, token }) {
+                resolveCalls += 1;
+                assert.equal(documentId, 'doc-COLD');
+                assert.equal(token, 'sys-tok-123');
+                return { bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), mimeType: 'application/pdf' };
+            },
+        },
+        coldPathExtractor: {
+            async extract(input) {
+                extractCalls += 1;
+                assert.equal(input.documentId, 'doc-COLD');
+                assert.equal(input.docType, 'lab_pdf');
+                assert.equal(input.mimeType, 'application/pdf');
+                return {
+                    data: { fields: [{ test_name: 'LDL', value: 142 }] },
+                    validationErrors: [],
+                    tokensIn: 5000,
+                    tokensOut: 250,
+                };
+            },
+        },
+        tokens: {
+            getSystemToken: async () => ({ access_token: 'sys-tok-123', expires_at: Date.now() + 60_000, token_type: 'Bearer' }),
+        } as never,
+    });
+
+    const out = await tool.execute({ document_id: 'doc-COLD' }, stubCtx);
+    assert.equal(out.status, 'ok');
+    assert.equal(resolveCalls, 1);
+    assert.equal(extractCalls, 1);
+
+    const attrs = out.spanAttrs ?? {};
+    assert.equal(attrs['tier'], 'vlm');
+    assert.equal(attrs['cold_path'], true);
+    assert.equal(attrs['cold_path_outcome'], 'ok');
+    assert.equal(attrs['inputTokens'], 5000);
+    assert.equal(attrs['outputTokens'], 250);
+    assert.equal(attrs['validationErrorCount'], 0);
+
+    // Write-back: the next read for the same (cid, did) should hit Redis.
+    const back = await store.get({ conversationId: 'conv-1', documentId: 'doc-COLD' });
+    assert.ok(back, 'cold-path result must be cached back to Redis');
+    assert.equal(back!.tier, 'vlm');
+    assert.deepEqual(back!.data, { fields: [{ test_name: 'LDL', value: 142 }] });
+});
+
+test('intake_extractor: Redis miss + no cold-path deps → not_found preserved (legacy behavior)', async () => {
+    // Deployments / tests that omit documentBytesResolver/coldPathExtractor
+    // must keep getting the legacy "not_found" answer. Adding the deps
+    // is opt-in.
+    const tool = buildIntakeExtractor({
+        extractionStore: new InMemoryExtractionStore(),
+        conversationId: 'conv-1',
+        attachedDocs: [{ documentId: 'doc-X', name: 'x.pdf', docType: 'lab_pdf' }],
+    });
+    const out = await tool.execute({ document_id: 'doc-X' }, stubCtx);
+    assert.equal(out.status, 'not_found');
+    const attrs = out.spanAttrs ?? {};
+    assert.equal(attrs['tier'], 'miss');
+    assert.equal(attrs['cold_path_reason'], 'cold_path_deps_missing');
+});
+
+test('intake_extractor: cold path skipped when attached doc has no docType', async () => {
+    let extractCalls = 0;
+    const tool = buildIntakeExtractor({
+        extractionStore: new InMemoryExtractionStore(),
+        conversationId: 'conv-1',
+        attachedDocs: [{ documentId: 'doc-NOTYPE', name: 'mystery.pdf' }],
+        documentBytesResolver: {
+            async resolve() {
+                throw new Error('should not be called');
+            },
+        },
+        coldPathExtractor: {
+            async extract() {
+                extractCalls += 1;
+                throw new Error('should not be called');
+            },
+        },
+        tokens: {
+            getSystemToken: async () => ({ access_token: 't', expires_at: Date.now() + 60_000, token_type: 'Bearer' }),
+        } as never,
+    });
+    const out = await tool.execute({ document_id: 'doc-NOTYPE' }, stubCtx);
+    assert.equal(out.status, 'not_found');
+    assert.equal(extractCalls, 0);
+    assert.equal((out.spanAttrs ?? {})['cold_path_reason'], 'no_doc_type');
+});
+
+test('intake_extractor: cold-path extractor failure → not_found with diagnostic spanAttrs', async () => {
+    const tool = buildIntakeExtractor({
+        extractionStore: new InMemoryExtractionStore(),
+        conversationId: 'conv-1',
+        attachedDocs: [{ documentId: 'doc-FAIL', name: 'corrupt.pdf', docType: 'lab_pdf' }],
+        documentBytesResolver: {
+            async resolve() {
+                return { bytes: new Uint8Array([0x00]), mimeType: 'application/octet-stream' };
+            },
+        },
+        coldPathExtractor: {
+            async extract() {
+                return {
+                    data: null,
+                    validationErrors: ['Unsupported content type "octet-stream".'],
+                    tokensIn: 0,
+                    tokensOut: 0,
+                    error: 'unsupported_content_type',
+                };
+            },
+        },
+        tokens: {
+            getSystemToken: async () => ({ access_token: 't', expires_at: Date.now() + 60_000, token_type: 'Bearer' }),
+        } as never,
+    });
+    const out = await tool.execute({ document_id: 'doc-FAIL' }, stubCtx);
+    assert.equal(out.status, 'not_found');
+    assert.match(out.error ?? '', /Cold-path extraction failed/);
+    const attrs = out.spanAttrs ?? {};
+    assert.equal(attrs['tier'], 'vlm');
+    assert.equal(attrs['cold_path'], true);
+    assert.equal(attrs['cold_path_outcome'], 'extract_failed');
+    assert.equal(attrs['extract_error'], 'unsupported_content_type');
+});

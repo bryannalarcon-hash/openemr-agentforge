@@ -54,3 +54,16 @@ export interface ExtractionSessionStore {
     put(args: { conversationId: string; documentId: string; result: ExtractionResult }): Promise<void>;
     clearConversation(args: { conversationId: string }): Promise<void>;
 }
+
+/** Cold-path adapter that fetches the raw bytes of a stored OpenEMR document.
+ *  Used by intake_extractor when both the Redis tier-1 cache and the tier-2
+ *  DB cache miss — the agent re-runs the VLM against these bytes to produce
+ *  a fresh tier='vlm' extraction. The production wiring fetches via
+ *  FHIR DocumentReference + Binary; tests inject a stub. */
+export interface DocumentBytesResolver {
+    resolve(args: { documentId: string; token: string }): Promise<{
+        bytes: Uint8Array;
+        /** MIME type from DocumentReference.content[].attachment.contentType. */
+        mimeType?: string;
+    }>;
+}

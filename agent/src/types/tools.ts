@@ -55,6 +55,15 @@ export interface ToolResult {
   data?: unknown;
   error?: string;
   citations?: Citation[];
+  /**
+   * Optional attributes the loop runner should copy onto the surrounding
+   * tool span before ending it. Lets a tool surface inspectable routing
+   * decisions (e.g., `tier: 'session' | 'db' | 'vlm'` from the
+   * three-tier extraction cache) without reaching into the tracer
+   * directly. Values must be PHI-scrubbed by the tool — the runner
+   * does not re-scrub.
+   */
+  spanAttrs?: Record<string, unknown>;
 }
 
 export interface ToolHandler {

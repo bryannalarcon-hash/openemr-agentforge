@@ -33,9 +33,12 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import { buildCacheLayer } from './cache/index.ts';
 import { buildExtractionSessionStore } from './extraction/session-store.ts';
+import { buildFhirDocumentBytesResolver } from './extraction/fhir-document-bytes.ts';
 import {
   buildAnthropicPdfExtractor,
   buildStubPdfExtractor,
+  // Hoisted up so the supervisor's intake_extractor can reuse the same
+  // PdfExtractor instance the /extract route already wires.
   type PdfExtractor,
 } from './extraction/pdf-extractor.ts';
 import { httpAclResolver, trustingAclResolver } from './cache/acl-gate.ts';
@@ -287,6 +290,23 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // alive. Also reused below as `sessionStore` in the HTTP wiring.
   const sessionStore = buildExtractionSessionStore({ redis: cache.redis });
 
+  // Q7 — chat-time VLM cold path. The same PdfExtractor + bytes resolver
+  // the /extract route uses are wired here so intake_extractor can re-run
+  // the VLM on Redis miss. Hoisted above the orchestrator construction
+  // (vs. the original /extract-only wiring further down) so the supervisor
+  // can be passed the same instances. Stub mode swaps the real extractor
+  // for a deterministic fake when EXTRACT_PROVIDER=stub.
+  const forceStubExtractor = process.env['EXTRACT_PROVIDER'] === 'stub';
+  const realExtractor: PdfExtractor = buildAnthropicPdfExtractor({
+    anthropic,
+    model: process.env['EXTRACT_MODEL'] ?? 'claude-haiku-4-5-20251001',
+    maxTokens: parseInt(process.env['EXTRACT_MAX_TOKENS'] ?? '8192', 10),
+    tracer,
+  });
+  const stubExtractor: PdfExtractor = buildStubPdfExtractor();
+  const pdfExtractor: PdfExtractor = forceStubExtractor ? stubExtractor : realExtractor;
+  const documentBytesResolver = buildFhirDocumentBytesResolver({ fhir });
+
   const orchestrator = config.supervisorGraph.enabled
     ? buildSupervisorOrchestrator(
         {
@@ -303,6 +323,8 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
           citationFinder,
           judgeB,
           extractionStore: sessionStore,
+          documentBytesResolver,
+          coldPathExtractor: pdfExtractor,
         },
         loopRunnerOrchestrator, // fallback for briefing + supervisor failures
         {
@@ -389,38 +411,10 @@ export function compose(config: Config, keys?: AgentKeyMaterial): ComposedApp {
   // it for `intake_extractor`. It is reused here as the chat handler's
   // attachment-context source.
 
-  // W2 upload-time PDF extractor — used by /extract when the OpenEMR
-  // upload.php posts a fresh document. Default is the real Anthropic
-  // VLM (sends the PDF as a document content block to Claude). The
-  // process-wide EXTRACT_PROVIDER=stub override is kept for fully
-  // hermetic environments; the per-request `X-Extract-Mode: stub`
-  // header (gated on EXTRACT_TEST_OVERRIDE=allow) is preferred for
-  // smoke tests because it leaves the live agent in real mode for
-  // every other request.
-  const forceStubExtractor = process.env['EXTRACT_PROVIDER'] === 'stub';
-  const realExtractor: PdfExtractor = buildAnthropicPdfExtractor({
-    anthropic,
-    // Use a vision-capable model. Haiku 4.5 is the cheapest option
-    // that handles PDF document blocks; fall back to the orchestrator
-    // model if the operator overrides via EXTRACT_MODEL.
-    model: process.env['EXTRACT_MODEL'] ?? 'claude-haiku-4-5-20251001',
-    // 8192 default. The previous 2048 was too tight for full lab panels
-    // (CMP, CBC w/ diff, lipid+glucose combos) — 14+ fields × ~150 tokens
-    // each saturates 2048, the model gets cut off mid-JSON, validators
-    // see "LLM returned non-JSON content" and the user gets a blank
-    // review form. Captured by the Kowalski CMP probe 2026-05-07:
-    // tokens_out=2048 (exactly the cap) → JSON parse fail. max_tokens is
-    // an upper bound, not a charge — normal-size docs still emit ~500-
-    // 2000 tokens and pay accordingly. Tunable via EXTRACT_MAX_TOKENS.
-    maxTokens: parseInt(process.env['EXTRACT_MAX_TOKENS'] ?? '8192', 10),
-    // Surface each Anthropic.create call as a leaf 'extract.vlm-call'
-    // generation in Langfuse so the trace shows the function calling
-    // the VLM (model, tokens, stop_reason, latency) under the route
-    // span — not just the bare /extract HTTP shell.
-    tracer,
-  });
-  const stubExtractor: PdfExtractor = buildStubPdfExtractor();
-  const pdfExtractor: PdfExtractor = forceStubExtractor ? stubExtractor : realExtractor;
+  // pdfExtractor + stubExtractor were hoisted above the orchestrator
+  // construction so the supervisor can re-use them for the chat-time
+  // intake_extractor cold path. The /extract HTTP route picks them up
+  // from the same closures below.
 
   const serverDeps: BuildServerDeps = {
     orchestrator,
