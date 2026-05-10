@@ -444,7 +444,7 @@ info "=== Step 6b: Provisioning SMART Backend Services OAuth client ==="
 # Container-internal hostname for the agent's JWKS endpoint. host.docker.internal
 # is unreliable on WSL2 (resolves to LAN IP), so use the Docker bridge gateway.
 AGENT_JWKS_URI="${AGENT_JWKS_URI:-http://172.17.0.1:3000/.well-known/jwks.json}"
-SYSTEM_SCOPE="system/Patient.read system/Condition.read system/MedicationRequest.read system/Observation.read system/AllergyIntolerance.read system/Encounter.read system/Practitioner.read system/Appointment.read system/DocumentReference.read"
+SYSTEM_SCOPE="system/Patient.read system/Condition.read system/MedicationRequest.read system/Observation.read system/AllergyIntolerance.read system/Encounter.read system/Practitioner.read system/Appointment.read system/DocumentReference.read system/CareTeam.read"
 
 # Re-use the system client across re-runs.
 if [[ -z "${OAUTH_SYSTEM_CLIENT_ID:-}" ]]; then

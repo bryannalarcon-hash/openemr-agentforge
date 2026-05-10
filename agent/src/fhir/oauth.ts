@@ -147,6 +147,12 @@ export class OAuthTokenSource implements TokenSource {
       'system/Practitioner.read',
       'system/Appointment.read',
       'system/DocumentReference.read',
+      // Q12 Modern Dashboard CareTeamCard. OpenEMR's FHIR R4 server
+      // exposes /CareTeam (capability statement confirms) but rejects
+      // reads with `Bearer` tokens that lack this explicit scope —
+      // wildcards are forbidden. Without it, the SPA's CareTeam fetch
+      // 401s and the card renders the error state.
+      'system/CareTeam.read',
       // intake_extractor cold path (Q7): chat-time read of an attached
       // document when Redis has no snapshot. We GET DocumentReference/{id}
       // for content[].attachment.url, then GET that Binary URL for the
