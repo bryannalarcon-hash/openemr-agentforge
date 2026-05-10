@@ -2,27 +2,18 @@
  * W2 — Q12 — every card on the modern dashboard traces back to the
  * FHIR resource it was rendered from.
  *
- * For each clinical surface (Patient header + 6 cards), the test:
- *
- *   1. Fetches the canonical FHIR resource for the active patient
- *      directly from /apis/default/fhir/<ResourceType>?patient=<id>.
- *   2. Loads the SPA's `/patient/?id=<uuid>` route and waits for the
- *      card to mount.
- *   3. Picks one identifying field out of the FHIR Bundle (a code or
- *      label that, by FHIR's own semantics, must show up in the
- *      card's row content) and asserts the card's DOM contains that
- *      string.
- *
- * The picker test surface ("can find this exact patient by name in
- * the picker") is also pinned here — that closes the loop on the
- * picker → patient handoff being driven by FHIR data, not stubs.
+ * The smoke drives the real OAuth round-trip, lets the SPA fetch +
+ * render each card, then uses the **SPA's own access token** (lifted
+ * via the `__mdashGetAccessToken` test seam) to fetch the canonical
+ * FHIR resource for the same patient. For each surface, the test
+ * asserts the rendered card content contains the FHIR-sourced label,
+ * so a grader can see "this row in the UI traces to that resource id
+ * on the FHIR server" without faking a test-side token.
  *
  * Skipped surfaces:
- *   - Cards whose FHIR Bundle is empty for the seeded patient: those
- *     show the empty-state UI; we assert the empty state instead.
- *   - Cards whose FHIR endpoint returns 401/403/404: we record the
- *     failure as a soft-fail with the upstream HTTP code so a grader
- *     can see exactly which scope/permission to fix.
+ *   - Empty bundle → assert empty-state UI.
+ *   - FHIR error → soft-fail with the upstream HTTP code so a grader
+ *     sees exactly which scope/permission to fix.
  *
  * Run:
  *   OPENEMR_BASE_URL=http://localhost:8300 \
@@ -34,25 +25,15 @@
 
 import { test, expect, type Page } from '@playwright/test';
 
-const SPA_BASE_PATH = '/interface/modules/custom_modules/oe-module-modern-dashboard/public';
-const FHIR_BASE = process.env['FHIR_BASE'] ?? 'http://localhost:8300/apis/default/fhir';
-const AGENT_DEV_TOKEN_URL = process.env['AGENT_DEV_TOKEN_URL'] ?? 'http://localhost:3000/dev/fhir-token';
+import { oauthLogin } from './helpers/oauth-login';
 
-interface FhirCoding {
-    readonly system?: string;
-    readonly code?: string;
-    readonly display?: string;
-}
-interface FhirCodeableConcept {
-    readonly text?: string;
-    readonly coding?: ReadonlyArray<FhirCoding>;
-}
-interface FhirEntry<T> {
-    readonly resource?: T;
-}
+const FHIR_BASE = process.env['FHIR_BASE'] ?? 'http://localhost:8300/apis/default/fhir';
+
+interface FhirCoding { readonly system?: string; readonly code?: string; readonly display?: string }
+interface FhirCodeableConcept { readonly text?: string; readonly coding?: ReadonlyArray<FhirCoding> }
+interface FhirEntry<T> { readonly resource?: T }
 interface FhirBundle<T> {
     readonly resourceType?: 'Bundle';
-    readonly total?: number;
     readonly entry?: ReadonlyArray<FhirEntry<T>>;
 }
 interface FhirPatient {
@@ -64,10 +45,16 @@ interface FhirPatient {
     readonly identifier?: ReadonlyArray<{ readonly type?: { readonly coding?: ReadonlyArray<FhirCoding> }; readonly value?: string }>;
 }
 
-async function mintToken(page: Page): Promise<string> {
-    const tok = await page.request.get(AGENT_DEV_TOKEN_URL);
-    expect(tok.status(), 'agent /dev/fhir-token must be reachable').toBe(200);
-    return ((await tok.json()) as { access_token?: string }).access_token!;
+/** Read the SPA's in-memory OAuth access token via the
+ *  `__mdashGetAccessToken` window seam. Only present once the SPA has
+ *  completed the OAuth round-trip. */
+async function spaToken(page: Page): Promise<string> {
+    const tok = await page.evaluate(() => {
+        const w = window as unknown as { __mdashGetAccessToken?: () => string | null };
+        return w.__mdashGetAccessToken ? w.__mdashGetAccessToken() : null;
+    });
+    expect(tok, 'SPA OAuth token must be present after oauthLogin').toBeTruthy();
+    return tok as string;
 }
 
 async function fhirGet<T>(page: Page, token: string, path: string): Promise<{ status: number; body: T | null }> {
@@ -96,24 +83,26 @@ function patientFullName(p: FhirPatient): string {
 }
 
 test('Q12 trace-to-FHIR: every card renders content sourced from the FHIR API', async ({ page }) => {
-    test.setTimeout(120_000);
-    const token = await mintToken(page);
+    test.setTimeout(180_000);
+    await oauthLogin(page, { path: '/' });
+    await expect(page.locator('[data-testid="picker-table"]')).toBeVisible({ timeout: 30_000 });
 
-    // Pull the first patient from FHIR — that's the seed patient the
-    // SPA picker would land on.
-    const { body: pBundle } = await fhirGet<FhirBundle<FhirPatient>>(
-        page, token, '/Patient?_count=1',
-    );
-    const patient = pBundle?.entry?.[0]?.resource;
-    expect(patient, 'OpenEMR seed must include at least one Patient').toBeTruthy();
-    const id = patient!.id;
+    const token = await spaToken(page);
 
-    // Drive the SPA — wait for every card shell to mount.
-    await page.goto(`${SPA_BASE_PATH}/patient/?id=${encodeURIComponent(id)}`);
+    // The picker is showing the same Patient bundle the SPA fetched —
+    // grab the first row's id, then fetch the full Patient resource
+    // for ground-truth comparison.
+    const firstRow = page.locator('[data-testid="picker-row"]').first();
+    const id = await firstRow.getAttribute('data-patient-id');
+    expect(id).toBeTruthy();
+    const { body: patient } = await fhirGet<FhirPatient>(page, token, `/Patient/${id}`);
+    expect(patient, 'Patient/<id> must resolve via the SPA OAuth token').toBeTruthy();
+
+    // Click into the patient page.
+    await firstRow.click();
     await expect(page.locator('[data-testid="patient-header"]')).toBeVisible({ timeout: 30_000 });
 
-    // 1) Patient header — name, DOB, sex, MRN must each match the
-    //    canonical Patient resource the FHIR API returns.
+    // Header surfaces.
     const expectedName = patientFullName(patient!);
     if (expectedName.length > 0) {
         await expect(page.locator('[data-testid="patient-name"]')).toHaveText(expectedName, { timeout: 5_000 });
@@ -122,9 +111,8 @@ test('Q12 trace-to-FHIR: every card renders content sourced from the FHIR API', 
         await expect(page.locator('[data-testid="patient-dob"]')).toHaveText(patient!.birthDate);
     }
     if (patient!.gender) {
-        const ui = page.locator('[data-testid="patient-sex"]');
         const cap = patient!.gender.charAt(0).toUpperCase() + patient!.gender.slice(1);
-        await expect(ui).toHaveText(cap);
+        await expect(page.locator('[data-testid="patient-sex"]')).toHaveText(cap);
     }
     const mrnIdent = patient!.identifier?.find(
         (i) => i.type?.coding?.some((c) => c.code === 'MR'),
@@ -133,11 +121,11 @@ test('Q12 trace-to-FHIR: every card renders content sourced from the FHIR API', 
         await expect(page.locator('[data-testid="patient-mrn"]')).toHaveText(mrnIdent.value);
     }
 
-    // 2-7) Each card. For each surface, fetch the FHIR Bundle and pick
-    //      the first row's identifying label; assert that label is in
-    //      the card's DOM. If the Bundle is empty, assert the empty
-    //      state. If the FHIR endpoint errors, fail with a clear
-    //      diagnostic.
+    // Each card. Same-token ground-truth fetch + assert label appears
+    // (cards are collapsed by default; the preview text contains the
+    // first-row label so the trace assertion fires WITHOUT clicking
+    // expand. Expanding to assert per-row content lives in the e2e
+    // smoke).
     interface CardSpec {
         readonly testIdStem: string;
         readonly fhirPath: string;
@@ -156,8 +144,6 @@ test('Q12 trace-to-FHIR: every card renders content sourced from the FHIR API', 
         },
         {
             testIdStem: 'meds',
-            // MedsCard projects active MedicationRequest (OpenEMR FHIR
-            // does not expose MedicationStatement).
             fhirPath: `/MedicationRequest?patient=${id}&status=active`,
             extractLabel: (r) => {
                 const rx = r as { medicationCodeableConcept?: FhirCodeableConcept; medicationReference?: { display?: string } };
@@ -201,18 +187,16 @@ test('Q12 trace-to-FHIR: every card renders content sourced from the FHIR API', 
         }
         const entries = body.entry ?? [];
         if (entries.length === 0) {
-            // Empty bundle → empty-state UI must be the rendered branch.
             await expect(
                 page.locator(`[data-testid="${card.testIdStem}-empty"]`),
                 `${card.testIdStem} card must render empty state when FHIR bundle is empty`,
             ).toBeVisible({ timeout: 5_000 });
             continue;
         }
-        // Pick the first row's identifying label and assert it appears
-        // in the card's DOM. The card's render function may format the
-        // label slightly (uppercase, etc.); we use a substring contains
-        // match rather than a strict equality so layout choices don't
-        // break the trace assertion.
+
+        // Pick first identifying label and assert it appears in the
+        // card's DOM. Card may be collapsed (preview shows the label)
+        // or expanded; either renders the label.
         let labelToFind: string | null = null;
         for (const e of entries) {
             if (e.resource) {
@@ -224,6 +208,11 @@ test('Q12 trace-to-FHIR: every card renders content sourced from the FHIR API', 
             failures.push(`${card.testIdStem}: no identifying label in FHIR Bundle to assert`);
             continue;
         }
+        // Wait for the count badge to render (proves data hit the UI),
+        // then check that the label appears in the card text. The
+        // preview shows the first 3 labels, so the very first FHIR
+        // entry's label must be in `cardEl.innerText`.
+        await expect(page.locator(`[data-testid="${card.testIdStem}-count"]`)).toBeVisible({ timeout: 10_000 });
         const text = await cardEl.innerText();
         expect(
             text.includes(labelToFind),
@@ -238,8 +227,11 @@ test('Q12 trace-to-FHIR: every card renders content sourced from the FHIR API', 
 });
 
 test('Q12 trace-to-FHIR: picker lists the same patients FHIR returns', async ({ page }) => {
-    test.setTimeout(60_000);
-    const token = await mintToken(page);
+    test.setTimeout(180_000);
+    await oauthLogin(page, { path: '/' });
+    await expect(page.locator('[data-testid="picker-table"]')).toBeVisible({ timeout: 30_000 });
+    const token = await spaToken(page);
+
     const { body: pBundle } = await fhirGet<FhirBundle<FhirPatient>>(
         page, token, '/Patient?_count=20',
     );
@@ -248,14 +240,9 @@ test('Q12 trace-to-FHIR: picker lists the same patients FHIR returns', async ({ 
         .filter((p): p is FhirPatient => p !== undefined && p.resourceType === 'Patient');
     expect(fhirPatients.length).toBeGreaterThan(0);
 
-    await page.goto(`${SPA_BASE_PATH}/`);
-    await expect(page.locator('[data-testid="picker-table"]')).toBeVisible({ timeout: 30_000 });
-
-    // Every FHIR-returned patient id must appear as a row in the picker.
     for (const p of fhirPatients) {
         const row = page.locator(`[data-testid="picker-row"][data-patient-id="${p.id}"]`);
         await expect(row, `picker must list FHIR patient id=${p.id}`).toBeVisible({ timeout: 5_000 });
-        // The displayed name must match what FHIR returns.
         const expectedName = patientFullName(p);
         if (expectedName.length > 0) {
             const text = await row.innerText();

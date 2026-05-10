@@ -24,32 +24,15 @@
  * @package   AgentForge
  */
 
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 
-const SPA_BASE_PATH = '/interface/modules/custom_modules/oe-module-modern-dashboard/public';
+import { oauthLogin } from './helpers/oauth-login';
+
 const AGENT_BASE_URL = process.env['AGENT_BASE_URL'] ?? 'http://localhost:3000';
-const AGENT_DEV_TOKEN_URL = `${AGENT_BASE_URL}/dev/fhir-token`;
 const SPA_TRACE_URL = `${AGENT_BASE_URL}/spa-trace`;
 const LANGFUSE_BASE_URL = process.env['LANGFUSE_BASE_URL'] ?? 'http://localhost:3001';
 const LANGFUSE_PUBLIC_KEY = process.env['LANGFUSE_PUBLIC_KEY'] ?? 'pk-lf-local-dev-12345';
 const LANGFUSE_SECRET_KEY = process.env['LANGFUSE_SECRET_KEY'] ?? 'sk-lf-local-dev-12345';
-
-interface PatientBundleEntry { readonly resource?: { readonly id?: string } }
-interface FhirBundle { readonly entry?: ReadonlyArray<PatientBundleEntry> }
-
-async function fetchTestPatientId(page: Page): Promise<string> {
-    const tok = await page.request.get(AGENT_DEV_TOKEN_URL);
-    expect(tok.status()).toBe(200);
-    const tokBody = (await tok.json()) as { access_token: string };
-    const fhir = await page.request.get(
-        'http://localhost:8300/apis/default/fhir/Patient?_count=1',
-        { headers: { authorization: `Bearer ${tokBody.access_token}` } },
-    );
-    const bundle = (await fhir.json()) as FhirBundle;
-    const id = bundle.entry?.[0]?.resource?.id;
-    expect(typeof id).toBe('string');
-    return id as string;
-}
 
 interface LangfuseTrace { id: string; name?: string; timestamp: string }
 interface LangfuseObservation { name?: string; metadata?: Record<string, unknown>; parentObservationId?: string | null }
@@ -64,9 +47,8 @@ async function langfuseGet<T>(path: string): Promise<T> {
 }
 
 test('Q12 Slice 3: PatientHeader mount produces a Langfuse trace with nested SPA spans', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(180_000);
 
-    const patientId = await fetchTestPatientId(page);
     const sinceMs = Date.now();
 
     // Track outbound POST /spa-trace requests so we can verify the
@@ -81,7 +63,13 @@ test('Q12 Slice 3: PatientHeader mount produces a Langfuse trace with nested SPA
         } catch { /* tolerate */ }
     });
 
-    await page.goto(`${SPA_BASE_PATH}/patient/?id=${encodeURIComponent(patientId)}`);
+    // Drive the real OAuth round-trip then click into a patient.
+    await oauthLogin(page, { path: '/' });
+    await expect(page.locator('[data-testid="picker-table"]')).toBeVisible({ timeout: 30_000 });
+    const firstRow = page.locator('[data-testid="picker-row"]').first();
+    const patientId = await firstRow.getAttribute('data-patient-id');
+    expect(patientId).toBeTruthy();
+    await firstRow.click();
     await expect(page.locator('[data-testid="patient-header"]')).toBeVisible({ timeout: 30_000 });
 
     // Wait for the page's spans to settle (PatientHeader's load + render

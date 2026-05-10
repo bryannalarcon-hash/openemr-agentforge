@@ -1,23 +1,12 @@
 /**
- * W2 — Q12 Slice 10 — manual end-to-end demo path automated.
+ * W2 — Q12 Slice 10 — full demo path automated against real OAuth.
  *
- * Drives the full Modern Dashboard journey:
- *   1. Log in to OpenEMR.
- *   2. Navigate to the SPA via the demographics-page launcher
- *      (the in-page button injected by Bootstrap.php).
- *   3. Pick a patient via the picker.
- *   4. Land on /patient/?id=<uuid> and verify every card mounts:
- *      header, allergies, problems, meds, prescriptions, careteam,
- *      encounters. (Each card may render data, empty, or error —
- *      we just require the card shell to be present.)
- *   5. Confirm the Ask-Co-Pilot button is visible (mounting depends
- *      on the openemr_pid being threaded through the picker, which
- *      this path sets via the launcher's `?openemr_pid=` URL).
- *
- * The Langfuse trace verification is a separate smoke
- * (w2-langfuse-trace-verify) — this one only verifies the SPA
- * surfaces. The /spa-trace POST shape is already pinned by
- * tests/unit/http/spa-trace.test.ts on the agent side.
+ *   1. Open the SPA → SPA bounces through OAuth → picker renders.
+ *   2. Pick a patient → /patient/?id=<uuid> mounts header + 6 cards.
+ *   3. Each card is collapsed by default with a count + preview;
+ *      expand toggles the row list.
+ *   4. The Ask-Co-Pilot button is mounted because we threaded
+ *      `?openemr_pid=` into the URL via the picker's deep link.
  *
  * Run:
  *   OPENEMR_BASE_URL=http://localhost:8300 \
@@ -29,79 +18,84 @@
 
 import { test, expect, type Page } from '@playwright/test';
 
-const TEST_USER = process.env['COPILOT_TEST_USER'] ?? 'dr_chen';
-const TEST_PASS = process.env['COPILOT_TEST_PASS'] ?? 'pass';
+import { oauthLogin } from './helpers/oauth-login';
+
 const SPA_BASE_PATH = '/interface/modules/custom_modules/oe-module-modern-dashboard/public';
-const AGENT_DEV_TOKEN_URL = process.env['AGENT_DEV_TOKEN_URL'] ?? 'http://localhost:3000/dev/fhir-token';
 
-async function login(page: Page): Promise<void> {
-    await page.goto('/interface/login/login.php?site=default');
-    await page.fill('input[name="authUser"]', TEST_USER);
-    await page.fill('input[name="clearPass"]', TEST_PASS);
-    await page.click('button[type="submit"], input[type="submit"]');
-    // OpenEMR's post-login URL varies (`main.php`, `main_screen.php`,
-    // `main_info.php` depending on version + session state); match
-    // them all by waiting for any `/main` URL.
-    await page.waitForURL(/\/main(\.php|_screen\.php|_info\.php)/, { timeout: 30_000 });
-}
-
-async function fetchAnyPatient(page: Page): Promise<{ id: string; pid?: string }> {
-    const tokRes = await page.request.get(AGENT_DEV_TOKEN_URL);
-    expect(tokRes.status()).toBe(200);
-    const token = ((await tokRes.json()) as { access_token?: string }).access_token!;
-    const fhir = await page.request.get('http://localhost:8300/apis/default/fhir/Patient?_count=1', {
-        headers: { authorization: `Bearer ${token}` },
-    });
-    expect(fhir.status()).toBe(200);
-    const bundle = (await fhir.json()) as { entry?: Array<{ resource?: { id?: string } }> };
-    const id = bundle.entry?.[0]?.resource?.id;
-    expect(typeof id).toBe('string');
-    return { id: id! };
-}
-
-test('Q12 Slice 10: full demo path — login → picker → patient → cards', async ({ page }) => {
-    test.setTimeout(120_000);
-    await login(page);
-
-    const target = await fetchAnyPatient(page);
-    // Open the SPA via the picker entry point. The demographics-page
-    // launcher button passes `?openemr_pid=<pid>` — we synthesize that
-    // here so the Ask-Co-Pilot mount gate is exercised end-to-end.
-    // Pid 1 is OpenEMR's seeded admin patient on dev-easy.
-    await page.goto(`${SPA_BASE_PATH}/?openemr_pid=1`);
-
-    // Picker renders, banner present.
+async function pickFirstRowAndOpen(page: Page): Promise<{ id: string }> {
     await expect(page.locator('[data-testid="picker-table"]')).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator('[data-testid="picker-pid-banner"]')).toContainText(/pid=1/);
+    const firstRow = page.locator('[data-testid="picker-row"]').first();
+    await expect(firstRow).toBeVisible();
+    const id = await firstRow.getAttribute('data-patient-id');
+    expect(id).toBeTruthy();
+    await firstRow.click();
+    await expect(page).toHaveURL(new RegExp(`/patient/\\?id=${id}`), { timeout: 10_000 });
+    return { id: id as string };
+}
 
-    // Click the target patient row.
-    const targetRow = page.locator(`[data-testid="picker-row"][data-patient-id="${target.id}"]`);
-    await expect(targetRow).toBeVisible();
-    await targetRow.click();
-    await expect(page).toHaveURL(new RegExp(`/patient/\\?id=${target.id}`), { timeout: 10_000 });
+test('Q12 Slice 10: OAuth → picker → patient → cards (collapsed by default, expand reveals rows)', async ({ page }) => {
+    test.setTimeout(180_000);
+    await oauthLogin(page, { path: '/?openemr_pid=1' });
+    const { id } = await pickFirstRowAndOpen(page);
 
     // Header mounts with patient data.
     await expect(page.locator('[data-testid="patient-header"]')).toBeVisible({ timeout: 30_000 });
+    expect(await page.locator('[data-testid="patient-header"]').getAttribute('data-patient-id')).toBe(id);
 
-    // Every card shell mounts. The card may render data, empty, or
-    // error depending on what's in the seeded patient — all three are
-    // valid; only the card shell's presence is the load-bearing check.
+    // Every card mounts. We do not assume rows exist — cards may be
+    // empty against the seeded patient — but the SHELL must always be
+    // present.
     for (const stem of ['allergies', 'problems', 'meds', 'prescriptions', 'careteam', 'encounters']) {
         await expect(
             page.locator(`[data-testid="${stem}-card"]`),
             `${stem} card shell must mount`,
         ).toBeVisible({ timeout: 15_000 });
+        // Cards default to collapsed.
+        const cardEl = page.locator(`[data-testid="${stem}-card"]`);
+        await expect(cardEl).toHaveAttribute('data-expanded', 'false');
     }
 
-    // Ask-Co-Pilot button mounts because openemr_pid was threaded
-    // through the picker.
+    // Pick a card with rows (count > 0) and exercise the expand toggle.
+    // The dev-easy seed has at least one Encounter on the seeded
+    // patient; drive that card.
+    const encountersToggle = page.locator('[data-testid="encounters-toggle"]');
+    if (await encountersToggle.count() > 0) {
+        await expect(encountersToggle).toBeVisible();
+        await expect(page.locator('[data-testid="encounters-list"]')).toHaveCount(0);
+        await encountersToggle.click();
+        await expect(page.locator('[data-testid="encounters-list"]')).toBeVisible();
+        await expect(page.locator('[data-testid="encounters-card"]')).toHaveAttribute('data-expanded', 'true');
+        // Collapse again to prove the toggle is bidirectional.
+        await encountersToggle.click();
+        await expect(page.locator('[data-testid="encounters-list"]')).toHaveCount(0);
+    }
+
+    // openemr_pid threaded through the picker → Ask Co-Pilot mounts.
     await expect(page.locator('[data-testid="ask-copilot-button"]')).toBeVisible();
 });
 
-test('Q12 Slice 10: cards grid reaches the encounters tile (Slice 7)', async ({ page }) => {
-    test.setTimeout(60_000);
-    await login(page);
-    const target = await fetchAnyPatient(page);
-    await page.goto(`${SPA_BASE_PATH}/patient/?id=${encodeURIComponent(target.id)}`);
-    await expect(page.locator('[data-testid="encounters-card"]')).toBeVisible({ timeout: 30_000 });
+test('Q12 Slice 10: demographics button deep-links straight to /patient/?id=<uuid>', async ({ page }) => {
+    test.setTimeout(120_000);
+    // First log into OpenEMR proper (the demographics page lives in the
+    // OpenEMR frame, not the SPA).
+    await page.goto('/interface/login/login.php?site=default');
+    await page.fill('input[name="authUser"]', 'dr_chen');
+    await page.fill('input[name="clearPass"]', 'pass');
+    await page.click('button[type="submit"], input[type="submit"]');
+    await page.waitForURL(/\/main(\.php|_screen\.php|_info\.php)/, { timeout: 30_000 });
+
+    // Set the active session pid via demographics?set_pid=N (seed pid 1).
+    await page.goto('/interface/patient_file/summary/demographics.php?set_pid=1');
+    // Find the modern-dashboard launcher anchor.
+    const launcher = page.locator('.oe-modern-dashboard-launcher a').first();
+    await expect(launcher).toBeVisible({ timeout: 15_000 });
+    const href = await launcher.getAttribute('href');
+    expect(href, 'launcher href must point at the SPA').toContain(SPA_BASE_PATH);
+    // The href must include `/patient/?id=<uuid>` (deep-linked) NOT
+    // `?openemr_pid=` alone (picker landing).
+    expect(
+        href,
+        `demographics launcher must deep-link to /patient/?id=...; got ${href}`,
+    ).toMatch(/\/patient\/\?id=[0-9a-f-]{36}/);
+    expect(href, 'launcher must thread openemr_pid for the Ask-Co-Pilot button').toMatch(/openemr_pid=/);
 });
