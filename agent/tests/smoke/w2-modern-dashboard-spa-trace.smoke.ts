@@ -145,6 +145,32 @@ test('Q12 Slice 3: PatientHeader mount produces a Langfuse trace with nested SPA
         (o) => (o.metadata as Record<string, unknown> | undefined)?.['patientId'] === patientId,
     );
     expect(taggedWithPid, 'patientId attr must survive the SPA → agent → Langfuse round trip').toBeTruthy();
+
+    // Rich FHIR-call attrs must reach Langfuse — these were silently
+    // dropped pre-fix because the scrubber's SAFE_KEYS allowlist did
+    // not include http_status / duration_ms / outcome / bundle_entries /
+    // path / http_method. The bug only surfaced via direct Langfuse
+    // peek; without this assertion every span looked correct in the
+    // smoke but landed empty in production. Pin it.
+    const fhirObs = detail.observations.find((o) => (o.name ?? '').includes('fhir.Patient.read'));
+    expect(fhirObs, 'a spa.fhir.Patient.read observation must exist').toBeTruthy();
+    const fhirMd = (fhirObs!.metadata as Record<string, unknown> | undefined) ?? {};
+    for (const key of ['http_status', 'duration_ms', 'outcome', 'path', 'http_method'] as const) {
+        expect(
+            fhirMd[key],
+            `spa.fhir.Patient.read metadata.${key} must reach Langfuse — got ${JSON.stringify(fhirMd)}`,
+        ).toBeDefined();
+    }
+    expect(fhirMd['http_status']).toBe(200);
+    expect(fhirMd['outcome']).toBe('ok');
+    expect(fhirMd['http_method']).toBe('GET');
+
+    // Auth span attrs.
+    const authObs = detail.observations.find((o) => (o.name ?? '').includes('auth.token.oauth'));
+    expect(authObs, 'a spa.auth.token.oauth observation must exist').toBeTruthy();
+    const authMd = (authObs!.metadata as Record<string, unknown> | undefined) ?? {};
+    expect(authMd['mode']).toBe('oauth');
+    expect(authMd['outcome'], `auth span must record outcome (mint|refresh|...); got ${JSON.stringify(authMd)}`).toBeDefined();
 });
 
 test('Q12 Slice 3: /spa-trace rejects malformed bodies (400 invalid_span_tree)', async ({ page }) => {

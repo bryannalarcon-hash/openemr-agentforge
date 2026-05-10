@@ -33,7 +33,7 @@ async function pickFirstRowAndOpen(page: Page): Promise<{ id: string }> {
     return { id: id as string };
 }
 
-test('Q12 Slice 10: OAuth → picker → patient → cards (collapsed by default, expand reveals rows)', async ({ page }) => {
+test('Q12 Slice 10: OAuth → picker → patient → cards (5-row preview + expand)', async ({ page }) => {
     test.setTimeout(180_000);
     await oauthLogin(page, { path: '/?openemr_pid=1' });
     const { id } = await pickFirstRowAndOpen(page);
@@ -42,33 +42,40 @@ test('Q12 Slice 10: OAuth → picker → patient → cards (collapsed by default
     await expect(page.locator('[data-testid="patient-header"]')).toBeVisible({ timeout: 30_000 });
     expect(await page.locator('[data-testid="patient-header"]').getAttribute('data-patient-id')).toBe(id);
 
-    // Every card mounts. We do not assume rows exist — cards may be
-    // empty against the seeded patient — but the SHELL must always be
-    // present.
+    // Every card shell must mount.
     for (const stem of ['allergies', 'problems', 'meds', 'prescriptions', 'careteam', 'encounters']) {
         await expect(
             page.locator(`[data-testid="${stem}-card"]`),
             `${stem} card shell must mount`,
         ).toBeVisible({ timeout: 15_000 });
-        // Cards default to collapsed.
-        const cardEl = page.locator(`[data-testid="${stem}-card"]`);
-        await expect(cardEl).toHaveAttribute('data-expanded', 'false');
     }
 
-    // Pick a card with rows (count > 0) and exercise the expand toggle.
-    // The dev-easy seed has at least one Encounter on the seeded
-    // patient; drive that card.
-    const encountersToggle = page.locator('[data-testid="encounters-toggle"]');
-    if (await encountersToggle.count() > 0) {
-        await expect(encountersToggle).toBeVisible();
-        await expect(page.locator('[data-testid="encounters-list"]')).toHaveCount(0);
-        await encountersToggle.click();
-        await expect(page.locator('[data-testid="encounters-list"]')).toBeVisible();
-        await expect(page.locator('[data-testid="encounters-card"]')).toHaveAttribute('data-expanded', 'true');
-        // Collapse again to prove the toggle is bidirectional.
-        await encountersToggle.click();
-        await expect(page.locator('[data-testid="encounters-list"]')).toHaveCount(0);
+    // Cards now show the first 5 rows by default (Q23 — was earlier
+    // "0 rows + Expand button" before the user feedback). When a card
+    // has > 5 entries, exercising the toggle must:
+    //   - reveal all N rows
+    //   - flip data-expanded to 'true'
+    //   - collapse back to ≤5 on second click
+    // We probe whichever card on the seed patient happens to overflow.
+    let exercised = false;
+    for (const stem of ['encounters', 'problems', 'meds', 'prescriptions', 'allergies', 'careteam']) {
+        const toggle = page.locator(`[data-testid="${stem}-toggle"]`);
+        if (await toggle.count() === 0) continue;
+        const items = page.locator(`[data-testid="${stem}-item"]`);
+        const collapsedCount = await items.count();
+        expect(collapsedCount, `${stem} collapsed must show ≤5 rows`).toBeLessThanOrEqual(5);
+        await toggle.click();
+        await expect(page.locator(`[data-testid="${stem}-card"]`)).toHaveAttribute('data-expanded', 'true');
+        const expandedCount = await items.count();
+        expect(expandedCount, `${stem} expanded must show > 5 rows`).toBeGreaterThan(5);
+        await toggle.click();
+        await expect.poll(async () => items.count(), { timeout: 5_000 }).toBeLessThanOrEqual(5);
+        exercised = true;
+        break;
     }
+    // If no card overflowed, the toggle path is just covered by the
+    // unit ClinicalCard5Row tests — not a smoke failure.
+    if (!exercised) console.log('[smoke] no overflow toggle exercised — seed patient has ≤5 rows everywhere');
 
     // openemr_pid threaded through the picker → Ask Co-Pilot mounts.
     await expect(page.locator('[data-testid="ask-copilot-button"]')).toBeVisible();

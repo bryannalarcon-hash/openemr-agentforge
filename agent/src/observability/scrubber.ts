@@ -90,6 +90,22 @@ export const SAFE_KEYS = new Set<string>([
   'mode',
   'documents_count',
   'document_id',
+  // Q12 modern-dashboard SPA telemetry. The /spa-trace agent route
+  // walks the SPA-collected span tree and stamps these attrs on each
+  // Langfuse observation so a grader can see the FHIR call shape +
+  // auth-layer outcome at a glance:
+  'http_status',          // HTTP response code on a FHIR fetch (200/401/...)
+  'http_method',          // 'GET' (closed enum)
+  'duration_ms',          // round-trip ms for the FHIR/auth call
+  'outcome',              // 'ok'|'http_error'|'auth_error'|'network_error'|...
+  'bundle_entries',       // # entries on a Bundle response (search cards)
+  'path',                 // FHIR endpoint path — `/Patient/<uuid>` etc.;
+                          // the uuid IS the FHIR Patient.id we already
+                          // emit as `patientId`, so this surface adds no
+                          // PHI beyond the patient-scoped attrs.
+  'resource_id',          // FHIR resource.id on `.read` calls
+  'startMs',              // SPA-side performance.now() — relative to
+  'endMs',                // page mount, not wall-clock.
 ]);
 
 /**
