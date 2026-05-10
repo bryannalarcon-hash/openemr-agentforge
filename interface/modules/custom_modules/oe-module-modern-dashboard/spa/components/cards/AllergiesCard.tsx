@@ -6,10 +6,12 @@
 'use client';
 
 import { useFhirSearch } from '../../lib/use-fhir-resource';
+import { useChildSpan } from '../../lib/SpaTracerContext';
 import { codeableLabel, type FhirAllergyIntolerance } from '../../lib/fhir-types';
 import { ClinicalCard, projectBundle } from './ClinicalCard';
 
 export function AllergiesCard({ patientId }: { readonly patientId: string }) {
+    useChildSpan('card.AllergiesCard', { patientId });
     const { data, isLoading, error, refetch } = useFhirSearch<FhirAllergyIntolerance>(
         'AllergyIntolerance',
         { patient: patientId },

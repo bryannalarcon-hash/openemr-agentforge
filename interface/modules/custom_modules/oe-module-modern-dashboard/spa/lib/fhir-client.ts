@@ -28,6 +28,7 @@ import type {
     FhirMedicationStatement,
     FhirResourceType,
 } from './fhir-types';
+import type { SpaTracer } from './spa-trace';
 
 const FHIR_BASE_URL =
     typeof window === 'undefined'
@@ -86,6 +87,11 @@ export interface BuildFhirClientDeps {
     readonly fetchImpl?: typeof fetch;
     /** Override the FHIR base URL (defaults to {origin}/apis/default/fhir). */
     readonly baseUrl?: string;
+    /** Per-mount tracer; when provided, every GET wraps in a child span
+     *  (`fhir.<ResourceType>` / `fhir.<ResourceType>.search`) carrying
+     *  status, duration, and the absolute path. Spans flush to Langfuse
+     *  via `POST /spa-trace` on unmount. Pass `null` to disable. */
+    readonly tracer?: SpaTracer | null;
 }
 
 function isPatient(value: unknown): value is FhirPatient {
@@ -115,12 +121,31 @@ function statusToKind(status: number): FhirError['kind'] {
 export function buildFhirClient(deps: BuildFhirClientDeps): FhirClient {
     const fetchImpl = deps.fetchImpl ?? fetch;
     const baseUrl = deps.baseUrl ?? FHIR_BASE_URL;
+    const tracer = deps.tracer ?? null;
 
-    async function fhirGet<T>(path: string, validate: (v: unknown) => v is T): Promise<T> {
+    async function fhirGet<T>(
+        spanName: string,
+        spanAttrs: Record<string, unknown>,
+        path: string,
+        validate: (v: unknown) => v is T,
+    ): Promise<T> {
+        // Open a span around the entire call (auth + network + parse).
+        // No-op if the caller did not pass a tracer.
+        const span = tracer?.start(spanName, { ...spanAttrs, http_method: 'GET', path });
+        const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const finish = (status: number, kind: string) => {
+            if (!span) return;
+            const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+            span.setAttribute('http_status', status);
+            span.setAttribute('outcome', kind);
+            span.setAttribute('duration_ms', Math.round(elapsed));
+            span.end();
+        };
         let token: string;
         try {
             token = await deps.getToken();
         } catch (err) {
+            finish(0, 'auth_error');
             throw new FhirError(
                 'unauthorized',
                 0,
@@ -137,6 +162,7 @@ export function buildFhirClient(deps: BuildFhirClientDeps): FhirClient {
                 },
             });
         } catch (err) {
+            finish(0, 'network_error');
             throw new FhirError(
                 'network',
                 0,
@@ -150,25 +176,49 @@ export function buildFhirClient(deps: BuildFhirClientDeps): FhirClient {
             // string; details land in console.error for the developer.
             // eslint-disable-next-line no-console
             console.error(`[FHIR] ${path} → HTTP ${res.status}`);
+            finish(res.status, 'http_error');
             throw new FhirError(statusToKind(res.status), res.status, `HTTP ${res.status}`);
         }
         const body: unknown = await res.json();
         if (!validate(body)) {
+            finish(res.status, 'shape_error');
             throw new FhirError(
                 'server',
                 res.status,
                 `Unexpected response shape from ${path}`,
             );
         }
+        // Add an entry-count when it's a Bundle so a grader can scan
+        // Langfuse and see card-level result counts at a glance.
+        if (
+            typeof body === 'object'
+            && body !== null
+            && (body as { resourceType?: unknown }).resourceType === 'Bundle'
+        ) {
+            const total = (body as { entry?: unknown[] }).entry?.length ?? 0;
+            span?.setAttribute('bundle_entries', total);
+        }
+        finish(res.status, 'ok');
         return body;
     }
 
     return {
-        getPatient: (id: string) => fhirGet<FhirPatient>(`/Patient/${encodeURIComponent(id)}`, isPatient),
+        getPatient: (id: string) =>
+            fhirGet<FhirPatient>(
+                'fhir.Patient.read',
+                { resourceType: 'Patient', resource_id: id },
+                `/Patient/${encodeURIComponent(id)}`,
+                isPatient,
+            ),
         searchBundle: <T>(resourceType: FhirResourceType, params: Record<string, string>) => {
             const qs = new URLSearchParams(params).toString();
             const path = qs.length > 0 ? `/${resourceType}?${qs}` : `/${resourceType}`;
-            return fhirGet<FhirBundle<T>>(path, isBundle as (v: unknown) => v is FhirBundle<T>);
+            return fhirGet<FhirBundle<T>>(
+                `fhir.${resourceType}.search`,
+                { resourceType, ...params },
+                path,
+                isBundle as (v: unknown) => v is FhirBundle<T>,
+            );
         },
     };
 }

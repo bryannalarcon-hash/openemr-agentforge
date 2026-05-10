@@ -16,11 +16,13 @@ import { useSearchParams } from 'next/navigation';
 
 import { PatientPicker } from '../components/PatientPicker';
 import { QueryProvider } from '../lib/query-provider';
+import { SpaTracerProvider } from '../lib/SpaTracerContext';
 
 function Inner() {
     const params = useSearchParams();
     const openemrPid = params.get('openemr_pid');
     return (
+        <SpaTracerProvider rootName="page.picker" rootAttrs={{ openemrPid }}>
         <main
             style={{
                 minHeight: '100vh',
@@ -38,6 +40,7 @@ function Inner() {
             </header>
             <PatientPicker openemrPid={openemrPid} />
         </main>
+        </SpaTracerProvider>
     );
 }
 

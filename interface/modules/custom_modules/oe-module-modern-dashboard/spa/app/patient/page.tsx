@@ -26,6 +26,7 @@ import { PrescriptionsCard } from '../../components/cards/PrescriptionsCard';
 import { CareTeamCard } from '../../components/cards/CareTeamCard';
 import { EncountersCard } from '../../components/cards/EncountersCard';
 import { QueryProvider } from '../../lib/query-provider';
+import { SpaTracerProvider } from '../../lib/SpaTracerContext';
 
 function Inner() {
     const params = useSearchParams();
@@ -48,39 +49,41 @@ function Inner() {
         );
     }
     return (
-        <main
-            style={{
-                minHeight: '100vh',
-                padding: '32px',
-                fontFamily:
-                    'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-                background: '#f8f9fa',
-            }}
-        >
-            <Link
-                href="/"
-                style={{ display: 'inline-block', marginBottom: 16, fontSize: 14, color: '#1a6dbf' }}
-            >
-                ← Back to picker
-            </Link>
-            <PatientHeader patientId={id} openemrPid={openemrPid} />
-            <div
-                data-testid="patient-cards-grid"
+        <SpaTracerProvider rootName="page.patient" rootAttrs={{ patientId: id, openemrPid }}>
+            <main
                 style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-                    gap: 16,
-                    marginTop: 16,
+                    minHeight: '100vh',
+                    padding: '32px',
+                    fontFamily:
+                        'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                    background: '#f8f9fa',
                 }}
             >
-                <AllergiesCard patientId={id} />
-                <ProblemsCard patientId={id} />
-                <MedsCard patientId={id} />
-                <PrescriptionsCard patientId={id} />
-                <CareTeamCard patientId={id} />
-                <EncountersCard patientId={id} />
-            </div>
-        </main>
+                <Link
+                    href="/"
+                    style={{ display: 'inline-block', marginBottom: 16, fontSize: 14, color: '#1a6dbf' }}
+                >
+                    ← Back to picker
+                </Link>
+                <PatientHeader patientId={id} openemrPid={openemrPid} />
+                <div
+                    data-testid="patient-cards-grid"
+                    style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+                        gap: 16,
+                        marginTop: 16,
+                    }}
+                >
+                    <AllergiesCard patientId={id} />
+                    <ProblemsCard patientId={id} />
+                    <MedsCard patientId={id} />
+                    <PrescriptionsCard patientId={id} />
+                    <CareTeamCard patientId={id} />
+                    <EncountersCard patientId={id} />
+                </div>
+            </main>
+        </SpaTracerProvider>
     );
 }
 

@@ -9,10 +9,12 @@
 'use client';
 
 import { useFhirSearch } from '../../lib/use-fhir-resource';
+import { useChildSpan } from '../../lib/SpaTracerContext';
 import { codeableLabel, type FhirEncounter } from '../../lib/fhir-types';
 import { ClinicalCard, projectBundle } from './ClinicalCard';
 
 export function EncountersCard({ patientId }: { readonly patientId: string }) {
+    useChildSpan('card.EncountersCard', { patientId });
     const { data, isLoading, error, refetch } = useFhirSearch<FhirEncounter>(
         'Encounter',
         { patient: patientId, _sort: '-date', _count: '10' },

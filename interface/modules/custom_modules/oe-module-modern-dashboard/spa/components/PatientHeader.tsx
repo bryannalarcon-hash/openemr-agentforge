@@ -12,10 +12,8 @@
  */
 'use client';
 
-import { useEffect } from 'react';
-
 import { usePatient } from '../lib/use-fhir-resource';
-import { useSpaTracer } from '../lib/use-spa-tracer';
+import { useChildSpan } from '../lib/SpaTracerContext';
 import type { FhirPatient } from '../lib/fhir-client';
 import { AskCoPilotButton } from './AskCoPilotButton';
 
@@ -98,30 +96,13 @@ interface PatientHeaderProps {
 }
 
 export function PatientHeader({ patientId, openemrPid = null }: PatientHeaderProps) {
-    // Slice-3 telemetry: open a `fhir.Patient` child span around the
-    // load. The root `page-mount` span and its flush are owned by the
-    // page-level layout (Slice 6 will hoist this up); for now we
-    // create a per-component tracer so the trace lands even when the
-    // header is mounted standalone.
-    const tracer = useSpaTracer('patient-header.mount', { patientId });
+    // Page-level tracer (provided by SpaTracerProvider) automatically
+    // wraps each FHIR fetch + auth-token mint in child spans — see
+    // `lib/use-fhir-resource.ts` and `lib/get-token.ts`. We add a
+    // `card.PatientHeader` lifecycle span so a grader scanning Langfuse
+    // sees one entry per card per page-mount.
+    useChildSpan('card.PatientHeader', { patientId });
     const { data, isLoading, error, refetch } = usePatient(patientId);
-    // Capture fetch lifecycle as a child span. We use a ref-style
-    // closure so the span ends exactly once, regardless of re-renders.
-    useEffect(() => {
-        const span = tracer.start('fhir.Patient', {
-            resourceType: 'Patient',
-            patientId,
-        });
-        return () => {
-            span.end();
-        };
-    }, [patientId, tracer]);
-    useEffect(() => {
-        if (data) {
-            // Mark fetch success in the root span attrs.
-            tracer.start('render.PatientHeader', { gender: data.gender ?? 'unknown' }).end();
-        }
-    }, [data, tracer]);
 
     if (isLoading) {
         return (

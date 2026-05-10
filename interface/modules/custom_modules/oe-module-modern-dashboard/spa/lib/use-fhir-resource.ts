@@ -4,6 +4,11 @@
  * - `usePatient(id)` — single Patient resource (Slice 2).
  * - `useFhirSearch(resourceType, params)` — bundle search (Slices 5-7).
  *
+ * Both hooks pull the per-page tracer from `SpaTracerContext` so every
+ * FHIR call emits a `fhir.<ResourceType>.<read|search>` child span,
+ * and the auth-layer mint/refresh emits an `auth.token.<mode>` sibling
+ * span. The trace tree flushes on unmount via `POST /spa-trace`.
+ *
  * @package   ModernDashboard
  */
 'use client';
@@ -17,10 +22,15 @@ import {
     type FhirPatient,
     type FhirResourceType,
 } from './fhir-client';
-import { getToken } from './get-token';
+import { buildGetToken } from './get-token';
+import { useSpaTracerContext } from './SpaTracerContext';
 
 function useClient() {
-    return useMemo(() => buildFhirClient({ getToken }), []);
+    const tracer = useSpaTracerContext();
+    return useMemo(
+        () => buildFhirClient({ getToken: buildGetToken(tracer), tracer }),
+        [tracer],
+    );
 }
 
 /**

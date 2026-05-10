@@ -6,10 +6,12 @@
 'use client';
 
 import { useFhirSearch } from '../../lib/use-fhir-resource';
+import { useChildSpan } from '../../lib/SpaTracerContext';
 import { codeableLabel, type FhirCareTeam } from '../../lib/fhir-types';
 import { ClinicalCard, projectBundle } from './ClinicalCard';
 
 export function CareTeamCard({ patientId }: { readonly patientId: string }) {
+    useChildSpan('card.CareTeamCard', { patientId });
     const { data, isLoading, error, refetch } = useFhirSearch<FhirCareTeam>(
         'CareTeam',
         { patient: patientId },
