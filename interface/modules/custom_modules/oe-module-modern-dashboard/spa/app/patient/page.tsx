@@ -30,9 +30,7 @@ import { QueryProvider } from '../../lib/query-provider';
 function Inner() {
     const params = useSearchParams();
     const id = params.get('id');
-    // Slice 8 reads openemr_pid for the Ask-Co-Pilot button; for now
-    // we just preserve the URL param so the picker → patient handoff
-    // doesn't lose context.
+    const openemrPid = params.get('openemr_pid');
     if (id === null || id === '') {
         return (
             <main style={{ padding: 32, fontFamily: 'system-ui, sans-serif' }}>
@@ -65,7 +63,7 @@ function Inner() {
             >
                 ← Back to picker
             </Link>
-            <PatientHeader patientId={id} />
+            <PatientHeader patientId={id} openemrPid={openemrPid} />
             <div
                 data-testid="patient-cards-grid"
                 style={{

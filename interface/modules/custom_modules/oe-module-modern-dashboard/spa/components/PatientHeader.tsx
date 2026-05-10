@@ -17,6 +17,7 @@ import { useEffect } from 'react';
 import { usePatient } from '../lib/use-fhir-resource';
 import { useSpaTracer } from '../lib/use-spa-tracer';
 import type { FhirPatient } from '../lib/fhir-client';
+import { AskCoPilotButton } from './AskCoPilotButton';
 
 function formatName(p: FhirPatient): string {
     const first = (p.name ?? [])[0];
@@ -88,7 +89,15 @@ const labelStyle: React.CSSProperties = {
     color: '#6c757d',
 };
 
-export function PatientHeader({ patientId }: { readonly patientId: string }) {
+interface PatientHeaderProps {
+    readonly patientId: string;
+    /** OpenEMR pid (passed through from the picker). Required for the
+     *  "Ask Co-Pilot" button — the co-pilot tab is keyed off pid, not
+     *  FHIR uuid. When null, the button is hidden. */
+    readonly openemrPid?: string | null;
+}
+
+export function PatientHeader({ patientId, openemrPid = null }: PatientHeaderProps) {
     // Slice-3 telemetry: open a `fhir.Patient` child span around the
     // load. The root `page-mount` span and its flush are owned by the
     // page-level layout (Slice 6 will hoist this up); for now we
@@ -171,9 +180,14 @@ export function PatientHeader({ patientId }: { readonly patientId: string }) {
             data-active={data.active === undefined ? 'unknown' : String(data.active)}
             style={cardStyle}
         >
-            <h2 style={{ margin: 0, fontSize: 24, fontWeight: 600 }} data-testid="patient-name">
-                {formatName(data)}
-            </h2>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16 }}>
+                <h2 style={{ margin: 0, fontSize: 24, fontWeight: 600 }} data-testid="patient-name">
+                    {formatName(data)}
+                </h2>
+                {openemrPid !== null && openemrPid !== '' && (
+                    <AskCoPilotButton openemrPid={openemrPid} />
+                )}
+            </div>
             <div style={fieldRowStyle}>
                 <div style={fieldStyle}>
                     <span style={labelStyle}>DOB</span>
