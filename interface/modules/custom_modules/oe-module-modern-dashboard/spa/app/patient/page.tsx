@@ -1,0 +1,74 @@
+/**
+ * `/patient/?id=<fhir-uuid>` route — single patient dashboard.
+ *
+ * Static-export-friendly: the route is a known path; the patient id
+ * is read from a query param at runtime (vs. a path segment, which
+ * Next.js's `output: 'export'` only generates for ids known at build
+ * time).
+ *
+ * Slice 2: just the PatientHeader. Slice 6 layers the 5 clinical
+ * cards (Allergies, Problems, Meds, Prescriptions, CareTeam). Slice 7
+ * adds Encounters. Slice 8 adds the Ask-Co-Pilot button.
+ *
+ * @package   ModernDashboard
+ */
+'use client';
+
+import { Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+
+import { PatientHeader } from '../../components/PatientHeader';
+import { QueryProvider } from '../../lib/query-provider';
+
+function Inner() {
+    const params = useSearchParams();
+    const id = params.get('id');
+    if (id === null || id === '') {
+        return (
+            <main style={{ padding: 32, fontFamily: 'system-ui, sans-serif' }}>
+                <Link href="/" style={{ color: '#1a6dbf' }}>
+                    ← Back to picker
+                </Link>
+                <p
+                    role="alert"
+                    data-testid="patient-page-missing-id"
+                    style={{ marginTop: 16, color: '#842029' }}
+                >
+                    Missing <code>?id=</code> query parameter. Use the patient picker.
+                </p>
+            </main>
+        );
+    }
+    return (
+        <QueryProvider>
+            <main
+                style={{
+                    minHeight: '100vh',
+                    padding: '32px',
+                    fontFamily:
+                        'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                    background: '#f8f9fa',
+                }}
+            >
+                <Link
+                    href="/"
+                    style={{ display: 'inline-block', marginBottom: 16, fontSize: 14, color: '#1a6dbf' }}
+                >
+                    ← Back to picker
+                </Link>
+                <PatientHeader patientId={id} />
+            </main>
+        </QueryProvider>
+    );
+}
+
+export default function PatientPage() {
+    // useSearchParams requires a Suspense boundary inside static-export
+    // builds.
+    return (
+        <Suspense fallback={null}>
+            <Inner />
+        </Suspense>
+    );
+}

@@ -8,6 +8,7 @@ node_modules/
 out/
 .DS_Store
 *.log
+*.tsbuildinfo
 
 # Local env (FHIR token for Slice 2 etc.). Never commit credentials.
 .env

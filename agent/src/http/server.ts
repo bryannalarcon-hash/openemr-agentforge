@@ -24,6 +24,7 @@ import { buildBriefingRoutes } from './routes/briefing.ts';
 import { buildChatRoutes } from './routes/chat.ts';
 import { buildExtractRoutes } from './routes/extract.ts';
 import { buildExtractionSessionRoutes } from './routes/extraction-session.ts';
+import { buildDevFhirTokenRoutes } from './routes/dev-fhir-token.ts';
 import { buildHealthRoutes, type RedisProbe } from './routes/health.ts';
 import { buildInvalidateRoutes } from './routes/invalidate.ts';
 import { buildJwksRoutes } from './routes/jwks.ts';
@@ -145,6 +146,12 @@ export function buildServer(deps: BuildServerDeps): BuiltServer {
   if (deps.jwks) {
     app.use(buildJwksRoutes({ jwks: deps.jwks }));
   }
+  // Q12 Slice 2 — DEV-ONLY FHIR token relay for the Modern Dashboard SPA.
+  // Hard-gated inside the route by `process.env.DEV_FHIR_TOKEN_MINT === 'allow'`;
+  // production deploys MUST not set that env. Mounted on the public
+  // surface (no auth middleware) because the SPA hasn't bootstrapped a
+  // user session yet — the gate is the env flag, not a JWT.
+  app.use(buildDevFhirTokenRoutes({ tokens: deps.tokenSource }));
 
   // Protected routes share a common middleware stack. Tracing runs FIRST
   // so the AsyncLocalStorage trace context is established before auth runs;

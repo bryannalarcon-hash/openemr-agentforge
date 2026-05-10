@@ -11,6 +11,7 @@
     "export-to-public": "next build && rm -rf ../public && mv out ../public"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.100.9",
     "next": "^16.2.6",
     "react": "19.0.0",
     "react-dom": "19.0.0"
