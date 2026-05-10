@@ -29,18 +29,35 @@
  * @package   ModernDashboard
  */
 
+/**
+ * SMART scopes for a *clinician*-facing dashboard. We use `user/*`
+ * scopes (not `patient/*`) because the SPA is built for a clinician
+ * looking across their patient panel — `patient/*` would constrain the
+ * token to a single patient context decided at OAuth time, breaking
+ * the cross-patient picker.
+ *
+ * OpenEMR's FHIR R4 server does not expose MedicationStatement (404
+ * from the capability statement) and rejects MedicationStatement
+ * scope variants as invalid_scope. The MedsCard projects active
+ * prescriptions off MedicationRequest instead.
+ *
+ * Granular `.rs` is SMART v2.2.0; older OpenEMR versions accept
+ * `.read`. We use `.read` here because OpenEMR 7.0.x's grant_type
+ * lookup table treats `.rs` as unknown for some resources (CareTeam,
+ * Encounter) — observed at registration time when patient/CareTeam.rs
+ * was rejected. `.read` is supported uniformly.
+ */
 const SCOPES = [
     'openid',
     'fhirUser',
     'offline_access',
-    'patient/Patient.rs',
-    'patient/AllergyIntolerance.rs',
-    'patient/Condition.rs',
-    'patient/MedicationStatement.rs',
-    'patient/MedicationRequest.rs',
-    'patient/CareTeam.rs',
-    'patient/Encounter.rs',
-    'patient/Observation.rs',
+    'user/Patient.read',
+    'user/AllergyIntolerance.read',
+    'user/Condition.read',
+    'user/MedicationRequest.read',
+    'user/CareTeam.read',
+    'user/Encounter.read',
+    'user/Observation.read',
 ];
 
 const REFRESH_LEAD_MS = 60_000;
@@ -55,44 +72,84 @@ interface OauthEndpoints {
     readonly aud: string;
 }
 
-/** Resolve OAuth endpoints from the running origin. */
+/**
+ * Resolve OAuth endpoints. OpenEMR's authorization server identifies
+ * itself by the `site_addr_oath` global — typically `https://<host>:9300`
+ * for local dev — so the `aud` claim and the authorize/token URLs MUST
+ * point at that origin even when the SPA itself is served from a
+ * different origin (`http://localhost:8300/.../public/`).
+ *
+ * `NEXT_PUBLIC_OAUTH_ORIGIN` lets a build pin the canonical OAuth
+ * origin explicitly. When unset, we fall back to the SPA's own origin
+ * (works for single-origin deploys where site_addr_oath was unified).
+ */
 function endpoints(): OauthEndpoints {
     if (typeof window === 'undefined') {
-        // Server-side render path. The static export does not actually
-        // execute server-side at runtime; this branch only keeps the
-        // module import-safe during `next build`.
         return {
             authorize: 'https://localhost/oauth2/default/authorize',
             token: 'https://localhost/oauth2/default/token',
             aud: 'https://localhost/apis/default/fhir',
         };
     }
-    const origin = window.location.origin;
+    const baked = process.env['NEXT_PUBLIC_OAUTH_ORIGIN'];
+    const origin = baked && baked.length > 0 ? baked : window.location.origin;
     return {
-        // Canonicalize aud — no trailing slash. OpenEMR's introspect
-        // rejects aud with a trailing slash mismatch.
         authorize: `${origin}/oauth2/default/authorize`,
         token: `${origin}/oauth2/default/token`,
         aud: `${origin}/apis/default/fhir`,
     };
 }
 
+const SPA_BASE_PATH = '/interface/modules/custom_modules/oe-module-modern-dashboard/public';
+
 /** Path under the SPA where the OAuth provider redirects after consent. */
 function redirectUri(): string {
     if (typeof window === 'undefined') return 'https://localhost/auth/callback/';
-    const basePath = '/interface/modules/custom_modules/oe-module-modern-dashboard/public';
-    return `${window.location.origin}${basePath}/auth/callback/`;
+    return `${window.location.origin}${SPA_BASE_PATH}/auth/callback/`;
+}
+
+/**
+ * Strip the basePath prefix from an absolute pathname so it can be
+ * passed to Next.js's `router.replace(...)`, which prepends basePath
+ * automatically. Stored on the round-trip through sessionStorage so
+ * the post-callback navigation lands on the route the user originally
+ * requested.
+ */
+function relativeToBasePath(pathAndSearch: string): string {
+    if (pathAndSearch.startsWith(SPA_BASE_PATH)) {
+        const rest = pathAndSearch.slice(SPA_BASE_PATH.length);
+        return rest.length > 0 && rest.startsWith('/') ? rest : '/' + rest;
+    }
+    return pathAndSearch;
 }
 
 function clientId(): string {
     const id = process.env['NEXT_PUBLIC_OAUTH_CLIENT_ID'];
     if (typeof id !== 'string' || id.length === 0) {
         throw new Error(
-            'NEXT_PUBLIC_OAUTH_CLIENT_ID not set. Register a public client at '
+            'NEXT_PUBLIC_OAUTH_CLIENT_ID not set. Register an OAuth client at '
                 + '/oauth2/default/registration and rebuild the SPA with the env var set.',
         );
     }
     return id;
+}
+
+/**
+ * Optional `client_secret` for OpenEMR clients registered with
+ * `token_endpoint_auth_method: client_secret_post`. OpenEMR's dynamic
+ * registration endpoint does not currently accept `none` as the auth
+ * method, so the modern-dashboard registration uses `client_secret_post`
+ * and ships the secret in the SPA bundle.
+ *
+ * The "secret" here is **not a security boundary**: PKCE (S256) is what
+ * proves the redemption right to the auth code. Treat it as a public
+ * client identifier the auth server happens to require. When OpenEMR
+ * adds `none` support, this can be deleted and the token POST simply
+ * drops the `client_secret` field.
+ */
+function clientSecret(): string | null {
+    const s = process.env['NEXT_PUBLIC_OAUTH_CLIENT_SECRET'];
+    return typeof s === 'string' && s.length > 0 ? s : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -165,10 +222,12 @@ export async function startLogin(returnTo?: string): Promise<void> {
 
     window.sessionStorage.setItem(STORAGE_KEY_VERIFIER, verifier);
     window.sessionStorage.setItem(STORAGE_KEY_STATE, state);
-    window.sessionStorage.setItem(
-        STORAGE_KEY_RETURN_TO,
-        returnTo ?? window.location.pathname + window.location.search,
-    );
+    // Store the post-callback navigation target *relative to the
+    // basePath* — Next.js's router.replace() in the callback prepends
+    // basePath itself, so a stored absolute pathname would
+    // double-prefix and 404.
+    const target = returnTo ?? (window.location.pathname + window.location.search);
+    window.sessionStorage.setItem(STORAGE_KEY_RETURN_TO, relativeToBasePath(target));
 
     const params = new URLSearchParams({
         response_type: 'code',
@@ -218,6 +277,8 @@ export async function completeLogin(): Promise<string> {
         client_id: clientId(),
         code_verifier: verifier,
     });
+    const secret = clientSecret();
+    if (secret !== null) body.set('client_secret', secret);
     const res = await fetch(ep.token, {
         method: 'POST',
         headers: {
@@ -272,6 +333,8 @@ async function refreshAccess(): Promise<CachedAccess> {
             refresh_token: refreshToken,
             client_id: clientId(),
         });
+        const secret = clientSecret();
+        if (secret !== null) body.set('client_secret', secret);
         const res = await fetch(ep.token, {
             method: 'POST',
             headers: {
@@ -337,4 +400,19 @@ export function logout(): void {
 export function _resetOauthForTests(): void {
     cached = null;
     inflightRefresh = null;
+}
+
+/**
+ * Test seam — return the cached access token (or null) so a smoke can
+ * use the same Bearer token the SPA is using when probing FHIR for
+ * ground-truth comparison. Read-only; does NOT mint new tokens.
+ *
+ * Exposed on `window.__mdashGetAccessToken` from the SpaTracerProvider
+ * mount (alongside `window.__spaTracerFlush`). The browser is the
+ * hostile party in this trust model — anything the SPA holds is
+ * already accessible to any code running in the same context, so
+ * publishing a getter changes nothing about the security boundary.
+ */
+export function _getCurrentTokenForTests(): string | null {
+    return cached?.accessToken ?? null;
 }

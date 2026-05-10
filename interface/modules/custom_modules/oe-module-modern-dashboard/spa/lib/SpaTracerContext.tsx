@@ -17,6 +17,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 
 import { buildSpaTracer, type SpaTracer } from './spa-trace';
+import { _getCurrentTokenForTests } from './oauth';
 
 const SpaTracerContext = createContext<SpaTracer | null>(null);
 
@@ -46,6 +47,11 @@ export function SpaTracerProvider(props: SpaTracerProviderProps) {
         if (typeof window !== 'undefined') {
             (window as unknown as { __spaTracerFlush?: () => Promise<void> }).__spaTracerFlush =
                 () => ref.current!.flush();
+            // Test seam — the trace-to-FHIR smoke reads the SPA's
+            // current OAuth access token to issue ground-truth FHIR
+            // calls without needing a separate test-side mint.
+            (window as unknown as { __mdashGetAccessToken?: () => string | null }).__mdashGetAccessToken =
+                _getCurrentTokenForTests;
         }
     }
     useEffect(() => {
