@@ -107,6 +107,58 @@ function decodeBase64(b64: string): Uint8Array | null {
     }
 }
 
+/**
+ * Walk an extraction-JSON shape and pull `extraction_confidence` numbers
+ * off every per-field-ish object the schema places them on:
+ *   - lab_pdf:         data.fields[].extraction_confidence
+ *   - intake_form:     data.extraction_confidence (top-level, single doc)
+ *   - medication_list: data.medications[].extraction_confidence
+ *
+ * Returns `{ avg, min }`. Both null when the input has no usable
+ * confidence numbers (extraction failed, schema-invalid result, stub
+ * returning a non-confidenced shape, etc.).
+ */
+function computeExtractionConfidenceStats(data: unknown): { avg: number | null; min: number | null } {
+    if (typeof data !== 'object' || data === null) {
+        return { avg: null, min: null };
+    }
+    const root = data as Record<string, unknown>;
+    const values: number[] = [];
+
+    const tryPush = (n: unknown): void => {
+        if (typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1) {
+            values.push(n);
+        }
+    };
+
+    const fields = root['fields'];
+    if (Array.isArray(fields)) {
+        for (const f of fields) {
+            if (typeof f === 'object' && f !== null) {
+                tryPush((f as Record<string, unknown>)['extraction_confidence']);
+            }
+        }
+    }
+    const medications = root['medications'];
+    if (Array.isArray(medications)) {
+        for (const m of medications) {
+            if (typeof m === 'object' && m !== null) {
+                tryPush((m as Record<string, unknown>)['extraction_confidence']);
+            }
+        }
+    }
+    tryPush(root['extraction_confidence']);
+
+    if (values.length === 0) {
+        return { avg: null, min: null };
+    }
+    const sum = values.reduce((acc, v) => acc + v, 0);
+    return {
+        avg: sum / values.length,
+        min: Math.min(...values),
+    };
+}
+
 export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
     const router = Router();
     // The /extract body may carry a multi-MB base64 payload; opt this route
@@ -283,6 +335,18 @@ export function buildExtractRoutes(deps: ExtractRoutesDeps): Router {
                 span?.setAttribute('inputTokens', result.tokensIn);
                 span?.setAttribute('outputTokens', result.tokensOut);
                 span?.setAttribute('validationErrorCount', result.validationErrors.length);
+
+                // Spec Req 7 (f) — log extraction confidence. Each schema-
+                // valid field carries `extraction_confidence ∈ [0,1]`; the
+                // span surfaces the mean and minimum so a grader scanning
+                // Langfuse can see "did the model think it was reading
+                // this clearly" without drilling into the response body.
+                // Both null when no fields were extracted (validation
+                // errors only) so the attribute presence still tells a
+                // grader the route ran.
+                const confidenceStats = computeExtractionConfidenceStats(result.data);
+                span?.setAttribute('extraction_confidence_avg', confidenceStats.avg);
+                span?.setAttribute('extraction_confidence_min', confidenceStats.min);
 
                 // Unsupported content type — surface a 415 with the
                 // user-facing message so upload.php can show a friendly

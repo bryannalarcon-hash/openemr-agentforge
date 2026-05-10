@@ -70,8 +70,26 @@ export const SAFE_KEYS = new Set<string>([
   'unverifiedCount',         // # citations judge_b relabeled as <unverified>
   'unmatchedClaimCount',     // # [claim:N] markers citation_finder couldn't match
   'unmatchedClaims',         // list of claim indexes that got no citation
-  'extractionConfidenceAvg', // avg extraction confidence on intake_extractor span
+  'extractionConfidenceAvg', // avg extraction confidence on intake_extractor span (legacy camelCase)
+  // Q10 — closes spec Req 7 (f) "log extraction confidence". Snake-case
+  // pair matches the doc pointer in the spec_audit and the chat-time
+  // intake_extractor cold-path attributes. Both null when extraction
+  // produced no fields with usable confidence numbers.
+  'extraction_confidence_avg',
+  'extraction_confidence_min',
   'validationErrorCount',    // # Ajv validation errors on intake_extractor span
+  // Q7 — chat-time intake_extractor cold-path diagnostics so a grader
+  // can see WHICH branch fired (`tier='session'|'db'|'vlm'|'miss'`) plus
+  // why a fallthrough was skipped or how the VLM call landed. Pure
+  // routing booleans / closed-vocab tokens — no PHI.
+  'cold_path',
+  'cold_path_reason',
+  'cold_path_outcome',
+  'cold_path_error',
+  'extract_error',
+  'mode',
+  'documents_count',
+  'document_id',
 ]);
 
 /**

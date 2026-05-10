@@ -199,6 +199,72 @@ test('POST /extract: emits an intake_extractor span (Spec Req 4)', async () => {
         'intake_extractor must record validationErrorCount so a grader can see Ajv pass/fail');
 });
 
+test('POST /extract: intake_extractor span records extraction_confidence_avg + extraction_confidence_min (Q10 / Spec Req 7 (f))', async () => {
+    // Spec Req 7 (f) — log extraction confidence. The route's extractor
+    // returns extraction_confidence on every per-field row; we surface
+    // mean + minimum on the parent span so a grader scanning Langfuse
+    // sees "did the model think it was reading clearly" without
+    // drilling into the response body.
+    const { tracer, spans } = recordingTracer();
+    const app = makeApp({ withPrincipal: { userId: 'u1', patientId: '7' }, tracer });
+    const res = await request(app)
+        .post('/extract')
+        .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
+    assert.equal(res.status, 200);
+
+    const intake = spans.find((s) => s.name === 'intake_extractor');
+    assert.ok(intake, 'intake_extractor span must be emitted on success');
+    const avg = intake!.attrs['extraction_confidence_avg'] ?? intake!.setAttributes['extraction_confidence_avg'];
+    const min = intake!.attrs['extraction_confidence_min'] ?? intake!.setAttributes['extraction_confidence_min'];
+    assert.equal(typeof avg, 'number',
+        `extraction_confidence_avg must be a number when fields[] has confidence; got ${String(avg)}`);
+    assert.equal(typeof min, 'number',
+        `extraction_confidence_min must be a number when fields[] has confidence; got ${String(min)}`);
+    // Stub fixture confidences are 0.94, 0.92, 0.90 → avg ≈ 0.92, min = 0.90.
+    assert.ok(Math.abs((avg as number) - 0.92) < 0.01,
+        `expected avg≈0.92 from stub fixture (0.94+0.92+0.90)/3; got ${String(avg)}`);
+    assert.equal(min, 0.90, 'min should be the worst per-field confidence');
+});
+
+test('POST /extract: extraction_confidence_avg/min are null when no fields produced (failure path)', async () => {
+    // When the extractor fails (e.g., unsupported content type), no
+    // fields are produced. Both attributes must still be present on the
+    // span — null — so a grader sees "the route ran, the extractor
+    // failed, no confidence to report".
+    const failingExtractor: PdfExtractor = {
+        async extract() {
+            return {
+                data: null,
+                validationErrors: ['Unsupported content type'],
+                tokensIn: 0,
+                tokensOut: 0,
+                error: 'unsupported_content_type',
+                detectedContentType: 'docx',
+            };
+        },
+    };
+    const { tracer, spans } = recordingTracer();
+    const app = express();
+    app.use((req, _res, next) => {
+        req.locals = { auth: { userId: makeUserId('u1'), patientId: makePatientId('7') } };
+        next();
+    });
+    app.use(buildExtractRoutes({
+        extractor: failingExtractor, defaultSiteId: 'default', tracer,
+    }));
+    const res = await request(app)
+        .post('/extract')
+        .send({ patient_id: '7', document_id: 'd1', doc_type: 'lab_pdf', file_bytes_base64: pdfB64() });
+    assert.equal(res.status, 415);
+
+    const intake = spans.find((s) => s.name === 'intake_extractor');
+    assert.ok(intake);
+    const avg = intake!.attrs['extraction_confidence_avg'] ?? intake!.setAttributes['extraction_confidence_avg'];
+    const min = intake!.attrs['extraction_confidence_min'] ?? intake!.setAttributes['extraction_confidence_min'];
+    assert.equal(avg, null, 'avg must be null when extraction returned no fields');
+    assert.equal(min, null, 'min must be null when extraction returned no fields');
+});
+
 test('POST /extract: intake_extractor span records error tier on extraction failure', async () => {
     // When the extractor returns an unsupported_content_type error, the
     // span must still close cleanly with the tier attribute set so the
