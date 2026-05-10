@@ -1,6 +1,10 @@
 # W2 Cost & Latency Report
 
-> **Companion:** [`W2_ARCHITECTURE.md`](./W2_ARCHITECTURE.md), [`week-1/COSTS.md`](./week-1/COSTS.md) (W1 baseline; archived).
+> **Companion:** [`W2_ARCHITECTURE.md`](./W2_ARCHITECTURE.md),
+> [`week-1/COSTS.md`](./week-1/COSTS.md) (W1 baseline; archived),
+> [`PATIENT_DASHBOARD_MIGRATION.md`](./PATIENT_DASHBOARD_MIGRATION.md)
+> (Q12 modern dashboard — §3.3 carries its Ask-Co-Pilot per-turn
+> row).
 > **Method note:** Wave 5 ships the gate that makes per-turn cost measurable
 > against fresh runs. Numbers below are projections from the W1 measured
 > baseline + the W2 surface-area additions; live measurements happen in
@@ -62,14 +66,16 @@ Two cost-discipline guardrails that are live on master:
    env, the header is silently ignored. Smoke-time cost is $0
    because of the stub; real-VLM smokes opt-in via
    `RUN_REAL_VLM_SMOKE=1`.
-2. **Eval gate runs against pre-recorded inline traces, not the live
-   agent.** `agent/tests/eval/gate/runner.ts` reads `trace` blocks
-   from each case JSON; CI cost per pipeline = $0. (The recorded-trace
-   tier on un-merged `feat/w2-tasks-1-5` adds five live-recorded
-   cases at ~$0.03 / re-record, opt-in via `npm run eval:record`.)
+2. **Eval gate runs against pre-recorded traces, not the live
+   agent.** `agent/tests/eval/gate/runner.ts` resolves each case's
+   `trace_ref` into `agent/tests/eval/traces/*.json`; CI cost per
+   pipeline = $0. The 5 recorded chat traces (Q6 Part B
+   `748bec736` unified ALL cases on `trace_ref`) cost ~$0.03 to
+   re-record via `npm run eval:record` against the live agent;
+   opt-in only — CI never re-records.
 
-Two production hardening guardrails that are NOT yet on master and
-land with `feat/w2-tasks-1-5` / `chore/t4-drain-mocks`:
+Two production hardening guardrails (now landed on `dev` /
+`master` `cafb6a5fb`):
 
 - `refuseProdWithTestOverride` startup check that fatal-exits when
   `AGENT_DEPLOYMENT=prod` and `EXTRACT_TEST_OVERRIDE=allow` are both

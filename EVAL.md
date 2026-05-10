@@ -13,6 +13,14 @@ found when we ran it, and what we'd add next.
 > below describes `dev` reality; `master` converged to the same sha
 > on 2026-05-10 (MR !5 + MR !7 promoted) so the historical "still
 > queued on un-merged branches" caveats no longer apply.
+>
+> **Companion docs:** [`W2_ARCHITECTURE.md`](./W2_ARCHITECTURE.md)
+> §4 (eval gate architecture), [`AUDIT.md`](./AUDIT.md) §3.4
+> (deployed-vs-planning topology), [`W2_COSTS.md`](./W2_COSTS.md)
+> §6 (cost-discipline guardrails the gate enforces),
+> [`PATIENT_DASHBOARD_MIGRATION.md`](./PATIENT_DASHBOARD_MIGRATION.md)
+> (Q12 — see "Modern Patient Dashboard test surface" section below
+> for the Vitest+RTL component tests + 9 Playwright smoke files).
 
 ## Status snapshot (dev `cafb6a5fb`, master converged)
 
