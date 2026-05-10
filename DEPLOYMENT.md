@@ -1,5 +1,21 @@
 # Deployment Guide — Railway (GitLab primary, GitHub mirror)
 
+> **Last verified against dev:** `cafb6a5fb` (master converged on
+> 2026-05-10 via MR !5 + MR !7).
+>
+> **🟡 Railway deployment is currently stopped (post-grading
+> teardown).** Project, service env vars, volumes, and deployment
+> history are all intact. To revive: run `deploymentRedeploy`
+> against the IDs in
+> [`memory-bank/activeContext.md`](./memory-bank/activeContext.md)
+> §"Deployment status", or do a fresh `railway up` for the
+> `agent` and `openemr` services from current `master`. Full
+> revival procedure in
+> [`memory-bank/deployment.md`](./memory-bank/deployment.md)
+> §"Recovery from de-deployed services" (and §8 for the Q12-era
+> agent re-onboarding runbook). Phrase: "currently stopped" — the
+> stack may revive any time the user re-runs the redeploy.
+
 Walkthrough for getting this OpenEMR fork onto a public Railway URL.
 
 **Goal at the end of this doc:** an empty (no demo data yet) OpenEMR instance running at `https://<your-service>.up.railway.app/`, with HTTPS, where you can log in as admin. Data migration is a separate follow-up step.
@@ -245,6 +261,103 @@ Then open it in a browser. You should see the OpenEMR login page over HTTPS. Log
 - **Add Redis plugin** (one click) — needed when we start the agent service.
 - **Add the agent service** — separate Node.js Dockerfile in a sibling folder, push, add as a third Railway service.
 - **Confirm the GitHub mirror has the deployed-link in its README** before final submission (the case study wants the deployed URL discoverable from the GitHub repo).
+
+---
+
+## Branch model — `dev` integration target, `master` release
+
+`dev` is the working integration target. Treat it as agents would
+otherwise treat `master`:
+
+- **All feature branches → MR → `dev`** (auto-merge on green pipeline).
+- **`master` is the release / case-study grading branch.** Promotion
+  is `dev → master` via a fast-forward MR; user-only action.
+- GitLab project-level setting **"Pipelines must succeed"** is ON, so
+  every MR (regardless of target) runs through typecheck + unit-tests
+  + eval-gate before it can merge.
+- Merge method is **fast-forward**.
+
+This was proven end-to-end in the Q12 cycle: MR !5 promoted Q12 work
+dev → master after pipeline #4530 returned green; MR !7 promoted the
+centralize-deploy work after pipeline #4540 returned green; the HARD
+GATE was demonstrated by MR !6 (`dev-regression` branch) where
+pipeline #4533 exited 1 at the eval-gate stage and
+`detailed_merge_status: ci_must_pass` blocked the merge.
+
+Mirror in [`memory-bank/activeContext.md`](./memory-bank/activeContext.md)
+§"Branch model" — the source of truth on day-to-day branch hygiene.
+
+---
+
+## Modern Patient Dashboard — build / serve
+
+Q12 (Modern Patient Dashboard, surprise challenge) ships the SPA
+under `interface/modules/custom_modules/oe-module-modern-dashboard/`.
+The SPA is **statically exported** to `public/` and served
+directly by OpenEMR Apache — there is **no Node runtime in
+production** for the dashboard.
+
+Build pipeline:
+
+```bash
+cd interface/modules/custom_modules/oe-module-modern-dashboard/spa
+npm install
+NEXT_PUBLIC_OAUTH_CLIENT_ID=<production-client-id> \
+NEXT_PUBLIC_OAUTH_CLIENT_SECRET=<production-client-secret> \
+NEXT_PUBLIC_AGENT_BASE_URL=https://<agent-railway-url> \
+  npm run build
+rm -rf ../public && mv out ../public
+git add ../public && git commit -m "chore: rebuild SPA"
+git push origin dev
+```
+
+Apache serves the resulting bundle at:
+
+```
+/interface/modules/custom_modules/oe-module-modern-dashboard/public/
+```
+
+The PHP module bootstrap at
+`oe-module-modern-dashboard/openemr.bootstrap.php` registers two
+event listeners: a top-menu entry under Miscellaneous, and a
+demographics-page button injection that deep-links straight to
+`/patient/?id=<fhir-uuid>` (the listener resolves OpenEMR `pid` →
+FHIR `Patient.id` via `patient_data.uuid` + `UuidRegistry::uuidToString()`).
+
+`deploy/install-local.sh` automates the full local provisioning:
+Step 6c patches `globals.site_addr_oath` to single-origin HTTP for
+loopback dev (avoids the self-signed `:9300` cert warning),
+Step 6c also backfills `system/CareTeam.read` on the existing
+system OAuth client, Step 6d registers a fresh `client_secret_post`
+public client at `/oauth2/default/registration` and admin-enables
+it, Step 8b builds the SPA with the resulting client_id/secret
+inlined and deploys to `public/`. Re-runs are idempotent —
+`deploy/.local-secrets.env` persists the OAuth client ID so the
+script reuses the same registration.
+
+For Railway production: see `memory-bank/deployment.md` §8 for the
+runbook (the env vars to set on each service, post-deploy SQL
+patches, and the SPA-rebuild step). Production should leave
+`globals.site_addr_oath` at the HTTPS public URL.
+
+---
+
+## See also
+
+- **`DEPLOY_DOCKER.md` §"Required env vars"** for the W2-era env
+  wiring you'll need on top of the W1 baseline below: `VOYAGE_API_KEY`
+  / `COHERE_API_KEY` for the RAG pipeline, `LANGFUSE_*` for
+  observability. The pgvector image substitution
+  (`pgvector/pgvector:pg16` in place of vanilla Postgres) is
+  documented in DEPLOY_DOCKER.md's "What gets brought up" service
+  table.
+- **`memory-bank/deployment.md` §8** for the full Railway-revival
+  runbook (the env vars to set per service, the post-deploy SQL
+  patches OpenEMR's volume needs, and the SPA-rebuild step). It
+  also covers the additional Q12-era variables: `MDASH_OAUTH_CLIENT_ID`
+  / `MDASH_OAUTH_CLIENT_SECRET` (persisted in
+  `deploy/.local-secrets.env` by `install-local.sh`),
+  `RAG_PG_URL`, and `RAG_INDEX_VERSION`.
 
 ---
 
