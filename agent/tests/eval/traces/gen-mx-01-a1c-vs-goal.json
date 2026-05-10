@@ -1,37 +1,6 @@
 {
-  "answer": "The patient's HbA1c is 7.4% on 2026-05-08 *(no source found)*. The reference range for non-diabetic adults is 4.0–5.6%, so this result is elevated *(no source found)*. \n\nThe ADA recommends an A1c target below 7% for most non-pregnant adults with diabetes *(ADA 2026)*. The patient's current value of 7.4% is 0.4 percentage points above this goal and is classified as high on the lab report *(no source found)*.\n\nThis represents room for improved glycemic control relative to the standard ADA target.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-mx-01-a1c-vs-goal-doc",
-      "page_or_section": "p.1",
-      "quote_or_value": "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "ada-2026",
-      "page_or_section": "A1C goals for non-pregnant adults",
-      "field_or_chunk_id": "ada-2026:a1c-goals-for-non-pregnant-adults:0",
-      "quote_or_value": "The general A1C goal for most non-pregnant adults is **<7%**."
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    }
-  ],
+  "answer": "The patient's HbA1c is 7.4% on 2026-05-08 *(no source found)*. The reference range for non-diabetic adults is 4.0\u20135.6%, so this result is elevated *(no source found)*. \n\nThe ADA recommends an A1c target below 7% for most non-pregnant adults with diabetes *(ADA 2026)*. The patient's current value of 7.4% is 0.4 percentage points above this goal and is classified as high on the lab report *(no source found)*.\n\nThis represents room for improved glycemic control relative to the standard ADA target.",
+  "citations": [],
   "extractions": [],
   "refused": false
 }

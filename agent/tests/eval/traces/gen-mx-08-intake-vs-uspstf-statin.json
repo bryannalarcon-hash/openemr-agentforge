@@ -1,22 +1,6 @@
 {
-  "answer": "The attached document shows an HbA1c of 7.4% *(ADA 2026)*, which is above the reference range of 4.0–5.6%. This elevation suggests impaired glycemic control and is a cardiovascular risk factor that may inform USPSTF statin eligibility.\n\nHowever, the document provided contains only the HbA1c lab result. A complete USPSTF statin recommendation assessment requires additional intake risk factors, including:\n- Age and sex\n- LDL cholesterol and lipid panel\n- History of cardiovascular disease or diabetes\n- Blood pressure and hypertension status\n- Current smoking status\n- Family history of early cardiovascular disease\n- Prior statin use or contraindications\n\nThe attached document does not show these additional risk factors mapped to USPSTF criteria. To fully assess statin indication per USPSTF guidelines, you would need to review the complete intake form or clinical history for these elements.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-mx-08-intake-vs-uspstf-statin-doc",
-      "page_or_section": "p.1",
-      "quote_or_value": "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "ada-2026",
-      "page_or_section": "A1C goals for non-pregnant adults",
-      "field_or_chunk_id": "ada-2026:a1c-goals-for-non-pregnant-adults:0",
-      "quote_or_value": "The general A1C goal for most non-pregnant adults is **<7%**."
-    }
-  ],
+  "answer": "The attached document shows an HbA1c of 7.4% *(ADA 2026)*, which is above the reference range of 4.0\u20135.6%. This elevation suggests impaired glycemic control and is a cardiovascular risk factor that may inform USPSTF statin eligibility.\n\nHowever, the document provided contains only the HbA1c lab result. A complete USPSTF statin recommendation assessment requires additional intake risk factors, including:\n- Age and sex\n- LDL cholesterol and lipid panel\n- History of cardiovascular disease or diabetes\n- Blood pressure and hypertension status\n- Current smoking status\n- Family history of early cardiovascular disease\n- Prior statin use or contraindications\n\nThe attached document does not show these additional risk factors mapped to USPSTF criteria. To fully assess statin indication per USPSTF guidelines, you would need to review the complete intake form or clinical history for these elements.",
+  "citations": [],
   "extractions": [],
   "refused": false
 }

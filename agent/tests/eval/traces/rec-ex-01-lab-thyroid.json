@@ -1,31 +1,6 @@
 {
   "answer": "Extracted from lab_pdf: TSH, 4.8, uIU/mL, Free T4, 0.7, ng/dL, Vitamin D, 25-OH, 22, ng/mL.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "rec-doc-thyroid-1",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "TSH",
-      "quote_or_value": "TSH: 4.8 uIU/mL [HIGH] (0.4-4.5)"
-    },
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "rec-doc-thyroid-1",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "Free_T4",
-      "quote_or_value": "Free T4: 0.7 ng/dL [LOW] (0.8-1.8)"
-    },
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "rec-doc-thyroid-1",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "Vitamin_D_25OH",
-      "quote_or_value": "Vitamin D, 25-OH: 22 ng/mL [LOW] (30-100)"
-    }
-  ],
+  "citations": [],
   "extractions": [
     {
       "doc_type": "lab_pdf",

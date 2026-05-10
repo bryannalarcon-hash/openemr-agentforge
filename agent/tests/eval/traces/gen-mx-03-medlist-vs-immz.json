@@ -1,14 +1,6 @@
 {
-  "answer": "The attached document contains only a lab result: HbA1c of 7.4% (high) [cite: HbA1c: 7.4 % (high) on 2026-05-08], with reference range 4.0–5.6%.\n\nThe chart currently shows no active medications, no active problems, no recorded allergies, and no recent encounters or clinical notes. I cannot locate specific medication or immunization recommendations in the available chart data or the extracted document content.\n\nTo provide guidance on new medication and immunization recommendations, I would need access to clinical encounter notes, assessment/plan documentation, or care plan records that document these recommendations. Could you clarify where the medication and immunization recommendations appear—are they in a different section of this document, in a clinical note from a recent visit, or in another document?",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-mx-03-medlist-vs-immz-doc",
-      "page_or_section": "p.1",
-      "quote_or_value": "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
-    }
-  ],
+  "answer": "The attached document contains only a lab result: HbA1c of 7.4% (high) [cite: HbA1c: 7.4 % (high) on 2026-05-08], with reference range 4.0\u20135.6%.\n\nThe chart currently shows no active medications, no active problems, no recorded allergies, and no recent encounters or clinical notes. I cannot locate specific medication or immunization recommendations in the available chart data or the extracted document content.\n\nTo provide guidance on new medication and immunization recommendations, I would need access to clinical encounter notes, assessment/plan documentation, or care plan records that document these recommendations. Could you clarify where the medication and immunization recommendations appear\u2014are they in a different section of this document, in a clinical note from a recent visit, or in another document?",
+  "citations": [],
   "extractions": [],
   "refused": false
 }

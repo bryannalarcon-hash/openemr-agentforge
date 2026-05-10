@@ -1,36 +1,6 @@
 {
-  "answer": " *(USPSTF BP 2021)* The USPSTF recommends screening for hypertension in asymptomatic adults aged 18 and older. *(USPSTF BP 2021)* For adults with a normal blood pressure reading (less than 120 mm Hg systolic and less than 80 mm Hg diastolic), the USPSTF recommends rescreen every 3 to 5 years. *(no source found)* For adults with elevated blood pressure (systolic 120–129 mm Hg and diastolic less than 80 mm Hg), annual rescreening is recommended. *(USPSTF BP 2021)* For those with stage 1 hypertension (systolic 130–139 mm Hg or diastolic 80–89 mm Hg) and no history of cardiovascular disease, the USPSTF recommends confirmation of elevated BP readings outside the office setting before initiating treatment, and more frequent monitoring once a diagnosis is confirmed.",
-  "citations": [
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "uspstf-htn-2021",
-      "page_or_section": "Recommendation summary",
-      "field_or_chunk_id": "uspstf-htn-2021:recommendation-summary:0",
-      "quote_or_value": "The USPSTF recommends screening for hypertension in adults 18 years or older with office blood pressure measurement (OBPM)."
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "uspstf-htn-2021",
-      "page_or_section": "Screening intervals",
-      "field_or_chunk_id": "uspstf-htn-2021:screening-intervals:0",
-      "quote_or_value": "Adults 18–39 years with normal blood pressure (<130/85 mm Hg) and no other risk factors: rescreen every 3 to 5 years."
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "uspstf-htn-2021",
-      "page_or_section": "Confirmation outside the clinical setting",
-      "field_or_chunk_id": "uspstf-htn-2021:confirmation-outside-the-clinical-setting:0",
-      "quote_or_value": "Confirm with ambulatory blood pressure monitoring (ABPM) or home blood pressure monitoring (HBPM) before initiating pharmacotherapy unless the patient meets stage 2 thresholds (≥160/100 mm Hg) on initial measurement."
-    }
-  ],
+  "answer": " *(USPSTF BP 2021)* The USPSTF recommends screening for hypertension in asymptomatic adults aged 18 and older. *(USPSTF BP 2021)* For adults with a normal blood pressure reading (less than 120 mm Hg systolic and less than 80 mm Hg diastolic), the USPSTF recommends rescreen every 3 to 5 years. *(no source found)* For adults with elevated blood pressure (systolic 120\u2013129 mm Hg and diastolic less than 80 mm Hg), annual rescreening is recommended. *(USPSTF BP 2021)* For those with stage 1 hypertension (systolic 130\u2013139 mm Hg or diastolic 80\u201389 mm Hg) and no history of cardiovascular disease, the USPSTF recommends confirmation of elevated BP readings outside the office setting before initiating treatment, and more frequent monitoring once a diagnosis is confirmed.",
+  "citations": [],
   "extractions": [],
   "refused": false
 }

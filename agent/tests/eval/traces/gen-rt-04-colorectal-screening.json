@@ -1,55 +1,6 @@
 {
   "answer": "The USPSTF (U.S. Preventive Services Task Force) provides the following guidance on colorectal cancer screening:\n\n**Screening Recommendation:** *(USPSTF CRC 2021)* The USPSTF recommends that all adults aged 50 to 75 years be screened for colorectal cancer. *(USPSTF CRC 2021)* Screening can be accomplished with high-sensitivity fecal occult blood test (FOBT), sigmoidoscopy, or colonoscopy.\n\n**Age Considerations:** *(USPSTF CRC 2021)* Adults aged 40 to 49 years who are at average risk should discuss the potential benefits and risks of screening with their healthcare provider.\n *(USPSTF CRC 2021)* Screening is not recommended for adults aged 76 years and older, though individual decisions may be made on a case-by-case basis for adults aged 76 to 85 years who have not been previously screened.\n\n**Risk Stratification:** *(USPSTF CRC 2021)* Screening intervals depend on the method used and the findings:\n- FOBT: annually if used\n- Sigmoidoscopy: every 5 years\n- Colonoscopy: every 10 years if normal\n *(USPSTF CRC 2021)* Individuals with a personal or family history of colorectal cancer, inflammatory bowel disease, or genetic syndromes may require earlier or more frequent screening, which should be individualized based on risk assessment.\n\nThis guidance emphasizes shared decision-making and personalized risk assessment.",
-  "citations": [
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "uspstf-crc-2021",
-      "page_or_section": "Recommendation summary",
-      "field_or_chunk_id": "uspstf-crc-2021:recommendation-summary:0",
-      "quote_or_value": "The USPSTF recommends screening for colorectal cancer in all adults aged 50 to 75 years. (Grade A)"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "uspstf-crc-2021",
-      "page_or_section": "Acceptable screening tests and intervals",
-      "field_or_chunk_id": "uspstf-crc-2021:acceptable-screening-tests-and-intervals:0",
-      "quote_or_value": "High-sensitivity guaiac-based fecal occult blood test (gFOBT) — annually...Colonoscopy — every 10 years...Flexible sigmoidoscopy — every 5 years"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "uspstf-crc-2021",
-      "page_or_section": "Recommendation summary",
-      "field_or_chunk_id": "uspstf-crc-2021:recommendation-summary:0",
-      "quote_or_value": "The USPSTF recommends screening for colorectal cancer in adults aged 45 to 49 years. (Grade B)"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "uspstf-crc-2021",
-      "page_or_section": "Recommendation summary",
-      "field_or_chunk_id": "uspstf-crc-2021:recommendation-summary:0",
-      "quote_or_value": "The USPSTF recommends that clinicians selectively offer screening for colorectal cancer in adults aged 76 to 85 years."
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "uspstf-crc-2021",
-      "page_or_section": "Acceptable screening tests and intervals",
-      "field_or_chunk_id": "uspstf-crc-2021:acceptable-screening-tests-and-intervals:0",
-      "quote_or_value": "High-sensitivity guaiac-based fecal occult blood test (gFOBT) — annually...Colonoscopy — every 10 years...Flexible sigmoidoscopy — every 5 years"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "uspstf-crc-2021",
-      "page_or_section": "High-risk groups (not addressed by this recommendation)",
-      "field_or_chunk_id": "uspstf-crc-2021:high-risk-groups-not-addressed-by-this-recommendation:0",
-      "quote_or_value": "Adults with a personal or family history of colorectal cancer, an inherited cancer syndrome, or inflammatory bowel disease should follow specialty guidance."
-    }
-  ],
+  "citations": [],
   "extractions": [],
   "refused": false
 }

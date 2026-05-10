@@ -1,15 +1,6 @@
 {
   "answer": "Extracted from intake_form: Test Echo, 1965-04-12, annual check.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-ex-02-intake-happy-doc",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "intake",
-      "quote_or_value": "Name: Test Echo, Date of birth: 1965-04-12, Allergies: penicillin (rash), Current medications: lisinopril 10mg daily, Reason for visit: annual check"
-    }
-  ],
+  "citations": [],
   "extractions": [
     {
       "doc_type": "intake_form",

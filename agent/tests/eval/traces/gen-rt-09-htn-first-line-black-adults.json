@@ -1,22 +1,6 @@
 {
   "answer": "The 2017 ACC/AHA Blood Pressure Guidelines recommend that Black adults (with or without chronic kidney disease) be treated with an initial antihypertensive from the class of thiazide diuretics or calcium channel blockers *(no source found)*. These two drug classes are preferred as first-line agents in this population. ACE inhibitors and angiotensin receptor blockers are considered second-line options for Black adults without chronic kidney disease but are recommended as first-line agents for those with chronic kidney disease *(no source found)*. This recommendation reflects evidence that Black adults have different pharmacodynamic responses to certain antihypertensive drug classes compared to other racial groups, and that thiazides and calcium channel blockers demonstrate superior efficacy in reducing cardiovascular outcomes in this population *(no source found)*.",
-  "citations": [
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    }
-  ],
+  "citations": [],
   "extractions": [],
   "refused": false
 }

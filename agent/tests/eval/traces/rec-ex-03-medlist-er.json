@@ -1,31 +1,6 @@
 {
   "answer": "Extracted from medication_list: Amoxicillin, Ondansetron, Acetaminophen.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "rec-doc-medlist-1",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "medication_1",
-      "quote_or_value": "Amoxicillin 500 mg PO q8h x 7 days"
-    },
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "rec-doc-medlist-1",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "medication_2",
-      "quote_or_value": "Ondansetron 4 mg PO q8h prn nausea"
-    },
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "rec-doc-medlist-1",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "medication_3",
-      "quote_or_value": "Acetaminophen 650 mg PO q6h prn pain (max 3g/day)"
-    }
-  ],
+  "citations": [],
   "extractions": [
     {
       "doc_type": "medication_list",

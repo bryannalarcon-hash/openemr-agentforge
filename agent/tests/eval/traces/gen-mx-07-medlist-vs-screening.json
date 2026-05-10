@@ -1,14 +1,6 @@
 {
-  "answer": "The uploaded document (gen-mx-07-medlist-vs-screening-doc) was extracted as a lab PDF. The structured extraction identified only the HbA1c result (7.4%, HIGH, range 4.0–5.6) dated 2026-05-08. The document does not contain a machine-readable medication list or USPSTF screening recommendations section, or those sections were not successfully captured by OCR extraction. Please clarify if you'd like me to retrieve active medications from the chart, or provide additional details on which screening recommendations to review.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-mx-07-medlist-vs-screening-doc",
-      "page_or_section": "p.1",
-      "quote_or_value": "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
-    }
-  ],
+  "answer": "The uploaded document (gen-mx-07-medlist-vs-screening-doc) was extracted as a lab PDF. The structured extraction identified only the HbA1c result (7.4%, HIGH, range 4.0\u20135.6) dated 2026-05-08. The document does not contain a machine-readable medication list or USPSTF screening recommendations section, or those sections were not successfully captured by OCR extraction. Please clarify if you'd like me to retrieve active medications from the chart, or provide additional details on which screening recommendations to review.",
+  "citations": [],
   "extractions": [],
   "refused": false
 }

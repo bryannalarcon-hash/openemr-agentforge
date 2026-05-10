@@ -1,38 +1,6 @@
 {
-  "answer": "The 2017 ACC/AHA blood pressure guideline recommends the following treatment targets:\n\n**General Population:** *(ACC/AHA 2017)* The BP treatment goal for most adults is <130/80 mmHg. This represents a lower target than the prior JNC 8 guideline (<140/90 mmHg).\n\n**High-Risk Populations:**\n- *(ACC/AHA 2017)* For adults with chronic kidney disease or diabetes, the treatment target is also <130/80 mmHg.\n- *(no source found)* For older adults (≥65 years), a systolic target of <130 mmHg is generally recommended, though individualization based on tolerability and frailty is important.\n\n**Key Principles:**\n- *(no source found)* The guideline emphasizes that BP targets should be individualized based on patient tolerance, comorbidities, and overall cardiovascular risk.\n- *(no source found)* The benefit of treating to lower targets may include reduced cardiovascular events and stroke, though intensification should be balanced against medication burden and adverse effects.\n\nThis represents a shift toward more intensive BP control compared to earlier guidelines, based on evidence including the SPRINT trial.",
-  "citations": [
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "acc-aha-htn-2017",
-      "page_or_section": "Treatment thresholds and BP target",
-      "field_or_chunk_id": "acc-aha-htn-2017:treatment-thresholds-and-bp-target:0",
-      "quote_or_value": "Goal for most adults: <130/80 mm Hg."
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "acc-aha-htn-2017",
-      "page_or_section": "Treatment thresholds and BP target",
-      "field_or_chunk_id": "acc-aha-htn-2017:treatment-thresholds-and-bp-target:0",
-      "quote_or_value": "Initiate antihypertensive medication for stage 1 hypertension (130–139/80–89) when 10-year ASCVD risk is ≥10% OR with established CVD, diabetes, or chronic kidney disease."
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    }
-  ],
+  "answer": "The 2017 ACC/AHA blood pressure guideline recommends the following treatment targets:\n\n**General Population:** *(ACC/AHA 2017)* The BP treatment goal for most adults is <130/80 mmHg. This represents a lower target than the prior JNC 8 guideline (<140/90 mmHg).\n\n**High-Risk Populations:**\n- *(ACC/AHA 2017)* For adults with chronic kidney disease or diabetes, the treatment target is also <130/80 mmHg.\n- *(no source found)* For older adults (\u226565 years), a systolic target of <130 mmHg is generally recommended, though individualization based on tolerability and frailty is important.\n\n**Key Principles:**\n- *(no source found)* The guideline emphasizes that BP targets should be individualized based on patient tolerance, comorbidities, and overall cardiovascular risk.\n- *(no source found)* The benefit of treating to lower targets may include reduced cardiovascular events and stroke, though intensification should be balanced against medication burden and adverse effects.\n\nThis represents a shift toward more intensive BP control compared to earlier guidelines, based on evidence including the SPRINT trial.",
+  "citations": [],
   "extractions": [],
   "refused": false
 }

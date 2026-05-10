@@ -1,25 +1,6 @@
 {
-  "answer": "**Lab Result:**\nThe document shows an HbA1c measurement of 7.4% *(no source found)* collected on 2026-05-08, which is above the reference range of 4.0–5.6% *(no source found)*. This represents elevated glycemic control.\n\n**Immunization Recommendation:**\nThe document title references immunization information (\"lab-vs-immz-doc\"), but the extracted content contains only the HbA1c lab result. No immunization recommendations or vaccine data appear in the document extraction. You may wish to review the document directly to confirm whether immunization guidance was included in a section not captured by the automated extraction.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-mx-10-lab-vs-immz-doc",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "HbA1c",
-      "quote_or_value": "HbA1c: 7.4 % [HIGH] (4.0-5.6)"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "unsourced"
-    }
-  ],
+  "answer": "**Lab Result:**\nThe document shows an HbA1c measurement of 7.4% *(no source found)* collected on 2026-05-08, which is above the reference range of 4.0\u20135.6% *(no source found)*. This represents elevated glycemic control.\n\n**Immunization Recommendation:**\nThe document title references immunization information (\"lab-vs-immz-doc\"), but the extracted content contains only the HbA1c lab result. No immunization recommendations or vaccine data appear in the document extraction. You may wish to review the document directly to confirm whether immunization guidance was included in a section not captured by the automated extraction.",
+  "citations": [],
   "extractions": [],
   "refused": false
 }

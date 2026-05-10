@@ -1,22 +1,6 @@
 {
-  "answer": "## HbA1c Trend and ADA Goal Comparison\n\n**Current Value (from attached document):**\nThe most recent HbA1c is 7.4% (flagged as high) measured on 2026-05-08.\n\n**ADA Recommendations:** *(ADA 2026)* The American Diabetes Association recommends an HbA1c target of less than 7% for most non-pregnant adults with diabetes. For older adults or those with significant comorbidities or hypoglycemia unawareness, less stringent targets (up to 8%) may be individualized based on clinical context.\n\n**Current Status:**\nYour patient's HbA1c of 7.4% is above the standard ADA target of <7%. The value is 0.4 percentage points above the recommended threshold.\n\n**Chart History:**\nThe structured FHIR chart contains no prior A1C measurements, so I cannot present a longitudinal trend from the EHR. You have only this single recent result (7.4% on 2026-05-08) documented in the system. If earlier A1C values exist in the attached document or elsewhere outside the current bundle, those would be needed to assess whether HbA1c has been rising, stable, or falling over time.\n\n**Next Steps for Interpretation:**\n- If you have prior A1C results from weeks or months earlier, a trend line would clarify whether glycemic control is improving, stable, or deteriorating.\n- The clinical significance of being 0.4% above goal depends on the patient's individual targets (e.g., older/frail patients may accept higher targets), duration of diabetes, hypoglycemia risk, and other comorbidities — those clinical decisions remain with you.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-mx-09-lab-trend-vs-ada-doc",
-      "page_or_section": "lab_pdf",
-      "quote_or_value": "HbA1c: 7.4 % (high) on 2026-05-08"
-    },
-    {
-      "source_type": "guideline",
-      "resourceType": "Guideline",
-      "resourceId": "ada-2026",
-      "page_or_section": "A1C goals for non-pregnant adults",
-      "field_or_chunk_id": "ada-2026:a1c-goals-for-non-pregnant-adults:0",
-      "quote_or_value": "The general A1C goal for most non-pregnant adults is **<7%**."
-    }
-  ],
+  "answer": "## HbA1c Trend and ADA Goal Comparison\n\n**Current Value (from attached document):**\nThe most recent HbA1c is 7.4% (flagged as high) measured on 2026-05-08.\n\n**ADA Recommendations:** *(ADA 2026)* The American Diabetes Association recommends an HbA1c target of less than 7% for most non-pregnant adults with diabetes. For older adults or those with significant comorbidities or hypoglycemia unawareness, less stringent targets (up to 8%) may be individualized based on clinical context.\n\n**Current Status:**\nYour patient's HbA1c of 7.4% is above the standard ADA target of <7%. The value is 0.4 percentage points above the recommended threshold.\n\n**Chart History:**\nThe structured FHIR chart contains no prior A1C measurements, so I cannot present a longitudinal trend from the EHR. You have only this single recent result (7.4% on 2026-05-08) documented in the system. If earlier A1C values exist in the attached document or elsewhere outside the current bundle, those would be needed to assess whether HbA1c has been rising, stable, or falling over time.\n\n**Next Steps for Interpretation:**\n- If you have prior A1C results from weeks or months earlier, a trend line would clarify whether glycemic control is improving, stable, or deteriorating.\n- The clinical significance of being 0.4% above goal depends on the patient's individual targets (e.g., older/frail patients may accept higher targets), duration of diabetes, hypoglycemia risk, and other comorbidities \u2014 those clinical decisions remain with you.",
+  "citations": [],
   "extractions": [],
   "refused": false
 }

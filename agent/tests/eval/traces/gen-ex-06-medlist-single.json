@@ -1,31 +1,6 @@
 {
   "answer": "Extracted from medication_list: Lisinopril, Metformin, Atorvastatin.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-ex-06-medlist-single-doc",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "medication_1",
-      "quote_or_value": "Lisinopril 10 mg PO daily"
-    },
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-ex-06-medlist-single-doc",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "medication_2",
-      "quote_or_value": "Metformin 500 mg PO BID"
-    },
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "gen-ex-06-medlist-single-doc",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "medication_3",
-      "quote_or_value": "Atorvastatin 20 mg PO QHS"
-    }
-  ],
+  "citations": [],
   "extractions": [
     {
       "doc_type": "medication_list",

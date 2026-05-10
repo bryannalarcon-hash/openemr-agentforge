@@ -1,15 +1,6 @@
 {
   "answer": "Extracted from intake_form: Elena Vasquez, 1968-03-04, persistent fatigue and increased thirst for the past 3 weeks.",
-  "citations": [
-    {
-      "source_type": "document",
-      "resourceType": "DocumentReference",
-      "resourceId": "rec-doc-intake-1",
-      "page_or_section": "p.1",
-      "field_or_chunk_id": "intake",
-      "quote_or_value": "Name: Elena Vasquez; Date of Birth: 1968-03-04; Sex: female; Chief concern: persistent fatigue and increased thirst for the past 3 weeks; Current medications: Metformin 500 mg twice daily, Lisinopril 10 mg daily; Allergies: Penicillin (hives, moderate); Family history: Mother type 2 diabetes; Father hypertension"
-    }
-  ],
+  "citations": [],
   "extractions": [
     {
       "doc_type": "intake_form",
