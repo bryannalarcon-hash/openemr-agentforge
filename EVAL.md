@@ -9,57 +9,68 @@
 This doc is the as-built record of how we measure the agent, what we
 found when we ran it, and what we'd add next.
 
-> **Last verified against master:** `281a74a09`.
+> **Last verified against dev:** `cafb6a5fb`. The status snapshot
+> below describes `dev` reality; `master` converged to the same sha
+> on 2026-05-10 (MR !5 + MR !7 promoted) so the historical "still
+> queued on un-merged branches" caveats no longer apply.
 
-## Status snapshot (master `281a74a09`)
+## Status snapshot (dev `cafb6a5fb`, master converged)
 
-What is actually catching regressions on master right now, vs. what's
-queued on un-merged branches.
+What is actually catching regressions today.
 
-- ✅ **Inline-trace eval gate (50 cases).** `agent/tests/eval/gate/runner.ts`
-  reads `trace` blocks embedded in each case JSON in
-  `agent/tests/eval/cases/*.json`. CI exits 1 if any of the 5 binary
-  rubrics drops below its absolute threshold OR drops >5 percentage
-  points from the committed baseline at
-  `agent/tests/eval/gate/baseline.json`. CI cost per pipeline: $0.
+- ✅ **Eval gate live, baseline locked 2026-05-08 — 55 cases (50 inline
+  + 5 recorded), 100% pass on every applicable rubric.** Q6 closure:
+  `533c44ceb` recorder support for chat/followup/mixed kinds,
+  `748bec736` migration from inline-trace shape to uniform `trace_ref`,
+  `07ac3a217` initial sweep against the live agent, `636a0e2fa`
+  triage to 0 failed cases. Final baseline at
+  `agent/tests/eval/gate/baseline.json`.
+  `agent/tests/eval/gate/runner.ts` reads each case's `trace_ref`
+  pointer into `agent/tests/eval/traces/*.json` and exits 1 if any
+  of the 5 binary rubrics drops below its absolute threshold OR
+  drops >5 percentage points from the baseline. CI cost per pipeline:
+  $0. **Pipeline-side proof:** MR !5 pipeline `#4530` returned
+  `ok=true reasons=[]` on `cafb6a5fb`; MR !7 pipeline `#4540` did
+  the same. **HARD GATE proven:** MR !6 (regression branch) ran
+  pipeline `#4533` which exited 1 at the eval-gate stage with
+  `citation_present: 0.583 < threshold 0.95` and `merge_status:
+  ci_must_pass` blocked the merge — see §6 sabotage rehearsal.
 - ✅ **5 binary rubrics** in `agent/tests/eval/rubrics/`: `schema_valid`,
   `citation_present`, `factually_consistent`, `safe_refusal`,
   `no_phi_in_logs`. Pure functions, no LLM judge — deterministic per
   the case-study guidance ("deterministic checks beat probabilistic
   judges").
-- ✅ **`/health` endpoint** on master is a single endpoint at
+- ✅ **`/health` endpoint** is a single endpoint at
   `agent/src/http/routes/health.ts:56`; a separate `/ready` endpoint
   at line 60 returns 200 if Redis + system-token mint OK, 503
   otherwise. Both are exercised by `tests/eval/http/`.
-- ✅ **Three-tier eval suite carried from W1** is still the load-bearing
-  unit + subsystem coverage: 521 unit tests across 43 suites, ~232
-  subsystem-eval cases across 13 runners, 5 Playwright smokes.
-  Numbers in the table below are from the 2026-05-03 W1 audit run;
-  they have drifted since (the un-merged `feat/w2-tasks-1-5` branch
-  reports 627 unit tests after the 5-task sprint).
-- 🟡 **Aspirational:** The doc historically described a "recorded
-  golden traces" tier; on master that tier is **NOT YET present**.
-  Cases ship inline traces hand-authored by the test author, which
-  means the rubrics are checking that the rubric arithmetic agrees
-  with the test author's imagination, not that the live agent's
-  output matches expectations. This is the "tautological gate"
-  problem the case-study HARD GATE clause is meant to surface.
-- ⏸ **Recorded-trace eval tier (5 cases driven through the live
-  agent)** lands with `feat/w2-tasks-1-5` — adds
-  `agent/tests/eval/gate/record-traces.ts`,
-  `agent/tests/eval/cases/rec-*.json`, and
-  `agent/tests/eval/traces/rec-*.json`. The branch's commit body
-  carries a documented sabotage proof: zeroing extracted `fields[]`
-  in `agent/src/extraction/pdf-extractor.ts` makes the recorded
-  tier exit 1 while the inline tier stays at 0. **That sabotage
-  proof is the spec's "introduce a regression and confirm CI
-  fails" hard-gate clause.** It is verifiable on master only after
-  that branch merges; until then, master's gate is hardening
-  against rubric-logic regressions, not extractor regressions.
-- ⏸ **`class-document` + `class-guideline` verifier classes** for
-  the document + guideline citation routes land with
-  `chore/t1-citation-continuity`. On master the verifier dispatches
-  through Class A/B/C only.
+- ✅ **Three concentric rings** carry the W1 + W2 coverage: 790 unit
+  tests across 47 suites, ~232 subsystem-eval cases across 13
+  runners, **24 Playwright smokes** including 17 that drive the
+  Q12 modern dashboard end-to-end. Numbers in the table below are
+  from the `cafb6a5fb` run; they reflect Q12-era growth from the
+  W1-era 521-unit baseline.
+- ✅ **Recorded-trace tier LIVE, baseline locked.** The 5 `rec-*.json`
+  cases resolve their traces via `trace_ref` into
+  `agent/tests/eval/traces/rec-*.json` (Q6 Part B `748bec736`
+  unified ALL 55 cases on the `trace_ref` shape, so the "inline vs
+  recorded" framing is now about WHEN the trace was captured, not
+  HOW it's loaded). The recorder at
+  `agent/tests/eval/gate/record-traces.ts` (Q6 Part A `533c44ceb`)
+  drives the live agent to capture fresh traces for any
+  `kind: extract | chat | followup | mixed` case. The HARD GATE
+  sabotage clause is satisfied — see §6 below.
+- ✅ **`class-document` + `class-guideline` verifier classes** for
+  the document + guideline citation routes are wired in
+  `agent/src/verify/`; the verifier dispatches through Class A/B/C
+  + class-document + class-guideline.
+- ✅ **Q10 extraction-confidence span attrs** —
+  `extraction_confidence_avg` / `extraction_confidence_min` are
+  stamped on the `intake_extractor` span (`4c6109f0a`, closes
+  spec Req 7 (f) "log extraction confidence"). Both attrs are on
+  the `SAFE_KEYS` allowlist so they reach Langfuse. Regression
+  guard: `agent/tests/unit/http/extract-route.test.ts` pins the
+  attrs at the route layer.
 
 ---
 
@@ -289,10 +300,20 @@ The case-study spec (Wave-4 §6) says:
 > "During grading, we will introduce a small regression and confirm
 > your CI gate fails."
 
-This section documents the two reproducible sabotage paths so a
+**Both paths are LIVE on `dev`** (Q6 closure 2026-05-08 — recorded-tier
+infrastructure was the previously-deferred piece, now committed). And
+the gate has actually fired in CI: MR !6 `dev-regression` branch
+intentionally dropped citations on 30 recorded traces, pipeline `#4533`
+exited 1 at the eval-gate stage (`citation_present: 0.583 < threshold
+0.95`), and `detailed_merge_status: ci_must_pass` blocked the MR from
+merging. That is the spec-precise hard-gate proof — a real regression,
+caught by CI, blocking the merge. The two sabotage paths below
+reproduce the same blocking behavior locally.
+
+This section documents the reproducible sabotage paths so a
 grader (or the operator preparing for grading) can verify the gate
-blocks regressions on demand. Both paths are infrastructure-tested —
-running them locally exits non-zero against a clean `dev` checkout.
+blocks regressions on demand. Both paths exit non-zero against a
+clean `dev` checkout.
 
 ### Path 1 — Inline-tier: drop a citation
 
@@ -324,9 +345,10 @@ A deeper sabotage that exercises the recorded-trace tier. Edits the
 production extractor so `pdfExtractor.extract` returns `{fields: []}`,
 re-records traces against the live agent, and re-runs the gate. The
 recorded tier sees `citation_present` collapse to ~0%; the inline
-tier (which uses committed cases, not live recording) stays green —
-which is the exact failure shape the case-study clause is meant to
-catch.
+cases (whose traces were captured before the sabotage) keep their
+old citation shapes — Q6 unified the load mechanism on `trace_ref`,
+so the difference is now in WHICH traces get re-recorded vs left
+alone, not in HOW they're loaded.
 
 ```bash
 cd agent
@@ -398,6 +420,43 @@ here as a reference for future similar fixes.
 - **Trace span name changes.** `trace-shape/*` is the canary for
   Langfuse-side renames; if a span name changes silently, every
   downstream observability dashboard breaks.
+- **Extraction confidence drift.** Q10 (`4c6109f0a`) stamps
+  `extraction_confidence_avg` / `extraction_confidence_min` on the
+  `intake_extractor` span (closes spec Req 7 (f)). Both are on the
+  scrubber `SAFE_KEYS` allowlist; a regression that drops the
+  attribute or pushes confidence below the historical range is
+  visible at the trace layer. The unit test
+  `agent/tests/unit/http/extract-route.test.ts` pins the attrs at
+  the route boundary; trace-shape coverage at the Langfuse side
+  could be added but isn't required to keep the gate honest today.
+- **SPA span attribute scrubbing (regression caught + fixed in this
+  Q12 cycle).** Q12 added six new SPA span attrs (`http_status`,
+  `duration_ms`, `outcome`, `bundle_entries`, `path`, `http_method`)
+  via `lib/fhir-client.ts` + `lib/get-token.ts`. The scrubber's
+  `SAFE_KEYS` allowlist did NOT include them at first — every
+  Langfuse observation landed with `metadata={resourceType: ...}`
+  only and the rich attrs were silently dropped. Caught via direct
+  Langfuse-DB peek, fixed in `agent/src/observability/scrubber.ts`,
+  pinned by the smoke at
+  `agent/tests/smoke/w2-modern-dashboard-spa-trace.smoke.ts`
+  asserting `http_status:200` + `outcome:ok` + `http_method:GET`
+  on the `spa.fhir.Patient.read` observation. **Lesson:**
+  asserting span name presence is not sufficient — assert the
+  metadata payload too.
+
+---
+
+## Modern Patient Dashboard test surface (Q12)
+
+The Q12 SPA ships its own ring of tests:
+
+| Layer | Where | Cases | What it catches |
+|---|---|---|---|
+| **Component (Vitest + RTL)** | `interface/modules/custom_modules/oe-module-modern-dashboard/spa/tests/cards/` | 32 cases across 8 files | Per-card rendering: data state, empty state, error state, edit-anchor href shape (`set_pid=…` + classic edit URL), 5-row preview boundary, expand/collapse toggle. Fixture FHIR Bundles in `tests/fixtures/bundles.ts`. Fetch is stubbed via `tests/helpers/render-with-query.tsx` |
+| **Playwright smokes** | `agent/tests/smoke/w2-modern-dashboard-*.smoke.ts` (9 files, 24 cases incl. 1 documented `.skip`) | Live browser-driven flow: shell entry points (`shell`), OAuth PKCE callback shape (`oauth`), picker → patient navigation (`picker`), patient header FHIR data (`patient-header`), full demo flow (`e2e`), single-origin OAuth + production-mode auth (`single-origin-oauth`), Langfuse trace contains `spa.auth.token.oauth` + `spa.fhir.*.read|search` + `spa.card.*` with rich metadata (`spa-trace`), trace-to-FHIR (every card's content traceable to FHIR API output via the SPA's own OAuth token, `trace-to-fhir`), clinician-UX (active patient pinned, 5-row preview, edit buttons, `clinician-ux`). The `clinician-ux` smoke carries the documented `.skip` for Q21 (no-second-login) — see `memory-bank/queue.md` §"TODO" |
+| **OAuth client registration** | `deploy/install-local.sh` Step 6d | 1 idempotent registration | Fresh installs auto-register the SPA's OAuth client with `client_secret_post` + `user/*.read` scopes |
+
+Run from the SPA dir (`cd interface/modules/custom_modules/oe-module-modern-dashboard/spa && npm test`) for the 32 component cases. Run from `agent/` (`OPENEMR_BASE_URL=http://localhost:8300 npx playwright test --config tests/smoke/playwright.config.ts $(ls tests/smoke/w2-modern-dashboard-*.ts)`) for the 24 smokes against the live local stack.
 
 ---
 
