@@ -1,0 +1,41 @@
+/**
+ * ProblemsCard — `Condition?patient=<id>&category=problem-list-item`.
+ *
+ * @package   ModernDashboard
+ */
+'use client';
+
+import { useFhirSearch } from '../../lib/use-fhir-resource';
+import { codeableLabel, type FhirCondition } from '../../lib/fhir-types';
+import { ClinicalCard, projectBundle } from './ClinicalCard';
+
+export function ProblemsCard({ patientId }: { readonly patientId: string }) {
+    const { data, isLoading, error, refetch } = useFhirSearch<FhirCondition>(
+        'Condition',
+        { patient: patientId, category: 'problem-list-item' },
+    );
+    const rows = projectBundle<FhirCondition>(data, 'Condition');
+    return (
+        <ClinicalCard
+            title="Problems"
+            testId="problems"
+            isLoading={isLoading}
+            error={error}
+            onRetry={() => refetch()}
+            rows={rows}
+            renderRow={(c) => {
+                const label = codeableLabel(c.code);
+                const status = codeableLabel(c.clinicalStatus);
+                const onset = c.onsetDateTime ?? c.recordedDate;
+                return (
+                    <div>
+                        <strong>{label}</strong>
+                        <span style={{ color: '#6c757d', marginLeft: 8, fontSize: 12 }}>
+                            {[status !== '—' && status, onset].filter(Boolean).join(' · ')}
+                        </span>
+                    </div>
+                );
+            }}
+        />
+    );
+}

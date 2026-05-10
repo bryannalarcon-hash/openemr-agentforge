@@ -1,0 +1,45 @@
+/**
+ * AllergiesCard — `AllergyIntolerance?patient=<id>`.
+ *
+ * @package   ModernDashboard
+ */
+'use client';
+
+import { useFhirSearch } from '../../lib/use-fhir-resource';
+import { codeableLabel, type FhirAllergyIntolerance } from '../../lib/fhir-types';
+import { ClinicalCard, projectBundle } from './ClinicalCard';
+
+export function AllergiesCard({ patientId }: { readonly patientId: string }) {
+    const { data, isLoading, error, refetch } = useFhirSearch<FhirAllergyIntolerance>(
+        'AllergyIntolerance',
+        { patient: patientId },
+    );
+    const rows = projectBundle<FhirAllergyIntolerance>(data, 'AllergyIntolerance');
+    return (
+        <ClinicalCard
+            title="Allergies"
+            testId="allergies"
+            isLoading={isLoading}
+            error={error}
+            onRetry={() => refetch()}
+            rows={rows}
+            renderRow={(a) => {
+                const label = codeableLabel(a.code);
+                const severity = (a.reaction ?? [])[0]?.severity;
+                const criticality = a.criticality;
+                return (
+                    <div>
+                        <strong>{label}</strong>
+                        {(severity || criticality) && (
+                            <span style={{ color: '#6c757d', marginLeft: 8, fontSize: 12 }}>
+                                {[criticality && `criticality: ${criticality}`, severity && `severity: ${severity}`]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                            </span>
+                        )}
+                    </div>
+                );
+            }}
+        />
+    );
+}

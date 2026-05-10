@@ -1,0 +1,44 @@
+/**
+ * PrescriptionsCard — `MedicationRequest?patient=<id>`.
+ *
+ * @package   ModernDashboard
+ */
+'use client';
+
+import { useFhirSearch } from '../../lib/use-fhir-resource';
+import { codeableLabel, type FhirMedicationRequest } from '../../lib/fhir-types';
+import { ClinicalCard, projectBundle } from './ClinicalCard';
+
+export function PrescriptionsCard({ patientId }: { readonly patientId: string }) {
+    const { data, isLoading, error, refetch } = useFhirSearch<FhirMedicationRequest>(
+        'MedicationRequest',
+        { patient: patientId },
+    );
+    const rows = projectBundle<FhirMedicationRequest>(data, 'MedicationRequest');
+    return (
+        <ClinicalCard
+            title="Prescriptions"
+            testId="prescriptions"
+            isLoading={isLoading}
+            error={error}
+            onRetry={() => refetch()}
+            rows={rows}
+            renderRow={(rx) => {
+                const label = codeableLabel(rx.medicationCodeableConcept) !== '—'
+                    ? codeableLabel(rx.medicationCodeableConcept)
+                    : (rx.medicationReference?.display ?? '—');
+                const dosage = (rx.dosageInstruction ?? [])[0]?.text;
+                const status = rx.status ?? '';
+                const authored = rx.authoredOn;
+                return (
+                    <div>
+                        <strong>{label}</strong>
+                        <span style={{ color: '#6c757d', marginLeft: 8, fontSize: 12 }}>
+                            {[status, dosage, authored].filter(Boolean).join(' · ')}
+                        </span>
+                    </div>
+                );
+            }}
+        />
+    );
+}
