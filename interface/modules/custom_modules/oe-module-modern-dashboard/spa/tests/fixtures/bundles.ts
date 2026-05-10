@@ -61,6 +61,12 @@ export const problemsBundle = {
     ],
 } as const;
 
+/**
+ * `medsBundle` — historical fixture, kept for any consumers that
+ * still reference MedicationStatement. The MedsCard now uses
+ * `activeMedsBundle` against MedicationRequest because OpenEMR's
+ * FHIR R4 server does not expose MedicationStatement.
+ */
 export const medsBundle = {
     resourceType: 'Bundle',
     type: 'searchset',
@@ -72,6 +78,22 @@ export const medsBundle = {
                 status: 'active',
                 medicationCodeableConcept: { text: 'Lisinopril 10mg' },
                 dosage: [{ text: '1 tablet daily' }],
+            },
+        },
+    ],
+} as const;
+
+export const activeMedsBundle = {
+    resourceType: 'Bundle',
+    type: 'searchset',
+    entry: [
+        {
+            resource: {
+                resourceType: 'MedicationRequest',
+                id: 'rx-active-1',
+                status: 'active',
+                medicationCodeableConcept: { text: 'Lisinopril 10mg' },
+                dosageInstruction: [{ text: '1 tablet daily' }],
             },
         },
     ],

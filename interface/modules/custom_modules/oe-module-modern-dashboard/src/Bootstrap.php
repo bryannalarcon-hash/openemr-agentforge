@@ -122,6 +122,12 @@ class Bootstrap
      * of the patient demographics section list. Renders straight to
      * stdout — this is the contract the EVENT_SECTION_LIST_RENDER_TOP
      * dispatch site expects (echo HTML inline at the dispatch point).
+     *
+     * Click behavior: invoke OpenEMR's `top.navigateTab(href, tabName)`
+     * via inline `onclick` so the SPA opens in the existing tab strip,
+     * not a new browser window. The plain `<a target="...">` fallback
+     * stays so the link is still meaningful when the JS API is missing
+     * (standalone page render, RSS scraper, etc.).
      */
     public function renderDemographicsButton(RenderEvent $event): RenderEvent
     {
@@ -135,6 +141,16 @@ class Bootstrap
         // (vs. session) lets the user bookmark / share the link.
         $href = $this->moduleWebPath . '/public/?openemr_pid=' . urlencode((string) $pid);
         $hrefAttr = htmlspecialchars($href, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $tabAttr = htmlspecialchars(self::TAB_NAME, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        // Inline JS guards on `window.top.navigateTab` existing — when
+        // it does (the demographics page is always loaded inside the
+        // OpenEMR frameset in normal use), we route through it and
+        // suppress the default anchor navigation. When it doesn't, the
+        // anchor behavior is the fallback. `try/catch` so a same-origin
+        // cross-frame failure (e.g. rare iframe-isolation edge cases)
+        // still gracefully falls back instead of throwing into the page.
+        $onclick = "try{if(window.top&&typeof window.top.navigateTab==='function'){window.top.navigateTab(this.href,'$tabAttr');return false;}}catch(e){}return true;";
+        $onclickAttr = htmlspecialchars($onclick, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         // Inline-styled so the button shows up regardless of whether
         // the demographics page's stylesheets are present yet (the
         // RenderEvent dispatch fires before the section list's CSS may
@@ -144,7 +160,8 @@ class Bootstrap
             . 'style="margin: 8px 0; display: flex; gap: 8px; align-items: center;">'
             . '<a href="' . $hrefAttr . '" '
             . 'class="btn btn-outline-primary btn-sm" '
-            . 'target="' . self::TAB_NAME . '" '
+            . 'target="' . $tabAttr . '" '
+            . 'onclick="' . $onclickAttr . '" '
             . 'rel="noopener" '
             . 'style="font-weight: 500;">'
             . xlt('Open in Modern Dashboard')

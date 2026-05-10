@@ -8,22 +8,24 @@ import { screen, waitFor } from '@testing-library/react';
 
 import { MedsCard } from '../../components/cards/MedsCard';
 import { renderWithQuery } from '../helpers/render-with-query';
-import { medsBundle, emptyBundle, PATIENT_ID } from '../fixtures/bundles';
+import { activeMedsBundle, emptyBundle, PATIENT_ID } from '../fixtures/bundles';
 
 describe('MedsCard', () => {
-    test('renders medication rows from a populated Bundle', async () => {
+    test('renders active MedicationRequest rows from a populated Bundle', async () => {
         renderWithQuery(<MedsCard patientId={PATIENT_ID} />, {
-            fixtures: [{ contains: '/MedicationStatement', json: medsBundle }],
+            // MedsCard projects MedicationRequest filtered to status=active
+            // (OpenEMR FHIR R4 doesn't expose MedicationStatement).
+            fixtures: [{ contains: '/MedicationRequest', json: activeMedsBundle }],
         });
         await waitFor(() => {
             expect(screen.getByText('Lisinopril 10mg')).toBeInTheDocument();
         });
-        expect(screen.getByText(/active.*1 tablet daily/)).toBeInTheDocument();
+        expect(screen.getByText(/1 tablet daily/)).toBeInTheDocument();
     });
 
     test('renders the empty state', async () => {
         renderWithQuery(<MedsCard patientId={PATIENT_ID} />, {
-            fixtures: [{ contains: '/MedicationStatement', json: emptyBundle }],
+            fixtures: [{ contains: '/MedicationRequest', json: emptyBundle }],
         });
         await waitFor(() => {
             expect(screen.getByTestId('meds-empty')).toBeInTheDocument();
@@ -32,7 +34,7 @@ describe('MedsCard', () => {
 
     test('renders the error state on 500', async () => {
         renderWithQuery(<MedsCard patientId={PATIENT_ID} />, {
-            fixtures: [{ contains: '/MedicationStatement', json: { error: 'x' }, status: 500 }],
+            fixtures: [{ contains: '/MedicationRequest', json: { error: 'x' }, status: 500 }],
         });
         await waitFor(() => {
             expect(screen.getByTestId('meds-error')).toBeInTheDocument();
