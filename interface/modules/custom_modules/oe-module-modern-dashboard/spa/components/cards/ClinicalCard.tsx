@@ -7,22 +7,36 @@
  *   - empty      → "No X on record" message
  *   - data       → caller-provided children
  *
+ * Cards are **collapsed by default**: the header shows the entry count
+ * and an expand toggle. Clicking the toggle reveals the row list.
+ * Rationale: a six-card grid stuffed with 10+ encounters and a long
+ * problem list overflows the viewport; a clinician scanning for a
+ * specific surface gets a one-line preview per card and expands the
+ * one they care about.
+ *
  * Per-card components stay tiny: they pick the FHIR resource type,
  * project Bundle entries to display rows, and let this shell handle
- * the loading / empty / error chrome. DRY across six surfaces.
+ * the loading / empty / error chrome plus the collapse mechanics.
  *
  * @package   ModernDashboard
  */
 'use client';
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 const cardStyle: React.CSSProperties = {
     border: '1px solid #dee2e6',
     borderRadius: 12,
-    padding: '20px 24px',
+    padding: '16px 20px',
     background: '#ffffff',
     boxShadow: '0 1px 2px rgba(0,0,0,0.04)',
+};
+
+const headerRowStyle: React.CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
 };
 
 const titleStyle: React.CSSProperties = {
@@ -30,6 +44,28 @@ const titleStyle: React.CSSProperties = {
     fontSize: 16,
     fontWeight: 600,
     color: '#212529',
+    display: 'flex',
+    alignItems: 'baseline',
+    gap: 8,
+};
+
+const countBadgeStyle: React.CSSProperties = {
+    fontSize: 12,
+    fontWeight: 500,
+    color: '#6c757d',
+    background: '#f1f3f5',
+    borderRadius: 999,
+    padding: '2px 8px',
+};
+
+const expandButtonStyle: React.CSSProperties = {
+    background: 'transparent',
+    border: '1px solid #dee2e6',
+    borderRadius: 6,
+    padding: '4px 10px',
+    fontSize: 12,
+    color: '#495057',
+    cursor: 'pointer',
 };
 
 const skeletonRowStyle: React.CSSProperties = {
@@ -43,6 +79,7 @@ const emptyStyle: React.CSSProperties = {
     color: '#6c757d',
     fontStyle: 'italic',
     margin: '12px 0 0',
+    fontSize: 13,
 };
 
 const errorStyle: React.CSSProperties = {
@@ -53,6 +90,15 @@ const errorStyle: React.CSSProperties = {
     padding: '8px 12px',
     marginTop: 12,
     fontSize: 13,
+};
+
+const previewStyle: React.CSSProperties = {
+    color: '#495057',
+    fontSize: 13,
+    margin: '8px 0 0',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
 };
 
 interface ClinicalCardProps<T> {
@@ -72,21 +118,54 @@ interface ClinicalCardProps<T> {
     readonly renderRow: (row: T, index: number) => ReactNode;
     /** Optional message override for the empty state. */
     readonly emptyMessage?: string;
+    /** Optional callback that produces a one-line preview string for
+     *  the collapsed state. Defaults to "N items". When supplied, the
+     *  preview is shown under the header even while collapsed. */
+    readonly renderPreview?: (rows: ReadonlyArray<T>) => string;
+    /** Force expand/collapse default. Defaults to collapsed. */
+    readonly defaultExpanded?: boolean;
 }
 
 export function ClinicalCard<T>(props: ClinicalCardProps<T>) {
+    const [expanded, setExpanded] = useState(props.defaultExpanded ?? false);
+    const hasRows = props.rows.length > 0;
+    const showList = expanded && hasRows;
+    const previewText = hasRows
+        ? (props.renderPreview ? props.renderPreview(props.rows) : `${props.rows.length} item${props.rows.length === 1 ? '' : 's'} — click expand to see details`)
+        : '';
     return (
         <section
             data-testid={`${props.testId}-card`}
+            data-expanded={expanded ? 'true' : 'false'}
             aria-labelledby={`${props.testId}-title`}
             style={cardStyle}
         >
-            <h3 id={`${props.testId}-title`} style={titleStyle}>{props.title}</h3>
+            <div style={headerRowStyle}>
+                <h3 id={`${props.testId}-title`} style={titleStyle}>
+                    <span>{props.title}</span>
+                    {hasRows && (
+                        <span data-testid={`${props.testId}-count`} style={countBadgeStyle}>
+                            {props.rows.length}
+                        </span>
+                    )}
+                </h3>
+                {hasRows && (
+                    <button
+                        type="button"
+                        data-testid={`${props.testId}-toggle`}
+                        aria-expanded={expanded}
+                        aria-controls={`${props.testId}-list`}
+                        onClick={() => setExpanded((e) => !e)}
+                        style={expandButtonStyle}
+                    >
+                        {expanded ? 'Collapse' : 'Expand'}
+                    </button>
+                )}
+            </div>
             {props.isLoading && (
                 <div data-testid={`${props.testId}-loading`} aria-busy="true">
                     <div style={{ ...skeletonRowStyle, width: '60%' }} />
                     <div style={{ ...skeletonRowStyle, width: '40%' }} />
-                    <div style={{ ...skeletonRowStyle, width: '70%' }} />
                 </div>
             )}
             {!props.isLoading && props.error !== null && props.error !== undefined && (
@@ -109,13 +188,19 @@ export function ClinicalCard<T>(props: ClinicalCardProps<T>) {
                     </button>
                 </div>
             )}
-            {!props.isLoading && (props.error === null || props.error === undefined) && props.rows.length === 0 && (
+            {!props.isLoading && (props.error === null || props.error === undefined) && !hasRows && (
                 <p data-testid={`${props.testId}-empty`} style={emptyStyle}>
                     {props.emptyMessage ?? `No ${props.title.toLowerCase()} on record.`}
                 </p>
             )}
-            {!props.isLoading && (props.error === null || props.error === undefined) && props.rows.length > 0 && (
+            {!props.isLoading && (props.error === null || props.error === undefined) && hasRows && !expanded && (
+                <p data-testid={`${props.testId}-preview`} style={previewStyle}>
+                    {previewText}
+                </p>
+            )}
+            {showList && (
                 <ul
+                    id={`${props.testId}-list`}
                     data-testid={`${props.testId}-list`}
                     style={{ listStyle: 'none', padding: 0, margin: '12px 0 0' }}
                 >

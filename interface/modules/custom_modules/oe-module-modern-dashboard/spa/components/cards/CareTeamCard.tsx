@@ -26,6 +26,11 @@ export function CareTeamCard({ patientId }: { readonly patientId: string }) {
             onRetry={() => refetch()}
             rows={rows}
             emptyMessage="No care-team members on record."
+            renderPreview={(items) => {
+                const names = items.slice(0, 3).map((t) => t.name ?? '(unnamed)');
+                const more = items.length - names.length;
+                return names.join(', ') + (more > 0 ? ` (+${more} more)` : '');
+            }}
             renderRow={(team) => {
                 const name = team.name ?? '(unnamed care team)';
                 const status = team.status ?? '';

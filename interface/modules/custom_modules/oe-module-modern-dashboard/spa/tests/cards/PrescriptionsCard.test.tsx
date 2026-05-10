@@ -1,20 +1,26 @@
 /**
- * PrescriptionsCard — covers data, empty, and error states.
+ * PrescriptionsCard — covers data, empty, error.
  *
  * @package   ModernDashboard
  */
 import { describe, expect, test } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
 import { PrescriptionsCard } from '../../components/cards/PrescriptionsCard';
 import { renderWithQuery } from '../helpers/render-with-query';
 import { prescriptionsBundle, emptyBundle, PATIENT_ID } from '../fixtures/bundles';
 
 describe('PrescriptionsCard', () => {
-    test('renders MedicationRequest rows from a populated Bundle', async () => {
+    test('collapsed by default; expand reveals MedicationRequest rows', async () => {
         renderWithQuery(<PrescriptionsCard patientId={PATIENT_ID} />, {
             fixtures: [{ contains: '/MedicationRequest', json: prescriptionsBundle }],
         });
+        await waitFor(() => {
+            expect(screen.getByTestId('prescriptions-count')).toHaveTextContent('1');
+        });
+        expect(screen.getByTestId('prescriptions-preview')).toHaveTextContent('Atorvastatin 20mg');
+        await userEvent.click(screen.getByTestId('prescriptions-toggle'));
         await waitFor(() => {
             expect(screen.getByText('Atorvastatin 20mg')).toBeInTheDocument();
         });

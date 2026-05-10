@@ -1,20 +1,27 @@
 /**
- * ProblemsCard — covers data, empty, and error states.
+ * ProblemsCard — covers data, empty, error.
  *
  * @package   ModernDashboard
  */
 import { describe, expect, test } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
 import { ProblemsCard } from '../../components/cards/ProblemsCard';
 import { renderWithQuery } from '../helpers/render-with-query';
 import { problemsBundle, emptyBundle, PATIENT_ID } from '../fixtures/bundles';
 
 describe('ProblemsCard', () => {
-    test('renders condition rows from a populated Bundle', async () => {
+    test('collapsed by default; expand reveals row list', async () => {
         renderWithQuery(<ProblemsCard patientId={PATIENT_ID} />, {
             fixtures: [{ contains: '/Condition', json: problemsBundle }],
         });
+        await waitFor(() => {
+            expect(screen.getByTestId('problems-count')).toHaveTextContent('1');
+        });
+        expect(screen.getByTestId('problems-preview')).toHaveTextContent('Hypertension');
+        expect(screen.queryByTestId('problems-list')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('problems-toggle'));
         await waitFor(() => {
             expect(screen.getByText('Hypertension')).toBeInTheDocument();
         });

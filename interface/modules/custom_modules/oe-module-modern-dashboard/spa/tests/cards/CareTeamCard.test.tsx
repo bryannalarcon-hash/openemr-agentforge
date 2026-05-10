@@ -1,20 +1,26 @@
 /**
- * CareTeamCard — covers data, empty, and error states.
+ * CareTeamCard — covers data, empty, error.
  *
  * @package   ModernDashboard
  */
 import { describe, expect, test } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
 import { CareTeamCard } from '../../components/cards/CareTeamCard';
 import { renderWithQuery } from '../helpers/render-with-query';
 import { careTeamBundle, emptyBundle, PATIENT_ID } from '../fixtures/bundles';
 
 describe('CareTeamCard', () => {
-    test('renders care-team rows + participants from a populated Bundle', async () => {
+    test('collapsed by default; expand reveals participants', async () => {
         renderWithQuery(<CareTeamCard patientId={PATIENT_ID} />, {
             fixtures: [{ contains: '/CareTeam', json: careTeamBundle }],
         });
+        await waitFor(() => {
+            expect(screen.getByTestId('careteam-count')).toHaveTextContent('1');
+        });
+        expect(screen.getByTestId('careteam-preview')).toHaveTextContent('Primary Care Team');
+        await userEvent.click(screen.getByTestId('careteam-toggle'));
         await waitFor(() => {
             expect(screen.getByText('Primary Care Team')).toBeInTheDocument();
         });

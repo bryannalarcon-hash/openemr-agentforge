@@ -1,26 +1,33 @@
 /**
- * AllergiesCard — covers data, empty, and error states.
+ * AllergiesCard — covers data (collapsed + expand), empty, error.
  *
  * @package   ModernDashboard
  */
 import { describe, expect, test } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
 import { AllergiesCard } from '../../components/cards/AllergiesCard';
 import { renderWithQuery } from '../helpers/render-with-query';
 import { allergiesBundle, emptyBundle, PATIENT_ID } from '../fixtures/bundles';
 
 describe('AllergiesCard', () => {
-    test('renders allergy rows from a populated Bundle', async () => {
+    test('collapsed by default; expand reveals row list', async () => {
         renderWithQuery(<AllergiesCard patientId={PATIENT_ID} />, {
             fixtures: [{ contains: '/AllergyIntolerance', json: allergiesBundle }],
         });
+        // Collapsed view: count badge + preview only; no list.
         await waitFor(() => {
-            expect(screen.getByText('Penicillin')).toBeInTheDocument();
+            expect(screen.getByTestId('allergies-count')).toHaveTextContent('2');
         });
-        expect(screen.getByText('Latex')).toBeInTheDocument();
+        expect(screen.getByTestId('allergies-preview')).toHaveTextContent(/Penicillin.*Latex/);
+        expect(screen.queryByTestId('allergies-list')).not.toBeInTheDocument();
+        // Click expand → full list materializes with severity metadata.
+        await userEvent.click(screen.getByTestId('allergies-toggle'));
+        await waitFor(() => {
+            expect(screen.getByTestId('allergies-list')).toBeInTheDocument();
+        });
         expect(screen.getAllByTestId('allergies-item')).toHaveLength(2);
-        // Severity / criticality annotations land in the metadata tail.
         expect(screen.getByText(/criticality: high · severity: severe/)).toBeInTheDocument();
     });
 
@@ -32,6 +39,7 @@ describe('AllergiesCard', () => {
             expect(screen.getByTestId('allergies-empty')).toBeInTheDocument();
         });
         expect(screen.queryByTestId('allergies-list')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('allergies-toggle')).not.toBeInTheDocument();
     });
 
     test('renders the error state on a 500 response', async () => {

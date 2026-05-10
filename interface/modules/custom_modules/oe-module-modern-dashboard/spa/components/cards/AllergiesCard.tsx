@@ -25,6 +25,11 @@ export function AllergiesCard({ patientId }: { readonly patientId: string }) {
             error={error}
             onRetry={() => refetch()}
             rows={rows}
+            renderPreview={(items) => {
+                const labels = items.slice(0, 3).map((a) => codeableLabel(a.code)).filter((s) => s !== '—');
+                const more = items.length - labels.length;
+                return labels.join(', ') + (more > 0 ? ` (+${more} more)` : '');
+            }}
             renderRow={(a) => {
                 const label = codeableLabel(a.code);
                 const severity = (a.reaction ?? [])[0]?.severity;

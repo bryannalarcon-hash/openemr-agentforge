@@ -25,6 +25,14 @@ export function PrescriptionsCard({ patientId }: { readonly patientId: string })
             error={error}
             onRetry={() => refetch()}
             rows={rows}
+            renderPreview={(items) => {
+                const labels = items.slice(0, 3).map((rx) => {
+                    const lbl = codeableLabel(rx.medicationCodeableConcept);
+                    return lbl !== '—' ? lbl : (rx.medicationReference?.display ?? '—');
+                }).filter((s) => s !== '—');
+                const more = items.length - labels.length;
+                return labels.join(', ') + (more > 0 ? ` (+${more} more)` : '');
+            }}
             renderRow={(rx) => {
                 const label = codeableLabel(rx.medicationCodeableConcept) !== '—'
                     ? codeableLabel(rx.medicationCodeableConcept)

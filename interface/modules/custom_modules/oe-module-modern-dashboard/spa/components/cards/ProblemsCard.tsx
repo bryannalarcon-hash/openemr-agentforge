@@ -25,6 +25,11 @@ export function ProblemsCard({ patientId }: { readonly patientId: string }) {
             error={error}
             onRetry={() => refetch()}
             rows={rows}
+            renderPreview={(items) => {
+                const labels = items.slice(0, 3).map((c) => codeableLabel(c.code)).filter((s) => s !== '—');
+                const more = items.length - labels.length;
+                return labels.join(', ') + (more > 0 ? ` (+${more} more)` : '');
+            }}
             renderRow={(c) => {
                 const label = codeableLabel(c.code);
                 const status = codeableLabel(c.clinicalStatus);

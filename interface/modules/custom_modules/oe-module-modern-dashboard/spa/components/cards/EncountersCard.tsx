@@ -28,6 +28,11 @@ export function EncountersCard({ patientId }: { readonly patientId: string }) {
             error={error}
             onRetry={() => refetch()}
             rows={rows}
+            renderPreview={(items) => {
+                const dates = items.slice(0, 3).map((e) => e.period?.start?.slice(0, 10)).filter((s): s is string => !!s);
+                const more = items.length - dates.length;
+                return `Most recent: ${dates.join(', ')}${more > 0 ? ` (+${more} more)` : ''}`;
+            }}
             renderRow={(e) => {
                 const start = e.period?.start;
                 const klass = e.class?.display ?? e.class?.code ?? '';
