@@ -34,6 +34,7 @@ declare(strict_types=1);
 
 namespace OpenEMR\Modules\ModernDashboard;
 
+use OpenEMR\Common\Uuid\UuidRegistry;
 use OpenEMR\Core\OEGlobalsBag;
 use OpenEMR\Events\PatientDemographics\RenderEvent;
 use OpenEMR\Menu\MenuEvent;
@@ -135,11 +136,24 @@ class Bootstrap
         if ($pid <= 0) {
             return $event;
         }
-        // Open SPA root with the OpenEMR pid threaded as a query param.
-        // The SPA resolves pid → FHIR Patient.id at boot before navigating
-        // to its own /patient/<uuid> route. Keeping the pid in the URL
-        // (vs. session) lets the user bookmark / share the link.
-        $href = $this->moduleWebPath . '/public/?openemr_pid=' . urlencode((string) $pid);
+        // Resolve pid → FHIR Patient.id (UUID string) right here so the
+        // demographics button can deep-link straight to the SPA's
+        // patient page, bypassing the picker. patient_data.uuid is
+        // binary(16); UuidRegistry::uuidToString renders the canonical
+        // 8-4-4-4-12 hex string FHIR uses as Patient.id.
+        $fhirId = $this->resolveFhirIdForPid($pid);
+        if ($fhirId === null) {
+            // No row, or uuid not yet populated — fall back to the
+            // picker landing page with the pid threaded as a hint.
+            $href = $this->moduleWebPath . '/public/?openemr_pid=' . urlencode((string) $pid);
+        } else {
+            // Deep-link directly to /patient/?id=<uuid> so the user
+            // skips the picker. Keep `openemr_pid=<pid>` so the
+            // Ask-Co-Pilot button has the numeric pid.
+            $href = $this->moduleWebPath . '/public/patient/'
+                . '?id=' . urlencode($fhirId)
+                . '&openemr_pid=' . urlencode((string) $pid);
+        }
         $hrefAttr = htmlspecialchars($href, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $tabAttr = htmlspecialchars(self::TAB_NAME, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         // Inline JS guards on `window.top.navigateTab` existing — when
@@ -169,5 +183,45 @@ class Bootstrap
             . '<small style="color: #6c757d;">' . xlt('Next-generation patient view (beta).') . '</small>'
             . '</div>';
         return $event;
+    }
+
+    /**
+     * Resolve OpenEMR `pid` → FHIR Patient.id (UUID string) by reading
+     * `patient_data.uuid` directly. Returns null when the patient row
+     * has no UUID populated yet (legacy data); the caller falls back
+     * to the picker landing page in that case.
+     *
+     * Uses `sqlQuery` from `library/sql.inc.php` — globally available
+     * inside an OpenEMR PHP request.
+     */
+    private function resolveFhirIdForPid(int $pid): ?string
+    {
+        // sqlQuery is the legacy ADODB-style helper that's pulled into
+        // global scope by OpenEMR's bootstrap. It returns null when
+        // there is no matching row, or an associative array of one row.
+        if (!function_exists('sqlQuery')) {
+            // Defensive fallback — the dispatch site loads
+            // library/sql.inc.php before calling listeners, so this
+            // path should be unreachable in production. Log and bail.
+            error_log('[modern-dashboard] sqlQuery() unavailable — pid → uuid resolution skipped');
+            return null;
+        }
+        $row = sqlQuery('SELECT uuid FROM patient_data WHERE pid = ? LIMIT 1', [$pid]);
+        if (!is_array($row) || empty($row['uuid'])) {
+            return null;
+        }
+        try {
+            $uuidString = UuidRegistry::uuidToString($row['uuid']);
+        } catch (\Throwable $err) {
+            error_log('[modern-dashboard] UuidRegistry::uuidToString failed for pid=' . $pid . ': ' . $err->getMessage());
+            return null;
+        }
+        // UuidRegistry returns the canonical 8-4-4-4-12 form; sanity
+        // check the shape so a malformed row never makes it onto the
+        // URL the SPA will try to query FHIR with.
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $uuidString) !== 1) {
+            return null;
+        }
+        return $uuidString;
     }
 }
