@@ -127,7 +127,11 @@ test('Q9: clicking a document-citation chip renders a bbox overlay over the moda
         const frame = page.frameLocator('#w2-modal-frame');
         await frame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 15_000 });
         await frame.locator('button.action.accept-conv').click();
-        await page.waitForSelector('#w2-review-modal[hidden]', { timeout: 15_000 });
+        // Wait for the modal to actually close. Playwright's default
+        // waitFor state is 'visible' — using `[hidden]` as the selector
+        // would be a contradiction (the element with hidden attribute
+        // is by definition not visible).
+        await page.locator('#w2-review-modal').waitFor({ state: 'hidden', timeout: 15_000 });
 
         // 2. Send a chat turn that should produce a document citation.
         await page.locator('#chat-input').fill(
@@ -155,12 +159,33 @@ test('Q9: clicking a document-citation chip renders a bbox overlay over the moda
             { timeout: 90_000 },
         );
 
-        // 3. Find a document-source chip. Its .source_type was set by the
-        //    LLM via submit_draft.citations[].source_type='document'; the
-        //    chip renderer keys off that.
-        const docChip = page.locator('.w3-cite-chip').filter({ hasText: /\.pdf|cmp|hemoglobin/i }).first();
+        // 3. Find a document-source chip. The chip is identified by the
+        //    `data-citation-verified` attr or the .w3-cite-chip--verified
+        //    modifier — chip renderer sets either when source_type=document.
+        //    Filter by `📄` (the document-source icon) since the chip's
+        //    text label depends on which fallback fired (filename via
+        //    source_doc_name backfill, page_or_section, field_or_chunk_id,
+        //    or resourceId). Diagnostic dump on failure.
+        await page.waitForTimeout(500); // small settle window after chips render
+        const allChips = await page.locator('.w3-cite-chip').evaluateAll((els) =>
+            els.map((el) => ({
+                text: (el as HTMLElement).innerText.trim(),
+                title: el.getAttribute('title') ?? '',
+                verified: el.getAttribute('data-citation-verified') ?? '',
+                outerHtml: (el as HTMLElement).outerHTML.slice(0, 300),
+            })),
+        );
+        if (allChips.length === 0) {
+            // No chips at all — surface the assistant bubble's HTML so a
+            // grader can tell whether the answer streamed.
+            const bubble = await page.locator('[data-testid="assistant-bubble"], .copilot-msg__bubble--assistant').last().innerHTML().catch(() => '<no bubble>');
+            console.log('\n[Q9 diag] no chips rendered. Last bubble:', bubble.slice(0, 400));
+        } else {
+            console.log('\n[Q9 diag] chips rendered:', JSON.stringify(allChips, null, 2));
+        }
+        const docChip = page.locator('.w3-cite-chip').filter({ has: page.locator('[aria-hidden="true"]', { hasText: '📄' }) }).first();
         const chipExists = await docChip.count();
-        expect(chipExists, 'chat reply must surface at least one document-source citation chip').toBeGreaterThan(0);
+        expect(chipExists, `chat reply must surface at least one document-source citation chip; got ${allChips.length} chip(s) total`).toBeGreaterThan(0);
 
         // Snapshot request count BEFORE click. Anything new after the
         // click (excluding static-asset GETs to /document via

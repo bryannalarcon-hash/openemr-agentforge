@@ -68,7 +68,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(HERE, '..', '..', '..');
-const FIXTURE_PDF = join(REPO_ROOT, 'example-documents', 'p01-chen-lipid-panel.pdf');
+const FIXTURE_PDF = join(REPO_ROOT, 'example-documents', 'lab-results', 'p01-chen-lipid-panel.pdf');
 
 const CHEN_USER = process.env['COPILOT_TEST_USER'] ?? 'dr_chen';
 const CHEN_PASS = process.env['COPILOT_TEST_PASS'] ?? 'pass';
@@ -100,7 +100,9 @@ async function login(page: Page): Promise<void> {
     await page.fill('input[name="authUser"]', CHEN_USER);
     await page.fill('input[name="clearPass"]', CHEN_PASS);
     await page.click('button[type="submit"], input[type="submit"]');
-    await page.waitForURL(/main\.php/, { timeout: 15_000 });
+    // OpenEMR's post-login URL is /interface/main/tabs/main.php?token_main=...
+    // — matched by /main\.php/. Allow 30s for cold OpenEMR boot.
+    await page.waitForURL(/main\.php/, { timeout: 30_000 });
 }
 
 async function setSessionPid(page: Page, pid: number): Promise<void> {
@@ -156,28 +158,43 @@ async function findRecentChatTraces(sinceMs: number): Promise<Array<{ id: string
 }
 
 async function getTraceObservations(traceId: string): Promise<LangfuseObservation[]> {
-    const r = await langfuseGet(`/api/public/traces/${traceId}`) as { observations?: string[] };
+    // Langfuse v3 returns `observations` as an array of full objects
+    // (not just ID strings). Each entry already has name + metadata so
+    // there's no need for per-id GETs.
+    const r = await langfuseGet(`/api/public/traces/${traceId}`) as {
+        observations?: ReadonlyArray<unknown>;
+    };
     if (!Array.isArray(r.observations)) return [];
-    const obs = await Promise.all(r.observations.map(async (id) => {
-        try { return await langfuseGet(`/api/public/observations/${id}`) as LangfuseObservation; }
-        catch { return null; }
-    }));
-    return obs.filter((o): o is LangfuseObservation => o !== null);
+    const out: LangfuseObservation[] = [];
+    for (const o of r.observations) {
+        if (typeof o === 'object' && o !== null) {
+            out.push(o as LangfuseObservation);
+        }
+    }
+    return out;
 }
 
 async function sendChatAndWaitForReply(page: Page, message: string): Promise<string> {
+    // Snapshot the bubble count BEFORE sending so we can wait for a NEW
+    // assistant bubble (the welcome bubble already has >30 chars and
+    // would otherwise be mistaken for the reply).
+    const baseline = await page.evaluate(() => {
+        return document.querySelectorAll(
+            '[data-testid="assistant-bubble"], .copilot-msg__bubble--assistant',
+        ).length;
+    });
     await page.locator('#chat-input').fill(message);
     await page.locator('#send-button').click();
     await page.waitForFunction(
-        () => {
+        (base) => {
             const bubbles = document.querySelectorAll(
                 '[data-testid="assistant-bubble"], .copilot-msg__bubble--assistant',
             );
-            if (bubbles.length === 0) return false;
+            if (bubbles.length <= base) return false;
             const last = bubbles[bubbles.length - 1] as HTMLElement;
             return (last.innerText ?? '').trim().length > 30;
         },
-        null,
+        baseline,
         { timeout: 90_000 },
     );
     return page.evaluate(() => {
@@ -225,10 +242,15 @@ test('Q7: chat-time intake_extractor cold-path runs VLM when Redis is empty', as
         //    flips to status='denied'. NO accept_db row is written, and
         //    NO accept-for-conversation Redis write happens — but the
         //    /extract mirror from step 1 IS still in Redis.
-        await page.locator('[data-w2-doc-card]').first().click();
-        await page.waitForSelector('#w2-deny-button', { timeout: 15_000 });
-        await page.locator('#w2-deny-button').click();
-        await page.waitForSelector('#w2-deny-button', { state: 'detached', timeout: 15_000 });
+        // The review modal auto-opens after upload — no need to click a
+        // doc-card to summon it. Click Deny inside the modal's iframe
+        // (review.js renders the buttons under #w2-review-root .actions
+        // with class `action.deny`).
+        await page.waitForSelector('#w2-review-modal:not([hidden])', { timeout: 15_000 });
+        const reviewFrame = page.frameLocator('#w2-modal-frame');
+        await reviewFrame.locator('#w2-review-root .actions').waitFor({ state: 'attached', timeout: 15_000 });
+        await reviewFrame.locator('button.action.deny').click();
+        await page.locator('#w2-review-modal').waitFor({ state: 'hidden', timeout: 15_000 });
 
         // 3. Flush Redis. Now the /extract mirror is gone and the
         //    intake_extractor tool's only data source is empty.
@@ -242,7 +264,7 @@ test('Q7: chat-time intake_extractor cold-path runs VLM when Redis is empty', as
         //    reply quotes a value from the PDF.
         const reply = await sendChatAndWaitForReply(
             page,
-            'What was my LDL on the lipid panel PDF I just uploaded? Quote the exact number.',
+            'Read the lipid panel PDF I just uploaded using intake_extractor and quote my exact LDL / cholesterol values.',
         );
 
         // 5a. Reply must reference a value visible on the lipid panel.

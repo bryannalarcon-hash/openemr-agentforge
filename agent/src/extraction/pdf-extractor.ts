@@ -65,12 +65,23 @@ export interface PdfExtractor {
  *  the review-modal UX renders multiple rows and the chat-time LLM has
  *  concrete fields to summarise (e.g., "Hemoglobin 11.2 g/dL low"). */
 function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
-    const baseCitation = (page: string, chunk: string, quote: string): unknown => ({
+    // bbox values are realistic letter-size PDF coordinates (612×792 pt
+    // page) so review.js's percentage-of-page math renders sensibly-
+    // sized rectangles. Each row gets a horizontal stripe at a different
+    // Y so the audit-modal smoke can verify the overlay layer paints
+    // multiple non-overlapping rectangles intersecting the embed.
+    const baseCitation = (
+        page: string,
+        chunk: string,
+        quote: string,
+        bbox: [number, number, number, number],
+    ): unknown => ({
         source_type: 'document',
         source_id: documentId,
         page_or_section: page,
         field_or_chunk_id: chunk,
         quote_or_value: quote,
+        bbox,
     });
     if (docType === 'lab_pdf') {
         return {
@@ -85,7 +96,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                     abnormal_flag: 'low',
                     collection_date: '2026-04-22',
                     loinc: '718-7',
-                    citation: baseCitation('p.1', 'cbc_row_1', 'Hemoglobin 11.2 g/dL'),
+                    citation: baseCitation('p.1', 'cbc_row_1', 'Hemoglobin 11.2 g/dL', [60, 220, 540, 252]),
                     extraction_confidence: 0.94,
                 },
                 {
@@ -97,7 +108,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                     abnormal_flag: 'normal',
                     collection_date: '2026-04-22',
                     loinc: '6690-2',
-                    citation: baseCitation('p.1', 'cbc_row_2', 'WBC 7.8'),
+                    citation: baseCitation('p.1', 'cbc_row_2', 'WBC 7.8', [60, 290, 540, 322]),
                     extraction_confidence: 0.92,
                 },
                 {
@@ -109,7 +120,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                     abnormal_flag: 'normal',
                     collection_date: '2026-04-22',
                     loinc: '777-3',
-                    citation: baseCitation('p.1', 'cbc_row_3', 'Platelets 220'),
+                    citation: baseCitation('p.1', 'cbc_row_3', 'Platelets 220', [60, 360, 540, 392]),
                     extraction_confidence: 0.90,
                 },
             ],
@@ -125,7 +136,7 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
             current_medications: [{ name: 'Metformin', dose: '500mg', frequency: 'BID' }],
             allergies: [{ substance: 'Penicillin', severity: 'moderate' }],
             family_history: 'Mother: type 2 diabetes',
-            citation: baseCitation('p.1', 'intake_form', 'Sample Patient intake form'),
+            citation: baseCitation('p.1', 'intake_form', 'Sample Patient intake form', [40, 60, 572, 240]),
             extraction_confidence: 0.88,
             patient_name_on_document: 'Sample Patient',
             validation_errors: [],
@@ -138,14 +149,14 @@ function cannedFor(docType: ExtractionDocType, documentId: string): unknown {
                 name: 'Lisinopril',
                 dose: '10mg',
                 frequency: 'daily',
-                citation: baseCitation('p.1', 'med_row_1', 'Lisinopril 10mg daily'),
+                citation: baseCitation('p.1', 'med_row_1', 'Lisinopril 10mg daily', [40, 200, 380, 232]),
                 extraction_confidence: 0.93,
             },
             {
                 name: 'Atorvastatin',
                 dose: '20mg',
                 frequency: 'nightly',
-                citation: baseCitation('p.1', 'med_row_2', 'Atorvastatin 20mg nightly'),
+                citation: baseCitation('p.1', 'med_row_2', 'Atorvastatin 20mg nightly', [40, 260, 380, 292]),
                 extraction_confidence: 0.91,
             },
         ],

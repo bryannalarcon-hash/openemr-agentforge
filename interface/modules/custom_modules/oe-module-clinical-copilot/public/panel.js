@@ -2436,13 +2436,17 @@ window.addEventListener('message', (event) => {
     log.appendChild(sys);
     log.scrollTop = log.scrollHeight;
   }
-  // accept_session AND accept_db both attach the doc to the conversation
-  // so the chatbot has context. Without this on accept_db the user could
-  // ask "tell me about the docs i uploaded" and the agent would have no
-  // record of any document — even though it just landed structured rows
-  // in the chart. The session-store mirror happens server-side in
-  // review.php for both actions; here we mirror the panel-side state.
-  if (action === 'accept_session' || action === 'accept_db') {
+  // accept_session, accept_db, AND deny all keep the doc visible to chat.
+  // Q7 cold-path contract: a clinician who denied a doc can still ask
+  // "what was on the doc I just uploaded?" and the agent's
+  // intake_extractor falls through to the VLM cold path (tier 3). For
+  // that to work, the doc has to appear in attachedDocs[] on the chat
+  // request — without it the LLM gets "documents_count: 0" from
+  // list_documents and refuses to answer. The Redis snapshot is only
+  // populated for accept-* (review.php POSTs to /extraction/session
+  // there), so a denied doc still lands in tier 3 (cold path) on read,
+  // not tier 1 (session) — exactly the spec'd behavior.
+  if (action === 'accept_session' || action === 'accept_db' || action === 'deny') {
     const docId = String(data.document_id || '');
     const docUrl = String(data.document_url || '');
     const docType = String(data.doc_type || '');
@@ -2450,7 +2454,15 @@ window.addEventListener('message', (event) => {
     // payload (Plan §6 Group B Δ6). Used as the doc-card label and the
     // citation-chip label so the user sees the file they uploaded
     // instead of an internal locator.
-    const docName = String(data.document_name || '');
+    //
+    // Field-name fix: upload.php emits this as `data.name` (upload.php:513),
+    // not `data.document_name`. The legacy reader was always seeing empty
+    // → conversationAttachedDocs stored docs with name="" → agent's
+    // attachedDocs body carried no filename → citation_finder.backfillSourceDocName
+    // had nothing to copy → chat-side chips fell back to "p.1" instead
+    // of the user's filename. Reading both keys keeps any legacy callers
+    // (Q5 demo seed-data, prior PostMessage shapes) working too.
+    const docName = String(data.name || data.document_name || '');
     if (docId) {
       // Track this attachment on the conversation so subsequent chat
       // turns include it as context (panel.js attachedDocs[] body field).

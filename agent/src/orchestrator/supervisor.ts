@@ -655,17 +655,38 @@ export async function backfillDocumentBboxFromStore(args: {
                 ? (root['medications'] as ReadonlyArray<unknown>)
                 : [];
         const wantedKey = c.field_or_chunk_id ?? '';
+        // First pass: exact field_or_chunk_id match (the LLM-precise path).
+        let matched = false;
         for (const f of candidates) {
             if (typeof f !== 'object' || f === null) continue;
             const cit = (f as Record<string, unknown>)['citation'];
             if (typeof cit !== 'object' || cit === null) continue;
             const fieldId = (cit as Record<string, unknown>)['field_or_chunk_id'];
-            if (typeof fieldId !== 'string' || fieldId !== wantedKey) continue;
+            if (typeof fieldId !== 'string' || fieldId !== wantedKey || wantedKey === '') continue;
             const bbox = (cit as Record<string, unknown>)['bbox'];
             if (Array.isArray(bbox) && bbox.length === 4 && bbox.every((n) => typeof n === 'number')) {
                 c.bbox = bbox as [number, number, number, number];
+                matched = true;
             }
             break;
+        }
+        if (matched) continue;
+
+        // Fallback: when the LLM omitted field_or_chunk_id, pick the
+        // first cite-able field that has a bbox. Imperfect — the bbox
+        // may not exactly match the claim — but the chat-side modal
+        // showing *some* in-document region beats showing none. The
+        // page hint (citation.page_or_section) still narrows the
+        // visual context.
+        for (const f of candidates) {
+            if (typeof f !== 'object' || f === null) continue;
+            const cit = (f as Record<string, unknown>)['citation'];
+            if (typeof cit !== 'object' || cit === null) continue;
+            const bbox = (cit as Record<string, unknown>)['bbox'];
+            if (Array.isArray(bbox) && bbox.length === 4 && bbox.every((n) => typeof n === 'number')) {
+                c.bbox = bbox as [number, number, number, number];
+                break;
+            }
         }
     }
 }
