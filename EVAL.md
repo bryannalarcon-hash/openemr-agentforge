@@ -9,6 +9,58 @@
 This doc is the as-built record of how we measure the agent, what we
 found when we ran it, and what we'd add next.
 
+> **Last verified against master:** `281a74a09`.
+
+## Status snapshot (master `281a74a09`)
+
+What is actually catching regressions on master right now, vs. what's
+queued on un-merged branches.
+
+- ✅ **Inline-trace eval gate (50 cases).** `agent/tests/eval/gate/runner.ts`
+  reads `trace` blocks embedded in each case JSON in
+  `agent/tests/eval/cases/*.json`. CI exits 1 if any of the 5 binary
+  rubrics drops below its absolute threshold OR drops >5 percentage
+  points from the committed baseline at
+  `agent/tests/eval/gate/baseline.json`. CI cost per pipeline: $0.
+- ✅ **5 binary rubrics** in `agent/tests/eval/rubrics/`: `schema_valid`,
+  `citation_present`, `factually_consistent`, `safe_refusal`,
+  `no_phi_in_logs`. Pure functions, no LLM judge — deterministic per
+  the case-study guidance ("deterministic checks beat probabilistic
+  judges").
+- ✅ **`/health` endpoint** on master is a single endpoint at
+  `agent/src/http/routes/health.ts:56`; a separate `/ready` endpoint
+  at line 60 returns 200 if Redis + system-token mint OK, 503
+  otherwise. Both are exercised by `tests/eval/http/`.
+- ✅ **Three-tier eval suite carried from W1** is still the load-bearing
+  unit + subsystem coverage: 521 unit tests across 43 suites, ~232
+  subsystem-eval cases across 13 runners, 5 Playwright smokes.
+  Numbers in the table below are from the 2026-05-03 W1 audit run;
+  they have drifted since (the un-merged `feat/w2-tasks-1-5` branch
+  reports 627 unit tests after the 5-task sprint).
+- 🟡 **Aspirational:** The doc historically described a "recorded
+  golden traces" tier; on master that tier is **NOT YET present**.
+  Cases ship inline traces hand-authored by the test author, which
+  means the rubrics are checking that the rubric arithmetic agrees
+  with the test author's imagination, not that the live agent's
+  output matches expectations. This is the "tautological gate"
+  problem the case-study HARD GATE clause is meant to surface.
+- ⏸ **Recorded-trace eval tier (5 cases driven through the live
+  agent)** lands with `feat/w2-tasks-1-5` — adds
+  `agent/tests/eval/gate/record-traces.ts`,
+  `agent/tests/eval/cases/rec-*.json`, and
+  `agent/tests/eval/traces/rec-*.json`. The branch's commit body
+  carries a documented sabotage proof: zeroing extracted `fields[]`
+  in `agent/src/extraction/pdf-extractor.ts` makes the recorded
+  tier exit 1 while the inline tier stays at 0. **That sabotage
+  proof is the spec's "introduce a regression and confirm CI
+  fails" hard-gate clause.** It is verifiable on master only after
+  that branch merges; until then, master's gate is hardening
+  against rubric-logic regressions, not extractor regressions.
+- ⏸ **`class-document` + `class-guideline` verifier classes** for
+  the document + guideline citation routes land with
+  `chore/t1-citation-continuity`. On master the verifier dispatches
+  through Class A/B/C only.
+
 ---
 
 ## Summary (~250 words)
@@ -227,6 +279,83 @@ real eval case that exercises the failure mode.
 | `trace-shape/chat-trace-spans-present` | trace-shape | Required spans exist: `auth.validate`, `cache.bundle`, `llm-call` generation, `tool.<name>`, `verify.class-*`. |
 | `trace-shape/no-PHI-in-attrs` | trace-shape | Random PHI-shaped strings in tool inputs don't leak through the scrubber. |
 | `trace-shape/batched-classB-span` | trace-shape | When ≥2 Class B citations: one `verify.class-b.batch` span with `batchSize`, `passCount`, `failCount` attributes. |
+
+---
+
+## Eval gate sabotage rehearsal
+
+The case-study spec (Wave-4 §6) says:
+
+> "During grading, we will introduce a small regression and confirm
+> your CI gate fails."
+
+This section documents the two reproducible sabotage paths so a
+grader (or the operator preparing for grading) can verify the gate
+blocks regressions on demand. Both paths are infrastructure-tested —
+running them locally exits non-zero against a clean `dev` checkout.
+
+### Path 1 — Inline-tier: drop a citation
+
+The fastest sabotage. Edits a case's expected `source_type` in place,
+which makes the rubric runner observe a `citation_present` regression
+greater than the 5pp baseline drop tolerance.
+
+```bash
+cd agent
+# Drop a citation in any inline case.
+sed -i 's/"source_type": "guideline"/"source_type": "DROPPED"/' \
+    tests/eval/cases/gen-mx-01-a1c-vs-goal.json
+
+npm run eval:gate
+# Exit 1; reason: "citation_present: 0.96 regressed >5pp from baseline 1.000".
+
+# Restore.
+git checkout tests/eval/cases/gen-mx-01-a1c-vs-goal.json
+```
+
+The same technique appears verbatim in `README.md` §"Hard-gate dry-run"
+— it's the canonical operator-facing recipe. Cross-linked here so a
+grader looking at EVAL.md finds the rehearsal procedure without
+back-tracking to the README.
+
+### Path 2 — Recorded tier: zero the extractor
+
+A deeper sabotage that exercises the recorded-trace tier. Edits the
+production extractor so `pdfExtractor.extract` returns `{fields: []}`,
+re-records traces against the live agent, and re-runs the gate. The
+recorded tier sees `citation_present` collapse to ~0%; the inline
+tier (which uses committed cases, not live recording) stays green —
+which is the exact failure shape the case-study clause is meant to
+catch.
+
+```bash
+cd agent
+# 1. Edit agent/src/extraction/pdf-extractor.ts to return
+#    `{ data: { fields: [], validation_errors: [] }, ... }` from
+#    buildAnthropicPdfExtractor (or short-circuit cannedFor for
+#    the stub path).
+# 2. Re-record every gen-* + rec-* trace against the live agent
+#    (~$0.50 spend; takes ~8 min):
+AGENT_HMAC_SECRET=$(sudo cat /etc/agentforge/copilot.env | grep ^AGENT_HMAC_SECRET= | cut -d= -f2-) \
+  node --experimental-strip-types --no-warnings tests/eval/gate/record-traces.ts
+
+# 3. Run the gate.
+npm run eval:gate
+# Exit 1; reason includes "citation_present: 0.0 dropped below threshold 0.95"
+# AND "factually_consistent: dropped >5pp from baseline".
+
+# 4. Revert pdf-extractor.ts and re-run record-traces.ts to restore.
+```
+
+Path 2 is the spec-precise hard-gate proof — it demonstrates that a
+real agent regression (extraction returning empty fields) blocks the
+merge, not just a rubric-logic flaw. Path 1 is faster and verifies
+the same gate-blocking machinery without spending real Anthropic
+tokens; use Path 1 day-to-day, Path 2 before a release / grading run.
+
+Pinned by `agent/tests/unit/ci/eval-gate-runs-on-every-mr.test.ts`
+(every MR runs the gate, no `changes:` filter — so a PHP-only MR
+can't bypass either sabotage check).
 
 ---
 
