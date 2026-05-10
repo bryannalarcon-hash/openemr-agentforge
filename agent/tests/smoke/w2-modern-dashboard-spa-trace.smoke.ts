@@ -112,8 +112,13 @@ test('Q12 Slice 3: PatientHeader mount produces a Langfuse trace with nested SPA
         );
         const candidate = traces.data.find((t) => {
             const isRecent = Date.parse(t.timestamp) >= sinceMs;
-            const isPatientHeaderMount = (t.name ?? '').includes('patient-header.mount');
-            return isRecent && isPatientHeaderMount;
+            // Q15 hoisted the per-mount tracer to a page-level
+            // SpaTracerProvider — root span is now `spa.page.patient`
+            // (was `spa.patient-header.mount`). Accept either so this
+            // smoke survives the rename without a flag day.
+            const isPagePatient = (t.name ?? '').includes('page.patient')
+                || (t.name ?? '').includes('patient-header.mount');
+            return isRecent && isPagePatient;
         });
         if (candidate) {
             foundTrace = candidate;
@@ -123,7 +128,7 @@ test('Q12 Slice 3: PatientHeader mount produces a Langfuse trace with nested SPA
     }
     expect(
         foundTrace,
-        'A Langfuse trace named like "spa.patient-header.mount" must appear within 30s of unmount',
+        'A Langfuse trace named like "spa.page.patient" must appear within 30s of unmount',
     ).not.toBeNull();
 
     // Inspect the trace's observations — root + named child spans.
@@ -131,8 +136,21 @@ test('Q12 Slice 3: PatientHeader mount produces a Langfuse trace with nested SPA
         `/api/public/traces/${foundTrace!.id}`,
     );
     const names = detail.observations.map((o) => o.name ?? '');
-    expect(names, `expected an spa.fhir.Patient child span; got ${JSON.stringify(names)}`).toContain('spa.fhir.Patient');
-    expect(names).toContain('spa.render.PatientHeader');
+    // FHIR fetch span emitted by the auto-instrumented FHIR client.
+    expect(
+        names.some((n) => n.includes('fhir.Patient.read')),
+        `expected a spa.fhir.Patient.read child span; got ${JSON.stringify(names)}`,
+    ).toBe(true);
+    // Auth-layer span emitted by buildGetToken().
+    expect(
+        names.some((n) => n.startsWith('spa.auth.token')),
+        `expected a spa.auth.token.<mode> child span; got ${JSON.stringify(names)}`,
+    ).toBe(true);
+    // Card-level lifecycle span.
+    expect(
+        names.some((n) => n.includes('card.PatientHeader')),
+        `expected a spa.card.PatientHeader child span; got ${JSON.stringify(names)}`,
+    ).toBe(true);
 
     // The patientId attr must survive the wire on at least one span.
     const taggedWithPid = detail.observations.find(

@@ -39,7 +39,10 @@ async function login(page: Page): Promise<void> {
     await page.fill('input[name="authUser"]', TEST_USER);
     await page.fill('input[name="clearPass"]', TEST_PASS);
     await page.click('button[type="submit"], input[type="submit"]');
-    await page.waitForURL(/main\.php/, { timeout: 15_000 });
+    // OpenEMR's post-login URL varies (`main.php`, `main_screen.php`,
+    // `main_info.php` depending on version + session state); match
+    // them all by waiting for any `/main` URL.
+    await page.waitForURL(/\/main(\.php|_screen\.php|_info\.php)/, { timeout: 30_000 });
 }
 
 async function fetchAnyPatient(page: Page): Promise<{ id: string; pid?: string }> {
