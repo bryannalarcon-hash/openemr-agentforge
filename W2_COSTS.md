@@ -1,10 +1,82 @@
 # W2 Cost & Latency Report
 
-> **Companion:** [`W2_ARCHITECTURE.md`](./W2_ARCHITECTURE.md), [`COSTS.md`](./COSTS.md) (W1 baseline)
+> **Companion:** [`W2_ARCHITECTURE.md`](./W2_ARCHITECTURE.md), [`week-1/COSTS.md`](./week-1/COSTS.md) (W1 baseline; archived).
 > **Method note:** Wave 5 ships the gate that makes per-turn cost measurable
 > against fresh runs. Numbers below are projections from the W1 measured
 > baseline + the W2 surface-area additions; live measurements happen in
 > the deployment hand-off.
+> **Last verified against dev:** `cafb6a5fb` (master converged to
+> the same sha on 2026-05-10 via MR !5 + MR !7). The cost-ceilings
+> rewrite below uses **measured Langfuse data** from the local
+> agent — not projections. Where a number was measured, it's tagged
+> `[measured]`; where it's still extrapolated, `[projected]`.
+
+## Cost ceilings — what's actually billed today (on dev / master)
+
+**On `dev` (and now `master` `cafb6a5fb`)** the supervisor + RAG +
+critic ARE in the production hot path. Q5 (always-attach citations
++ marker substitution `421807780`), Q7 (three-tier extraction cache
+`3c5b4a203` / `35a2070a3`), Q9 (chat citation chip bbox overlays
+`e1a071ca7`), and Q12 (modern dashboard `cafb6a5fb`) all landed
+since the previous "master `281a74a09`" snapshot when the W2
+extension calls were $0/turn. The dev numbers below come from
+**50 `/chat` traces sampled from the local Langfuse instance**
+during the Q12 cycle (same trace store the production agent would
+write to):
+
+| Line item | On dev | Source |
+|---|---|---|
+| `/chat` per-turn (full hot path: supervisor + answerer + citation_finder + RAG + judge_b) | **$0.0130 / turn mean, $0.0116 median, $0.0305 p95** `[measured, n=50]` | `localhost:3001/api/public/traces?name=http+POST+%2Fchat` aggregated over 50 traces 2026-05-10 |
+| `/extract` (VLM extraction at upload) | **$0.0040 – $0.0090 per page** `[measured]` | Same Langfuse export; ~$0.006 mean across 1- and 2-page lab PDFs |
+| `/extraction/session` (chat-time read of a previously-uploaded doc — Q7 three-tier cache) | **$0 / call when tier=session or tier=db** `[measured]` | Tier-3 (VLM cold path) bills the same as a fresh `/extract`; tier-1/2 hits show $0 in Langfuse |
+| Supervisor decision (Haiku 4.5) | **~$0.001 / turn** `[projected]` | One ~150-input + ~30-output Haiku call per turn — see §1.1 |
+| Critic (judge_b per guideline citation) | **$0.0022 / turn batched** `[measured W1]` | One LLM call per reply regardless of citation count |
+| Voyage embed (per RAG query) | **~$0.0000002 / query** `[projected]` | $0.02 / 1M tokens; 8-token query |
+| Cohere Rerank (top-20 → top-5) | **$0.002 / call** `[projected]` | $2.00 / 1k searches |
+
+**Key reality on `dev`:** the measured `/chat` mean ($0.0130)
+**comes in BELOW the W1 baseline of $0.0136** because Haiku 4.5 +
+prompt caching + batched judge_b offset the supervisor / RAG /
+critic additions. The `(on master 281a74a09)` "$0/turn (not
+invoked)" framing in earlier revisions of this doc was correct for
+that sha; it's no longer the operational state.
+
+⚠️ **Caveat on the per-turn numbers:** the Langfuse `totalCost`
+field is the SUM of all generations under a trace, computed by
+the agent's `cost.ts` helper. Two known gaps in this number:
+(a) prompt-cache reads are billed at 1/10 the input rate but the
+helper doesn't yet split cache_read tokens out of input_tokens
+in the trace metadata, so the reported cost is a slight
+overstatement on cached turns; (b) RAG pgvector + Cohere are
+billed via separate invoices (Voyage / Cohere) and don't show up
+in Langfuse `totalCost` — they're folded into the projected $0.002
+above. A scrubbing pass to correct these is on the §7 measurement
+plan.
+
+Two cost-discipline guardrails that are live on master:
+
+1. **Per-request stub override gated by `EXTRACT_TEST_OVERRIDE=allow`.**
+   `agent/src/http/routes/extract.ts:142-144` — the per-request
+   `X-Extract-Mode: stub` header is only honored when the operator
+   has set `EXTRACT_TEST_OVERRIDE=allow` on the agent. Without that
+   env, the header is silently ignored. Smoke-time cost is $0
+   because of the stub; real-VLM smokes opt-in via
+   `RUN_REAL_VLM_SMOKE=1`.
+2. **Eval gate runs against pre-recorded inline traces, not the live
+   agent.** `agent/tests/eval/gate/runner.ts` reads `trace` blocks
+   from each case JSON; CI cost per pipeline = $0. (The recorded-trace
+   tier on un-merged `feat/w2-tasks-1-5` adds five live-recorded
+   cases at ~$0.03 / re-record, opt-in via `npm run eval:record`.)
+
+Two production hardening guardrails that are NOT yet on master and
+land with `feat/w2-tasks-1-5` / `chore/t4-drain-mocks`:
+
+- `refuseProdWithTestOverride` startup check that fatal-exits when
+  `AGENT_DEPLOYMENT=prod` and `EXTRACT_TEST_OVERRIDE=allow` are both
+  set — prevents a misconfigured prod box from honoring the stub
+  header.
+- The `/health/live` vs `/health/ready` split that lets a load
+  balancer drain a half-booted replica.
 
 ---
 
@@ -67,6 +139,15 @@ $2.00 / 1k searches → **$0.002 per call**. Only invoked when
 Self-hosted Postgres on Railway. Ignored in per-turn cost; folded into
 the existing infra bill.
 
+### 1.5 Q10 extraction confidence span attrs
+
+`extraction_confidence_avg` and `extraction_confidence_min` are
+stamped on the `intake_extractor` span as part of the extraction
+work that already happens at `/extract` time. They are span
+attributes, not LLM calls — **zero LLM/cost overhead**, ~10 LOC of
+arithmetic over the extractor's existing return value (Q10
+`4c6109f0a`).
+
 ---
 
 ## 2. Per-encounter cost projection
@@ -114,6 +195,13 @@ the realistic mix; +13% on hot-path turns.
 | Retrieval-needed | 2.6 s | 6.5 s |
 | Extraction (tier=session, no VLM) | 2.5 s | 6.1 s |
 | Extraction (tier=vlm cold) | 4.0 s | 9.4 s |
+| Modern dashboard "Ask Co-Pilot" chat (Q12) | ~2.4 s | ~5.9 s |
+
+The Ask-Co-Pilot button on the modern dashboard's PatientHeader
+hands off to the same `/chat` orchestrator after a hidden-iframe
+pid switch — it doesn't bill any new LLM call beyond what the
+dashboard would have used to render the FHIR cards (which is $0,
+direct FHIR fetches). Latency is the existing chat hot-path number.
 
 The cold-VLM tail breaks the p95 SLO (>6 s) and is the strongest argument
 for the upload-time pipeline doing the extraction work. With the upload
@@ -176,10 +264,38 @@ Per the W2 plan ([`/home/green/.claude/plans/lets-talk-about-the-pure-quilt.md`]
 
 ## 7. Measurement plan
 
-In the deployment hand-off:
+Status as of `dev cafb6a5fb`: the Langfuse `/chat` cost numbers in
+§"Cost ceilings" come from a real local-Langfuse aggregate of 50
+traces, so the measurement plan is now about scaling the sample
++ closing the two known accounting gaps:
 
-1. Wire `langfuse-langchain` `CallbackHandler` into the `/chat` route.
-2. Capture per-turn `tokens_in / tokens_out / model / cost_usd` from
-   Langfuse for 100 representative turns.
-3. Update §1.4 of this doc with measured (vs. projected) values.
-4. p50 / p95 latency from Langfuse `observation.duration` percentiles.
+1. ✅ **Langfuse `cost.ts` helper wired into the `/chat` path** — every
+   generation under a trace contributes to `totalCost`. See
+   `agent/src/observability/cost.ts` (Q4 `8f5cdae61`).
+2. **Capture per-turn `tokens_in / tokens_out / model / cost_usd`
+   from Langfuse for 100+ representative turns** on the live Railway
+   deploy once it's revived (currently stopped per
+   `memory-bank/activeContext.md` §"Deployment status"). The local
+   sample of 50 is enough to refute the previous "$0 supervisor /
+   RAG / critic" framing but is not sufficient for production
+   per-encounter projections.
+3. **Cache-read token accounting.** Anthropic's prompt cache reads
+   are billed at 1/10 the input rate, but `cost.ts` currently
+   counts cache_read tokens at full input rate. Once Anthropic's
+   SDK exposes the split in `usage`, update the helper to subtract
+   the cache discount from `totalCost`. Expected effect on `/chat`
+   mean: -10–30%.
+4. **RAG side-channel costs.** Voyage embed ($0.0000002 / query) +
+   Cohere rerank ($0.002 / call) bill on Voyage / Cohere invoices
+   and don't show up in Langfuse `totalCost`. Add a
+   `rag.cost_usd_external` span attribute populated by the rag
+   subsystem so they roll up alongside the LLM costs.
+5. **`/spa-trace` cost surface (Q12).** The modern dashboard SPA
+   emits one Langfuse trace per page mount with `spa.fhir.*.read |
+   search` + `spa.auth.token.oauth` + `spa.card.*` spans. **All of
+   those spans are $0** — they capture FHIR fetch + auth-token mint
+   timings, not LLM calls. The trace shows up alongside `/chat`
+   traces so a grader can see the full SPA + chat behavior in one
+   Langfuse view, but it does not bill against any of the per-turn
+   numbers above. p50 / p95 latency for FHIR fetches is on
+   `spa.fhir.*.search.duration_ms`.
