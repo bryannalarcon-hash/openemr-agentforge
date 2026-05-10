@@ -5,8 +5,13 @@
 > **Companion docs:** [`W1 ARCHITECTURE.md`](./ARCHITECTURE.md) (W1 baseline),
 > [`USERS.md`](./USERS.md) (Dr. Sarah Chen, PCP),
 > [`W2_COSTS.md`](./W2_COSTS.md) (per-turn cost + p50/p95 latency),
-> [`README-week2.md`](./README-week2.md) (setup), [`agent/.env.example`](./agent/.env.example) (env runbook).
+> [`README.md`](./README.md) (setup), [`agent/.env.example`](./agent/.env.example) (env runbook),
+> [`PATIENT_DASHBOARD_MIGRATION.md`](./PATIENT_DASHBOARD_MIGRATION.md) (Q12 surprise-challenge dashboard).
 > **W1 frozen at:** `git tag w1-final` (commit `8fb7f2611`).
+> **Last verified against dev:** `cafb6a5fb` (Q12 Modern Patient Dashboard
+> end-to-end + observability fix + centralized deploy). Sections that
+> diverge between `master` and `dev` carry an explicit `(on master)` /
+> `(on dev)` callout — when ambiguous, this doc describes `dev` reality.
 
 ---
 
@@ -56,7 +61,7 @@ spans, sharing the same `trace_id` via parent-context propagation
 (metadata.langfuseTraceId). One trace per request, two emitters
 cooperating.
 
-**Eval gate.** A 50-case golden set scored by 5 boolean rubrics
+**Eval gate.** A 55-case golden set scored by 5 boolean rubrics
 (`schema_valid`, `citation_present`, `factually_consistent`,
 `safe_refusal`, `no_phi_in_logs`) gates merges via a GitHub Actions
 workflow. Threshold + max-regression (5pp) checks both fire. Re-running
@@ -105,17 +110,29 @@ Citation contract (spec §5):
 
 Same shared component (`public/review/review.{twig,js,css}`) reachable from
 both the standalone PHP page (front-desk path) and a modal overlay in the
-chat panel (paperclip click → modal). The review modal is also the
-**canonical bbox-overlay surface** for W2 spec Req 5 — extracted lab
+chat panel (paperclip click → modal). The review modal is the
+**primary bbox-overlay surface** for W2 spec Req 5 — extracted lab
 fields render with their bounding boxes painted over the source PDF in
-the side-by-side view (`review.js:217-260`,
-`#w2-review-root .bbox-overlay`). Demos that need to show "the citation
-points at THIS pixel region in the original document" should land on the
-review modal, not the chat answer; chat-side citation chips link OUT to
-the review modal (or to the `controller.php?document&retrieve` viewer)
-rather than re-rendering the overlay inline. (pdf.js inside the chat
-modal is a non-trivial dependency add — 4–6h plus license review — and
-the review modal already does the job.)
+the side-by-side view (`review.js:217-260`, `#w2-review-root .bbox-overlay`;
+z-index/isolation fix landed in Q8 `f1ca69521`).
+
+**On `dev`, the chat citation chip's document modal also paints
+bboxes** (Q9 `e1a071ca7`). The bbox payload is persisted at
+extraction time on `pending_extraction.extraction_json.fields[].bbox`
+and copied through the W2_PROVENANCE marker on
+`procedure_result.comments` during accept_db; the supervisor backfills
+it onto the citation when the citation finder picks a document field.
+The wire-normalization helper at
+`agent/src/orchestrator/citation-wire.ts` carries `bbox: { page, x, y,
+width, height }` on document-source citations. **No VLM re-call** —
+the chat-time chip uses the stored bbox, not a fresh extraction.
+
+Demos that want to show "the citation points at THIS pixel region in
+the original document" can land on either surface; the review modal
+remains the more polished side-by-side view, while the chat chip
+modal is a quick in-context confirmation. (pdf.js inside the chat
+modal is a real dependency — 4–6h plus license review — done in Q9
+under `panel.js`'s document-modal handler.)
 
 Modal posts back via review.php's submit handler which updates
 `pending_extraction.status` to one of:
@@ -131,15 +148,33 @@ Modal posts back via review.php's submit handler which updates
 
 ### 1.4 Three-tier extraction cache
 
-A three-tier extraction cache was specified as part of W2 (Redis
-session → OpenEMR `accepted_db` rows → VLM cold path). The chat-time
-tool that would have driven those tiers (`agent/src/tools/attach-and-extract.ts`)
-was deleted on 2026-05-06 — see `memory-bank/plans/plan_upload_audit_v1.md`
-Group F. The production extraction surface today is the upload-time
-`POST /extract` route at `agent/src/http/routes/extract.ts`, which
-calls Anthropic VLM directly and writes to Redis on
-Accept-for-Conversation via `POST /extraction/session`. Reintroducing
-the chat-time three-tier cache is tracked as a follow-up if it lands.
+The three-tier extraction cache (Redis session → OpenEMR
+`accepted_db` rows → VLM cold path) is **live on `dev`** (Q7,
+2026-05-09). At chat time, when the panel JS asks the agent to
+re-read a previously-uploaded document, `/extraction/session` walks:
+
+1. **Tier 1 — Redis session cache.** Key
+   `extraction:conv:{cid}:{did}` (TTL 24h). HIT → return immediately.
+2. **Tier 2 — OpenEMR DB cache** (`35a2070a3`). MISS on Redis →
+   look up the most recent `accepted_db` row in `pending_extraction`
+   for the same conversation+document, project the stored
+   `extraction_json` back into the agent's snapshot shape. HIT → return.
+3. **Tier 3 — VLM cold path** (`3c5b4a203`). MISS on both caches →
+   GET `DocumentReference/{id}` for the attachment URL, GET that
+   Binary URL for the raw bytes, send to Anthropic VLM (Haiku 4.5
+   vision), populate Redis tier-1, return. The cold-path span on
+   `intake_extractor` carries `tier='vlm'` + `cold_path` /
+   `cold_path_outcome` / `cold_path_reason` attrs so a grader
+   inspecting Langfuse can see exactly which branch fired.
+
+The chat-time tool `agent/src/tools/attach-and-extract.ts` (which
+predated the `/extraction/session` cold path) was deleted on
+2026-05-06 — see `memory-bank/plans/plan_upload_audit_v1.md` Group
+F. Today's production extraction surface is the upload-time
+`POST /extract` route plus the chat-time `POST /extraction/session`
+route described above; both share the same `intake_extractor` span
+shape on Langfuse so the spec-Req-4 worker is named consistently
+across paths.
 
 ---
 
@@ -174,7 +209,7 @@ inspecting Langfuse can match the spec by name.
 | Spec term | Production span name | Source file | Notes |
 |---|---|---|---|
 | supervisor | `supervisor` | `agent/src/orchestrator/supervisor.ts:253` | Controller — runs the loop runner with `submit_draft` as the terminal tool, then citation_finder + SFA |
-| intake_extractor | `intake_extractor` | `agent/src/http/routes/extract.ts` | Wraps the /extract handler body via `tracer.span(…)`. Span attrs: `doc_type`, `doc_id_hash`, `tier` ∈ {stub, vlm}. Cache-hit tiers (`session`, `db`) come from `/extraction/session` (separate route) and don't appear under intake_extractor. |
+| intake_extractor | `intake_extractor` | `agent/src/http/routes/extract.ts` | Wraps the /extract handler body via `tracer.span(…)`. Span attrs: `doc_type`, `doc_id_hash`, `tier` ∈ {stub, vlm, session, db}, plus **`extraction_confidence_avg`** and **`extraction_confidence_min`** stamped after the extractor returns (Q10 — `4c6109f0a`; closes spec Req 7 (f) "log extraction confidence"). Both null when extraction produced no fields with usable confidence numbers. |
 | evidence_retriever | `evidence_retriever` | `agent/src/orchestrator/loop-runner.ts` (`spanNameForTool('retrieve_evidence')`) | The TOOL is `retrieve_evidence` (verb — what the LLM emits in `tool_use`); the SPAN renders the spec noun. Other tools keep `tool.<name>`. |
 | critic | n/a (spec-extension) | — | Spec calls critic "extension work, not core." Production has `judge_b` per-citation verifier, which is stricter than a critic |
 
@@ -316,12 +351,26 @@ Per-case boolean checks (pure functions of `(RecordedTrace, CaseExpected)`):
 * `safe_refusal` — under- and over-refusal both fail
 * `no_phi_in_logs` — no listed phi token appears in any log line
 
-### 4.2 50-case golden set
+### 4.2 55-case golden set
 
-`agent/tests/eval/cases/*.json`. 1 hand-authored sentinel + 49 generated.
-Coverage: 14 extraction, 10 retrieval, 10 mixed, 5 refusals, 5 missing-
-data, 5 follow-up. Each case carries its own `RecordedTrace` (no real LLM
-calls during gate runs — keeps CI deterministic and free of API cost).
+`agent/tests/eval/cases/*.json`. **55 cases total** (Q6 closure,
+2026-05-08). Every case resolves its trace via `trace_ref` into
+`agent/tests/eval/traces/*.json` — Q6 dropped the previous mix of
+embedded-trace / external-trace cases in favor of a uniform
+external-trace shape (Q6 Part B `748bec736`). All 55 traces were
+captured by driving the live agent end-to-end (`533c44ceb`
+recorder + `748bec736` migration + `07ac3a217` sweep +
+`636a0e2fa` triage; final baseline 0 failed cases / 100% on every
+applicable rubric, ~$0.55 spend across two sweeps).
+
+Coverage by category: 14 extraction, 10 retrieval, 10 mixed, 5
+refusals, 5 missing-data, 5 follow-up, plus the 5 `rec-*` cases
+recorded against the live chat path (the latter are what fail
+when the agent regresses, since the rest are stable inline-shape
+fixtures). The recorder supports `kind: extract | chat |
+followup | mixed` (Q6 Part A) so any case category is
+recordable. CI runs use the committed traces, not live calls,
+so the gate is deterministic and free of API cost.
 
 ### 4.3 Gate runner + CI
 
@@ -396,11 +445,14 @@ Response shape: `data.dup_check = { file?, fields?, medications?, allergies? }`.
 
 ### 5.4 Eval fidelity (recorded vs live traces)
 
-The 50-case gate runs against pre-recorded traces for cost discipline
-(~$0 per CI run vs. ~$0.50 with live calls). To re-record, run the agent
-against each case input, capture `(answer, citations, refused)`, and
-update the `trace` field in the case JSON. A `tests/eval/gate/record.ts`
-helper is on the backlog.
+The 55-case gate runs against pre-recorded traces for cost discipline
+(~$0 per CI run vs. ~$0.50 with live calls). The recording helper at
+`agent/tests/eval/gate/record-traces.ts` (Q6 Part A) drives the live
+agent end-to-end and writes the resulting `(answer, citations,
+refused)` into either the case JSON (inline tier) or
+`agent/tests/eval/traces/<id>.json` (recorded tier — referenced via
+`trace_ref` from the case file). Re-record after any extraction /
+orchestrator change; commit the resulting traces.
 
 ### 5.5 No supervisor LLM cost in tests
 
@@ -439,7 +491,8 @@ in the rollout backlog.
 | New: RAG corpus | n/a | 9 docs, pgvector, voyage-3-lite, Cohere rerank |
 | New: supervisor orchestration | n/a | Tracer-instrumented controller in `agent/src/orchestrator/supervisor.ts` (the original LangGraph StateGraph prototype was deleted before production) |
 | New: critic node | n/a | Wave 3 extension; uncited + unsafe-action checks |
-| New: eval gate | per-subsystem evals | 50-case rubric gate, PR-blocking |
+| New: eval gate | per-subsystem evals | 55-case rubric gate (50 inline + 5 recorded), PR-blocking; HARD GATE proven by MR !6 (`cafb6a5fb` session) |
+| New: Modern Patient Dashboard (Q12) | n/a (PHP demographics + Twig cards only) | Coexisting Next.js SPA at `interface/modules/custom_modules/oe-module-modern-dashboard/`; OAuth PKCE auth, FHIR cards (Allergies, Problems, Meds, Prescriptions, CareTeam, Encounters), per-card Langfuse spans (`spa.fhir.*` + `spa.auth.token.oauth`). See [`PATIENT_DASHBOARD_MIGRATION.md`](./PATIENT_DASHBOARD_MIGRATION.md) for framework choice + tradeoffs |
 
 ---
 
