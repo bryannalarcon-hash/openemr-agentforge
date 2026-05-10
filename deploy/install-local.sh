@@ -478,6 +478,22 @@ else
     warn "Failed to register the SMART Backend Services system client — prewarm will use cold cache."
 fi
 
+# ---------------------------------------------------------------------------
+# Step 6c — Pin OpenEMR's OAuth issuer (`site_addr_oath`) to the SPA origin
+# ---------------------------------------------------------------------------
+# OpenEMR's OAuth provider validates the `aud` claim against
+# `globals.site_addr_oath`. The shipped default is `https://localhost:9300`
+# (HTTPS, self-signed cert) — fine for backend-services traffic but it
+# forces every browser-based OAuth round-trip through a self-signed cert
+# warning. For local dev we pin it to the HTTP origin the SPA is served
+# from so the entire flow stays on one trusted-by-the-browser host
+# (`http://localhost:8300`). Production deploys behind a real TLS cert
+# should set this to whatever public URL serves OpenEMR.
+info "=== Step 6c: Pinning site_addr_oath to ${OPENEMR_PUBLIC_URL} ==="
+run_db_sql "UPDATE globals SET gl_value = '${OPENEMR_PUBLIC_URL}'
+              WHERE gl_name = 'site_addr_oath';" 2>/dev/null \
+    || warn "Could not refresh site_addr_oath — OAuth aud may mismatch."
+
 # Generate the agent ↔ OpenEMR shared HMAC secret on first install,
 # reuse on re-runs. tab.php signs identity JWTs with this; the agent
 # verifies. Replaces the previous brittle password-grant token mint
