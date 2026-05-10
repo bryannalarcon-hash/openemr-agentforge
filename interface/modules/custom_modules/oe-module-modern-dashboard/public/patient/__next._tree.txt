@@ -1,2 +1,2 @@
 :HL["/interface/modules/custom_modules/oe-module-modern-dashboard/public/_next/static/chunks/0jr56ujk~_d4i.css","style"]
-0:{"tree":{"name":"","param":null,"prefetchHints":16,"slots":{"children":{"name":"patient","param":null,"prefetchHints":0,"slots":{"children":{"name":"__PAGE__","param":null,"prefetchHints":0,"slots":null}}}}},"staleTime":300,"buildId":"_HsEnPnPJp_B8_skEPXYv"}
+0:{"tree":{"name":"","param":null,"prefetchHints":16,"slots":{"children":{"name":"patient","param":null,"prefetchHints":0,"slots":{"children":{"name":"__PAGE__","param":null,"prefetchHints":0,"slots":null}}}}},"staleTime":300,"buildId":"BB-XkYHgokOmsnFSrRQrn"}
