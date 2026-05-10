@@ -104,6 +104,14 @@
     width: 100%;
     height: 100%;
     border: 0;
+    /* Pin the PDF plugin to z-index:0 inside the pane's stacking
+     * context so the .bbox-overlay-layer (z-index: 2 below) reliably
+     * paints above it. Without this, Chromium's native PDF viewer
+     * (subprocess composited layer) tends to paint over sibling
+     * absolute-positioned overlays even when those siblings come
+     * later in the DOM — the symptom Q8 fixes. */
+    position: relative;
+    z-index: 0;
 }
 
 #w2-review-root .empty-state {
@@ -132,11 +140,21 @@
  * bounding box. Uses BLUE (not pink — the symptom we're moving away
  * from); semi-transparent fill + solid border for visual prominence.
  */
-#w2-review-root .pane.left { position: relative; }
+/* Establish a paint-isolated stacking context on the pane so the
+ * Chromium native PDF plugin (rendered inside the embed below) cannot
+ * paint over the .bbox-overlay-layer. `isolation: isolate` is the
+ * spec-correct knob for "create a new stacking context without forcing
+ * a transform / opacity hack". */
+#w2-review-root .pane.left { position: relative; isolation: isolate; }
 #w2-review-root .bbox-overlay-layer {
     position: absolute;
     inset: 0;
     pointer-events: none;
+    /* z-index: 2 + isolation:isolate on the parent pane keeps the
+     * overlay on top of the PDF plugin's compositing layer. The
+     * existing .pdf-frame above is pinned at z-index: 0 so this
+     * never has to fight a positive value coming from the embed. */
+    z-index: 2;
 }
 #w2-review-root .bbox-overlay {
     position: absolute;
