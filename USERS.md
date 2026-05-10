@@ -7,11 +7,79 @@
 > changed during build) for the consolidated diff.
 > **Owner:** bryannalarcon@gmail.com
 > **Dates:** drafted 2026-04-27, finalized 2026-04-28, build-aligned 2026-05-03.
-> **Companion docs:** `ARCHITECTURE.md` (capabilities → UCs), `deploy/RAILWAY.md`
-> (live deployment), `COSTS.md` (measured per-turn cost). Every capability must
-> trace back to a use case in §3 here.
+> **Last verified against dev:** `cafb6a5fb`. The original
+> "operational state today" section below was anchored on master
+> `281a74a09`; **`dev`** has since promoted Q5–Q12 (supervisor / RAG /
+> critic in the production hot path, citation continuity + bbox
+> overlays on chat chips, three-tier extraction cache live with VLM
+> cold path, modern patient dashboard SPA shipped). Where the as-built
+> shape on `dev` diverges from `master`, this doc carries explicit
+> `(on master)` / `(on dev)` callouts. `master` itself is now
+> **`cafb6a5fb` as of 2026-05-10** (MR !5 + MR !7 promoted), so the
+> two branches converge for this trailer.
+> **Companion docs:** `W2_ARCHITECTURE.md` (capabilities → UCs), `DEPLOYMENT.md`
+> (live deployment), `W2_COSTS.md` (per-turn cost),
+> `PATIENT_DASHBOARD_MIGRATION.md` (Q12 modern dashboard surprise
+> challenge). Every capability must trace back to a use case in §3 here.
 > **Live deployment:** https://openemr-production-2bd3.up.railway.app/ — log in as
-> `dr_chen` / `pass`, then **Misc → Clinical Co-Pilot**.
+> `dr_chen` / `pass`, then **Misc → Clinical Co-Pilot** (or
+> **Misc → Modern Dashboard** for the Q12 surprise-challenge SPA).
+
+## Operational state today (dev `cafb6a5fb`)
+
+What works end-to-end on `dev` (and now also `master`, since
+MR !5 + MR !7 promoted to `cafb6a5fb`), and what's still spec-
+aspirational. (Detail per use case in §3.5.)
+
+- ✅ **Works end-to-end on `dev` / `master`:** UC-1 pre-visit briefing
+  (auto-renders for next-scheduled patient via prewarm + Redis L2
+  cache); UC-3 medication provenance and UC-4 lab-trend Q&A through
+  chat (cited, verified, marker-substituted with always-attached
+  citations per Q5 `421807780`); refusal posture (off-topic, multi-
+  patient, prescriptive language) is enforced by the recommendation
+  detector at `agent/src/verify/recommendation-detector.ts` and the
+  `submit_final_answer` loop. Document upload + extraction (lab_pdf /
+  intake_form / medication_list) works through `/extract`. Bbox
+  overlays paint on BOTH the review modal (Q8 `f1ca69521`) AND chat
+  citation chips (Q9 `e1a071ca7`). `accept_db` writes the lab_pdf
+  procedure rows + the intake_form patient_data + lists rows
+  (Group A/E, 2026-05-06).
+- ✅ **Supervisor + RAG + critic are in the production hot path** on
+  `dev`. The W2 spec's "supervisor + 2 workers" topology is wired:
+  every `/chat` turn opens a `supervisor` span, runs the loop runner
+  with `submit_draft`, then `subagent.citation_finder` (with
+  `rag.search` underneath) and `subagent.judge_b` per guideline
+  citation. Feature-flagged on `SUPERVISOR_GRAPH_ENABLED=1`
+  (default ON; break-glass off retains the W1 loop runner).
+  ⚠ On `master 281a74a09` (the previous "verified" sha), supervisor /
+  RAG / critic were `scaffold-only`. That's the version that older
+  W2_COSTS.md text reflects.
+- ✅ **Three-tier extraction cache live** (Q7, 2026-05-09). Chat-time
+  `/extraction/session` walks Redis → DB cache (`pending_extraction`)
+  → VLM cold path (`DocumentReference` + Binary fetch). Cold-path
+  span attrs on `intake_extractor` (`tier`, `cold_path`,
+  `cold_path_outcome`, `cold_path_reason`).
+- ✅ **Modern Patient Dashboard SPA** (Q12, surprise challenge,
+  2026-05-10). Coexisting Next.js SPA at
+  `interface/modules/custom_modules/oe-module-modern-dashboard/`,
+  shipped under both entry points: top menu **Misc → Modern
+  Dashboard** and an "Open in Modern Dashboard" button injected on
+  the demographics-page section list (deep-links straight to the
+  patient page via pid → FHIR uuid resolution). ACL gate
+  `['patients', 'demo']`. See [`PATIENT_DASHBOARD_MIGRATION.md`](./PATIENT_DASHBOARD_MIGRATION.md).
+- ⏸ **Spec-aspirational, not yet wired anywhere:** medication_list
+  accept_db writer (Plan §10 — out of v1 Req 1 scope); multi-document
+  chat context; clinician-side OAuth session bridge so the modern
+  dashboard skips its own login form (Q21 deferred — see
+  `memory-bank/queue.md`).
+
+The single biggest gap between what readers expect from this doc
+and what runs on master today is the supervisor-as-shipped framing.
+The loop runner at `agent/src/orchestrator/loop-runner.ts:276` is
+the production `/chat` path; the supervisor in `agent/src/graph/`
+is offline.
+
+---
 
 ---
 
@@ -42,12 +110,12 @@ OpenEMR open. The agent panel sits behind **Misc → Clinical Co-Pilot** (menu
 entry injected at boot by the deploy seed).
 
 In the as-built deployment the panel boots with an **HMAC identity JWT** minted
-server-side by `tab.php` (`mintAgentToken()` at lines 468-486), shared-secret
+server-side by `tab.php` (`mintAgentToken()` at lines 472-486), shared-secret
 signed with `AGENT_HMAC_SECRET`; the agent swaps it for a SMART Backend Services
 system token at FHIR-fetch time (`agent/src/orchestrator/refresh-token.ts`). The
 SMART EHR launch originally planned in §2.4 was reduced to this — see §8 for why.
 
-When the panel mounts, `loadInitialPatient` (`panel.js` line 238) asks the agent
+When the panel mounts, `loadInitialPatient` (`panel.js` line 250) asks the agent
 for the user's next-scheduled appointment, pins to that patient, kicks off a
 briefing render, and starts a countdown ticker. The schedule extender
 (`deploy/seed/extend-overnight-schedule.sh`) keeps `dr_chen` covered 24 h/day
@@ -415,6 +483,14 @@ every architecture change.
   can hand off to the HMAC-minted panel) but the agent is **not** a registered
   app on any SMART-on-FHIR app gallery. Cut for MVP; re-add when the public
   client-credentials flow is wired.
+- **Modernizing the existing PHP demographics dashboard.** *Refined on
+  `dev`:* the modern dashboard ships as a **coexisting** Next.js SPA
+  surface (Q12), NOT as a replacement for the PHP dashboard. The
+  classic `interface/patient_file/summary/demographics.php` view is
+  unchanged on `dev`; the new SPA is reached via Misc → Modern
+  Dashboard or the in-page "Open in Modern Dashboard" button. See
+  [`PATIENT_DASHBOARD_MIGRATION.md`](./PATIENT_DASHBOARD_MIGRATION.md)
+  §2 for the coexistence-vs-replacement rationale.
 
 ---
 
@@ -461,3 +537,85 @@ The canonical "the doc says X but the code does Y" reconciler.
   (`041f4f91f`).
 - **6 patient-scoped FHIR fetches parallelized.** Material contributor to the
   cold-briefing 6-8 s number (`40e98dbcc`).
+
+### What changed during build — `dev` additions (Q5–Q12, 2026-05-07 → 2026-05-10)
+
+These landed AFTER the master `281a74a09` snapshot the section above
+captured. Each is now reachable from current `master` (`cafb6a5fb`)
+since MR !5 + MR !7 promoted the dev work.
+
+- **Citations always attached + inline marker substitution** (Q5
+  `421807780`). The supervisor's draft path now synthesizes a
+  `Guideline/unsourced` stub for every `[claim:N]` marker the LLM
+  couldn't ground (so the response is never citation-less), and a
+  helper at `agent/src/orchestrator/marker-substitution.ts` rewrites
+  the markers into inline `*(LABEL)*` text in the user-visible
+  prose. citations[] still travels on the wire unchanged.
+- **Citation continuity across page refresh + chat citation chip
+  bbox overlays** (Q9 `e1a071ca7`). The citation-wire helper
+  (`agent/src/orchestrator/citation-wire.ts`) carries
+  `bbox: { page, x, y, width, height }` on document-source citations;
+  panel.js's chat-modal handler renders the layer using the **stored**
+  bbox payload — no VLM re-call. The supervisor backfills the bbox
+  from the persisted `pending_extraction.extraction_json.fields[].bbox`
+  before the citation reaches the user.
+- **Bbox overlays in the review modal** (Q8 `f1ca69521`). z-index +
+  isolation fix so the `.bbox-overlay-layer` paints above the PDF
+  `<embed>` instead of behind it.
+- **Three-tier extraction cache live on the chat-time read path**
+  (Q7 — `802f69f93` RED smoke + `3c5b4a203` tier-3 VLM cold path +
+  `35a2070a3` tier-2 DB lookup). `/extraction/session` now walks
+  Redis → `pending_extraction` DB cache → VLM cold path on the
+  Document bytes. `intake_extractor` span carries `tier`, `cold_path`,
+  `cold_path_outcome`, `cold_path_reason` so a grader can see which
+  branch fired.
+- **Modern Patient Dashboard SPA** (Q12, surprise challenge; 10
+  slices, 2026-05-10). Coexisting Next.js SPA at
+  `interface/modules/custom_modules/oe-module-modern-dashboard/`.
+  Two entry points: top menu **Misc → Modern Dashboard** and an
+  in-page "Open in Modern Dashboard" button on demographics that
+  deep-links straight to `/patient/?id=<fhir-uuid>` (PHP listener
+  resolves pid → uuid via `patient_data.uuid`). Real OAuth2 PKCE
+  (no dev-mode), single-origin (no self-signed cert warning),
+  active-patient pinned atop the picker, 5-row preview per card with
+  an Expand toggle, per-card Edit buttons that hand off via
+  `top.navigateTab(...)` to the classic OpenEMR edit pages, and a
+  Langfuse trace per page mount with `spa.fhir.*.read|search` +
+  `spa.auth.token.oauth` + `spa.card.*` spans on `/spa-trace`.
+  ACL gate `['patients', 'demo']`. **Q21** (bypass the OAuth login
+  when the clinician is already in an OpenEMR session) is a
+  documented TODO — see `memory-bank/queue.md`.
+
+### §3.6 Modern Dashboard interaction model (added on `dev`)
+
+The modern dashboard is a clinician-facing read-only patient view
+that **coexists** with the classic PHP demographics page. It does
+NOT replace UC-1 through UC-5 (those still live in the chat panel
+and the briefing endpoint). Interaction model:
+
+1. Clinician clicks **Misc → Modern Dashboard** OR the "Open in
+   Modern Dashboard" button on the patient demographics page.
+2. SPA bounces through OAuth PKCE (one login per browser session;
+   subsequent SPA loads reuse the OAuth provider session).
+3. Picker lists all patients via `Patient?_count=50`. If the
+   OpenEMR session has an active pid, that patient is pinned atop
+   the list with a yellow indicator.
+4. Click a row → `/patient/?id=<fhir-uuid>`. Header renders Patient
+   resource (name, DOB, sex, MRN, active). Six cards mount below:
+   Allergies, Problems, Medications (active MedicationRequest),
+   Prescriptions (full MedicationRequest), CareTeam, Encounters.
+5. Each card collapsed to first 5 rows by default; a "Show all (N)"
+   toggle expands. Each card carries an **Edit** button that
+   hands off to the classic OpenEMR edit page (e.g.,
+   `stats_full.php?category=allergy`) via `top.navigateTab(...)` so
+   the user lands in the OpenEMR patient frame.
+6. The patient header has an **Ask Co-Pilot** button when an OpenEMR
+   `pid` is in scope: hidden iframe sets the session pid, then
+   `navigateTab(...)` opens the existing co-pilot panel pinned to
+   the same patient.
+
+This flow is distinct from UC-1..UC-5: the dashboard is a
+**read-only chart preview**, not a clinical-judgment tool. No
+citations, no LLM calls, no verifier — just FHIR reads with
+per-call observability. See [`PATIENT_DASHBOARD_MIGRATION.md`](./PATIENT_DASHBOARD_MIGRATION.md)
+for the framework choice and tradeoff discussion.
