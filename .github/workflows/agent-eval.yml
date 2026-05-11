@@ -48,7 +48,7 @@ jobs:
 
       - name: Upload gate report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: eval-gate-report
           path: agent/tests/eval/gate/report.json
