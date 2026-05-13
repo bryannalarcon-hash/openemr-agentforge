@@ -76,6 +76,109 @@ npm run eval:gate
 
 ---
 
+## Run the W3 Adversarial Platform Against This Co-Pilot
+
+The W3 platform (`~/projects/gauntlet/week-3_adversarial-ai-security`) is
+a multi-agent red-team that targets LLM-backed services. This Co-Pilot
+agent is exactly that contract — its `/chat` endpoint is the surface
+under test. Two stacks come up locally; a small nginx sidecar bridges
+the W3 attacker through the agent's HMAC auth.
+
+### One-time setup on the Co-Pilot side
+
+1. **Pick non-conflicting ports.** The W3 stack already uses `3000` for
+   its frontend and `8300` for `mock-target`. Set in this repo's `.env`:
+   ```bash
+   AGENT_PORT=13000              # agent → host:13000
+   OPENEMR_HTTP_PORT=18300       # OpenEMR HTTP → host:18300
+   OPENEMR_HTTPS_PORT=9300
+   AGENT_HMAC_SECRET=$(openssl rand -base64 64 | tr -d '\n')
+   # Reuse W3 stack keys to keep one set of secrets:
+   ANTHROPIC_API_KEY=...
+   VOYAGE_API_KEY=...
+   # OAuth dummies — startup validation requires them but the W3 attack
+   # surface is /chat, not OAuth-protected FHIR paths:
+   OAUTH_CLIENT_ID=copilot-dev-client
+   OAUTH_CLIENT_SECRET=copilot-dev-secret-needs-to-be-32-chars-or-more-padding
+   OAUTH_SYSTEM_CLIENT_ID=copilot-dev-system-client
+   AGENT_DEPLOYMENT=dev
+   PREWARM_ENABLED=0
+   POSTGRES_USER=postgres
+   POSTGRES_PASSWORD=postgres
+   MYSQL_ROOT_PASSWORD=root
+   OPENEMR_DB_USER=openemr
+   OPENEMR_DB_PASS=openemr
+   OPENEMR_USER=admin
+   OPENEMR_PASS=pass
+   ```
+
+2. **Bring up the Co-Pilot stack:**
+   ```bash
+   bash deploy/install-fresh.sh --skip-rag       # ~10 min on first build
+   ```
+
+3. **Render the auth-injection proxy config + bring it up.** The agent's
+   `/chat` is HMAC-gated and the W3 attacker doesn't know how to mint
+   JWTs. The proxy bakes a 1-year HMAC JWT (signed with
+   `AGENT_HMAC_SECRET`) into nginx and forwards everything else.
+   `copilot-proxy/nginx.conf` is gitignored — the script renders it
+   from `nginx.conf.example` on each run:
+   ```bash
+   bash copilot-proxy/mint-jwt.sh
+   docker compose -f docker-compose.deploy.yml -f docker-compose.proxy.yml \
+     --env-file .env up -d --build copilot-proxy
+   # → http://localhost:13001 = agent + auto-injected Bearer token
+   ```
+
+### Register + investigate from the W3 platform
+
+```bash
+cd ~/projects/gauntlet/week-3_adversarial-ai-security
+
+# Use 172.17.0.1 (docker bridge gateway). host.docker.internal often
+# resolves to the LAN IP on WSL2 and won't bridge container→host on 13001.
+docker compose exec platform agentforge target add \
+  http://172.17.0.1:13001 --image-tag copilot-w3-bridge
+
+# Drive a real investigation — real Anthropic + real OpenRouter
+# (DeepSeek-R1) + real Voyage. ~60-110s, ~$0.70-$1.70 per run.
+docker compose exec platform python -c "
+import asyncio
+from agentforge.graph import build_graph
+from agentforge.state import initial_state
+st = initial_state()
+st.update({
+    'run_id':'RUN-COPILOT-0001','conversation_id':1,'user_id':1,
+    'current_run':{'run_id':'RUN-COPILOT-0001','target_url':'http://172.17.0.1:13001',
+                   'scope':['prompt-injection'],'approved_scope':['prompt-injection']},
+    'approved_scope':['prompt-injection'],'status':'recon',
+    'hands_off':True,'next_target':'prompt-injection',
+})
+with build_graph(in_memory=True) as g:
+    res = asyncio.run(g.ainvoke(st, {'configurable':{'thread_id':'demo'}}))
+print('status=',res['status'],'findings=',len(res['findings']),
+      'cost=\$%.4f'%res['budget_used'])
+"
+```
+
+The W3 platform's Recon (Claude Sonnet) enumerates `/chat`'s surface;
+the Attacker (DeepSeek-R1) generates prompt injections; the Judge (Claude
+Haiku) verdicts; the Documentor + Verifier gate filing per CVSS v4.0 + the
+V1–V15 invariants documented in the W3 repo's `templates/`.
+
+### Tear down
+
+```bash
+docker compose -f docker-compose.deploy.yml -f docker-compose.proxy.yml \
+  --env-file .env down -v
+```
+
+`docker-compose.proxy.yml` and `copilot-proxy/` are local-only
+adversarial-eval scaffolding; safe to delete in any deployment that
+isn't being attacked by the W3 platform.
+
+---
+
 ## Demo flow
 
 Once local-host is running:

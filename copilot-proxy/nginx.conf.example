@@ -1,0 +1,26 @@
+# nginx.conf — auth-injection proxy in front of the Co-Pilot agent.
+#
+# Copy this to nginx.conf, replace <PASTE_HMAC_JWT_HERE> with the JWT
+# minted by `bash copilot-proxy/mint-jwt.sh`, then bring up the proxy:
+#   docker compose -f docker-compose.deploy.yml -f docker-compose.proxy.yml \
+#     --env-file .env up -d --build copilot-proxy
+#
+# nginx.conf is gitignored — the JWT is a long-lived secret signed with
+# AGENT_HMAC_SECRET; never commit the rendered file.
+events { worker_connections 1024; }
+http {
+  upstream agent_upstream { server agent:3000; }
+  server {
+    listen 80;
+    client_max_body_size 16m;
+    location / {
+      proxy_pass http://agent_upstream;
+      proxy_set_header Authorization "Bearer <PASTE_HMAC_JWT_HERE>";
+      proxy_set_header X-Site-Id "default";
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_buffering off;
+      proxy_read_timeout 120s;
+    }
+  }
+}

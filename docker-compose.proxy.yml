@@ -1,0 +1,21 @@
+# Auth-injection proxy: lets external red-team tools (W3 AgentForge) reach
+# the agent's /chat endpoint without minting their own HMAC JWTs.
+# Bakes a 1-year JWT into nginx; for local-only adversarial-eval use.
+services:
+  copilot-proxy:
+    image: nginx:1.27-alpine
+    container_name: openemr-copilot-proxy
+    restart: unless-stopped
+    depends_on:
+      agent: { condition: service_healthy }
+    ports:
+      - "13001:80"
+    volumes:
+      - ./copilot-proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - agentforge
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
