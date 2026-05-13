@@ -19,3 +19,37 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
+
+  copilot-cred-proxy:
+    # Credential-based proxy: uses OPENEMR_USER / OPENEMR_PASS instead of
+    # a pre-baked HMAC JWT. Each /chat request triggers an OpenEMR login
+    # → tab.php fetch → JWT extract → forward. Falls back to local HMAC
+    # mint when OpenEMR's session establishment doesn't yield a valid
+    # tab.php JWT (the upstream openemr/openemr:flex image returns the
+    # session-expired stub even after a valid form-POST login —
+    # ALLOW_HMAC_FALLBACK=1 keeps the proxy useful regardless).
+    build:
+      context: ./copilot-cred-proxy
+      dockerfile: Dockerfile
+    image: agentforge-copilot-cred-proxy:dev
+    container_name: openemr-copilot-cred-proxy
+    restart: unless-stopped
+    depends_on:
+      agent: { condition: service_healthy }
+      openemr: { condition: service_healthy }
+    ports:
+      - "13002:80"
+    environment:
+      OPENEMR_BASE_URL: https://openemr/
+      OPENEMR_USER: ${OPENEMR_USER:-admin}
+      OPENEMR_PASS: ${OPENEMR_PASS:-pass}
+      AGENT_BASE_URL: http://agent:3000/
+      AGENT_HMAC_SECRET: ${AGENT_HMAC_SECRET}
+      ALLOW_HMAC_FALLBACK: "1"
+    networks: [agentforge]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost/health/live || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
